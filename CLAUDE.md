@@ -11,8 +11,9 @@ were; trim them here.
   `nav` (the keymap), `reticle` (the animated brackets), `screen` (what a
   screen provides), `host` (a screen that is several screens — the tab strip's
   other half), `width` (how many CELLS a string occupies), `app` (the loop),
-  `image` (inline images), `filter` (what `/` narrows a list to), `probe` (asks the
-  terminal for its cell size and colors).
+  `image` (pictures: iTerm2's protocol in the pane, kitty's on rows), `filter` (what
+  `/` narrows a list to), `probe` (asks the terminal for its cell size, its colors and
+  whether it speaks kitty's graphics protocol).
 - `tests/pty.rs` — the event loop, driven through a real pty. The unit tests are of
   helpers; every bug the loop has had was in `app::event_loop`, which only this reaches.
   A change to the loop gets a check here. It waits for the screen to show something
@@ -28,6 +29,24 @@ were; trim them here.
   the image is now sized by HEIGHT only, and the text region is blanked
   afterwards so anything it spilled gets overwritten. Both halves matter — the
   second is what makes a wrong guess survivable.
+- **A row's picture is a kitty placement, deleted by id, never overwritten.**
+  `Row::pictured` puts a picture before the label where the terminal answered
+  kitty's support query at startup (`probe`), and nowhere else. Measured in
+  wezterm 20260707 by screenshot, and each fact is load-bearing in
+  `image::sync`: spaces written over a placement do NOT erase it, so every
+  stale one is deleted by `(image id, placement id)`; placing an id that is
+  already placed makes the picture vanish, so deletes always go first;
+  `ESC [ 2 J` removes every placement but keeps the data, so `draw_frame`
+  forgets the placements and the next frame places again without sending; and
+  given rows alone wezterm keeps the picture's pixel width, so both cells are
+  always sent and a caller draws at `image::row_pixels()`. Rows are redrawn
+  every frame, so `sync` diffs against the last frame and writes nothing when
+  nothing moved. On the way out of the alternate screen every placement is
+  deleted.
+- **A pane picture gets the rows it asked for, not all the text left over.**
+  A six-row avatar used to sit at the top of the pane with its name thirty
+  rows below it. The region is now `min(free rows, Image::rows)`, and the
+  clear-after-placing rule above still covers a picture that spills.
 - **The two redraws are deliberate.** `app` redraws the row list per frame and
   the right-hand pane only when the *selection* changes, because the pane can
   hold an ~88KB PNG. Re-sending that at 60fps is ~5MB/s down a pty for an

@@ -1018,6 +1018,8 @@ fn draw_frame(out: &mut impl Write, screen: &mut dyn Screen, c: &Chrome) -> io::
         terminal::Clear(terminal::ClearType::All),
         cursor::MoveTo(0, 0)
     )?;
+    // The clear took every kitty placement with it.
+    crate::image::cleared();
     match tabs {
         None => {
             let title = screen.title();
@@ -1142,6 +1144,9 @@ fn draw_rows(
     // function draws the narrow column, the full width, or the right-hand list
     // of a sidebar screen.
     let blank = " ".repeat(left.saturating_sub(x0) as usize);
+    // Pictures go where the terminal can place them by id, or nowhere.
+    let pictures = crate::image::kitty();
+    let mut want: Vec<crate::image::Want> = Vec::new();
 
     for i in 0..height {
         let y = y0 + i as u16;
@@ -1195,7 +1200,28 @@ fn draw_rows(
         } else {
             ""
         };
-        let label = format!("{marker}{}", row.label);
+        // The picture sits where the label began, and the label moves over
+        // by its width and a space. Inside the reticle's brackets, so they
+        // frame the face and the name together.
+        let marker_w = crate::width::width(marker) as u16;
+        let pic = row
+            .picture
+            .as_ref()
+            .filter(|_| pictures && avail > marker_w + crate::image::ROW_CELLS + 4);
+        let label = match pic {
+            Some(png) => {
+                want.push(crate::image::Want {
+                    at: (indent + marker_w, y),
+                    png,
+                });
+                format!(
+                    "{marker}{}{}",
+                    " ".repeat(crate::image::ROW_CELLS as usize + 1),
+                    row.label
+                )
+            }
+            None => format!("{marker}{}", row.label),
+        };
         let label = truncate(&label, avail);
         let label_cols = crate::width::width(&label);
         // The reticle hugs the NAME, not the padding. A header padded for
@@ -1256,6 +1282,9 @@ fn draw_rows(
                 )?;
             }
         }
+    }
+    if pictures {
+        out.write_all(&crate::image::sync(x0, left, &want))?;
     }
     Ok(())
 }
@@ -1406,15 +1435,19 @@ fn draw_pane(
     // TEXT-ONLY pane to the bottom of the screen, under a rule that separated
     // nothing from nothing -- invisible while the only screen here had an
     // image to put up there, and wrong for every screen since.
+    //
+    // And no more than the picture asked for. Given everything the text left
+    // over, a six-row avatar sat at the top of the pane with its name at the
+    // bottom, thirty rows below it.
     let img_h = match has_image {
-        Some(_) => height.saturating_sub(text_h),
+        Some(img) => height.saturating_sub(text_h).min(img.rows),
         None => 0,
     };
 
     if let Some(img) = has_image {
         if img_h >= 3 {
             queue!(out, cursor::MoveTo(x, y))?;
-            out.write_all(&crate::image::inline(&img.png, img_h.min(img.rows)))?;
+            out.write_all(&crate::image::inline(&img.png, img_h))?;
         }
     }
 

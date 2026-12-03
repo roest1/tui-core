@@ -51,6 +51,9 @@ pub struct TermInfo {
     /// False when nothing answered — the caller can then avoid promising
     /// pixel-exact rendering it cannot deliver.
     pub measured: bool,
+    /// Whether the terminal answered kitty's graphics query. See
+    /// `image::kitty`, which is what the rest of the code asks.
+    pub kitty: bool,
 }
 
 impl Default for TermInfo {
@@ -63,6 +66,7 @@ impl Default for TermInfo {
             bg: [0x23, 0x21, 0x36],
             palette: HashMap::new(),
             measured: false,
+            kitty: false,
         }
     }
 }
@@ -111,6 +115,12 @@ fn da1_arrived(buf: &[u8]) -> bool {
         .is_some_and(|at| buf[at..].contains(&b'c'))
 }
 
+/// Whether the kitty query was answered `OK`. An error answer (`i=31;E…`)
+/// means the protocol is spoken and this use of it is not, which is a no.
+fn kitty_ok(text: &str) -> bool {
+    text.contains("\x1b_Gi=31;OK")
+}
+
 /// Must be called with the terminal already in raw mode, so the replies are
 /// readable rather than being line-buffered into the void.
 pub fn probe(indices: &[u8]) -> TermInfo {
@@ -120,6 +130,11 @@ pub fn probe(indices: &[u8]) -> TermInfo {
     for i in indices {
         query.push_str(&format!("\x1b]4;{i};?\x07"));
     }
+    // Kitty's own support test, as its documentation gives it: a one-pixel
+    // query that stores nothing. A terminal that speaks the protocol answers
+    // `ESC _ G i=31;OK`; one that does not drops the APC string silently,
+    // and the device-attributes reply below still ends the wait.
+    query.push_str("\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\");
     // A primary-device-attributes request goes LAST and is the finish line:
     // every terminal answers it, and it cannot overtake the replies queued
     // before it. Without a known-final reply the only options are waiting the
@@ -181,6 +196,8 @@ pub fn probe(indices: &[u8]) -> TermInfo {
         }
     }
 
+    info.kitty = kitty_ok(&text);
+
     for part in text.split("\x1b]4;").skip(1) {
         let mut it = part.splitn(2, ';');
         let Some(idx) = it.next().and_then(|s| s.trim().parse::<u8>().ok()) else {
@@ -196,7 +213,16 @@ pub fn probe(indices: &[u8]) -> TermInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::{da1_arrived, parse_rgb};
+    use super::{da1_arrived, kitty_ok, parse_rgb};
+
+    /// The answer wezterm gave, measured, and the silence everything else
+    /// gives.
+    #[test]
+    fn kitty_is_only_what_answered_ok() {
+        assert!(kitty_ok("\x1b_Gi=31;OK\x1b\\\x1b[?65;4;6;18;22;52c"));
+        assert!(!kitty_ok("\x1b[?65;4;6;18;22;52c"));
+        assert!(!kitty_ok("\x1b_Gi=31;EINVAL:bad\x1b\\\x1b[?62c"));
+    }
 
     /// The finish line has to be the device-attributes reply itself, whole.
     /// A colour full of `c`s is not it, and neither is the reply's first half

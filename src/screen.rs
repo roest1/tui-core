@@ -11,6 +11,7 @@
 //! its state, which is the bug class that made the old fzf screens stale.
 
 use crate::nav::Action;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Debug, Clone)]
@@ -45,9 +46,21 @@ pub struct Row {
     /// False for spacers. Navigation skips them, so blank rows can group
     /// things without the cursor ever landing in one.
     pub selectable: bool,
+    /// See `Row::pictured`.
+    pub picture: Option<Arc<Vec<u8>>>,
 }
 
 impl Row {
+    /// A picture before the label: a PNG drawn `image::ROW_CELLS` cells wide
+    /// and one row tall, so draw it at `image::row_pixels()` or it stretches.
+    ///
+    /// Shown only where the terminal speaks kitty's protocol, and costs
+    /// nothing where it does not: the label stays where it always was.
+    pub fn pictured(mut self, png: Arc<Vec<u8>>) -> Self {
+        self.picture = Some(png);
+        self
+    }
+
     pub fn leaf(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
@@ -57,6 +70,7 @@ impl Row {
             expanded: false,
             badges: Vec::new(),
             selectable: true,
+            picture: None,
         }
     }
 

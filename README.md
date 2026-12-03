@@ -24,8 +24,8 @@ A screen implements `tui_core::Screen` and runs with `tui_core::app::run(Box::ne
 | `filter` | what `/` narrows a list to |
 | `reticle` | the animated brackets around the selection |
 | `width` | how many cells a string occupies |
-| `image` | inline images |
-| `probe` | asks the terminal for its cell size and colors |
+| `image` | pictures: in the pane (iTerm2's protocol) and on rows (kitty's) |
+| `probe` | asks the terminal for its cell size, colors and kitty graphics support |
 | `term` | raw mode, the alternate screen, restore on panic |
 
 ## Work on it next to a dependent

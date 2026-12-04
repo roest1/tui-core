@@ -1449,7 +1449,7 @@ fn draw_pane(
         .and_then(|img| {
             let rows = height.saturating_sub(text_h).min(img.rows);
             let cells = crate::image::pane_box(&img.png, width, rows)?;
-            Some((img.png.as_slice(), cells)).filter(|_| cells.1 >= 3)
+            (cells.1 >= 3).then_some((img.png.as_slice(), cells))
         });
     let img_h = shown.map_or(0, |(_, (_, r))| r);
     // Always called: with no picture it frees the last one.

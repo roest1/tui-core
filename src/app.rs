@@ -2,15 +2,17 @@
 //!
 //! ─── Why this is two redraws and not one ─────────────────────────────────
 //!
-//! The reticle animates at 60fps. The right-hand pane can contain a PNG that
-//! base64s to ~65KB. Re-sending that every frame is 4MB/s down a pty for an
-//! animation the image is not part of, which is not a rounding error — it is
-//! the difference between smooth and unusable.
+//! The reticle animates at 60fps. The right-hand pane can hold a contact sheet
+//! hundreds of kilobytes long, and its text is a full-screen clear and redraw.
+//! Doing that every frame is megabytes a second down a pty for an animation
+//! the pane is not part of, which is not a rounding error — it is the
+//! difference between smooth and unusable.
 //!
 //! So the panes are redrawn on different clocks. `draw_rows` runs per frame and
-//! writes only the left column. `draw_pane` runs when the SELECTION changes,
-//! and is the only thing that ever emits an image. The terminal keeps the
-//! pixels in between, which is exactly what an alternate screen is for.
+//! writes only the left column. `draw_pane` runs when the SELECTION changes.
+//! The terminal keeps the pane in between, which is exactly what an alternate
+//! screen is for. A picture is sent once and placed by id after that (see
+//! `image`), on either clock.
 //!
 //! ─── Why it blocks ───────────────────────────────────────────────────────
 //!
@@ -1145,7 +1147,7 @@ fn draw_rows(
     // of a sidebar screen.
     let blank = " ".repeat(left.saturating_sub(x0) as usize);
     // Pictures go where the terminal can place them by id, or nowhere.
-    let pictures = crate::image::kitty();
+    let pictures = crate::image::supported();
     let mut want: Vec<crate::image::Want> = Vec::new();
 
     for i in 0..height {
@@ -1413,12 +1415,11 @@ fn seek(rows: &[Row], vis: &[usize], from: usize, dir: isize) -> usize {
 
 /// Two regions with a rule between them: the picture on top, the numbers below.
 ///
-/// The ORDER is the fix, not the arithmetic. An inline image is a negotiation —
-/// the terminal scales it by rules this process cannot see, and the first
-/// version's contact sheet came back more than twice as tall as the rows
-/// reserved for it and painted straight over every metric. So the text region
-/// is cleared AFTER the image is placed, which overwrites whatever it spilled,
-/// and a divider says where one ends and the other begins.
+/// The picture is placed in a box of cells worked out from its own pixel size
+/// (`image::pane_box`), so it takes exactly the rows reserved for it. Under
+/// iTerm2's protocol the terminal chose the size, and the first contact sheet
+/// came back more than twice as tall as its rows and painted over every
+/// metric; the text region is still cleared after the picture is placed.
 fn draw_pane(
     out: &mut impl Write,
     pane: &Pane,
@@ -1429,7 +1430,6 @@ fn draw_pane(
     // First text line to draw, for a pane with focus and more than fits.
     scroll: usize,
 ) -> io::Result<()> {
-    let has_image = pane.image.as_ref().filter(|_| crate::image::supported());
     let text_h = (pane.lines.len() + 1).min(height as usize) as u16;
     // No picture, no picture region. Reserving it regardless pushed every
     // TEXT-ONLY pane to the bottom of the screen, under a rule that separated
@@ -1439,17 +1439,21 @@ fn draw_pane(
     // And no more than the picture asked for. Given everything the text left
     // over, a six-row avatar sat at the top of the pane with its name at the
     // bottom, thirty rows below it.
-    let img_h = match has_image {
-        Some(img) => height.saturating_sub(text_h).min(img.rows),
-        None => 0,
-    };
-
-    if let Some(img) = has_image {
-        if img_h >= 3 {
-            queue!(out, cursor::MoveTo(x, y))?;
-            out.write_all(&crate::image::inline(&img.png, img_h))?;
-        }
-    }
+    //
+    // The box comes back shorter than that when the picture is wider than the
+    // pane, and the text starts under the box rather than under a gap.
+    let shown = pane
+        .image
+        .as_ref()
+        .filter(|_| crate::image::supported())
+        .and_then(|img| {
+            let rows = height.saturating_sub(text_h).min(img.rows);
+            let cells = crate::image::pane_box(&img.png, width, rows)?;
+            (cells.1 >= 3).then_some((img.png.as_slice(), cells))
+        });
+    let img_h = shown.map_or(0, |(_, (_, r))| r);
+    // Always called: with no picture it frees the last one.
+    out.write_all(&crate::image::pane((x, y), shown))?;
 
     // The rule is a SEPARATOR: it exists to divide the picture from the numbers
     // under it, so it appears only when there is a picture.

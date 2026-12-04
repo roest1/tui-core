@@ -11,7 +11,7 @@ were; trim them here.
   `nav` (the keymap), `reticle` (the animated brackets), `screen` (what a
   screen provides), `host` (a screen that is several screens — the tab strip's
   other half), `width` (how many CELLS a string occupies), `app` (the loop),
-  `image` (pictures: iTerm2's protocol in the pane, kitty's on rows), `filter` (what
+  `image` (pictures, by kitty's graphics protocol, in the pane and on rows), `filter` (what
   `/` narrows a list to), `probe` (asks the terminal for its cell size, its colors and
   whether it speaks kitty's graphics protocol).
 - `tests/pty.rs` — the event loop, driven through a real pty. The unit tests are of
@@ -22,13 +22,19 @@ were; trim them here.
 
 ## Things not to undo
 
-- **The pane clears its text region AFTER placing the image, not before.** An
-  inline image is a negotiation, not an API: the terminal scales it by rules
-  this process cannot see. Asked for a 147x14-cell sheet, wezterm bound on the
-  WIDTH and returned it ~31 rows tall, straight over every metric below it. So
-  the image is now sized by HEIGHT only, and the text region is blanked
-  afterwards so anything it spilled gets overwritten. Both halves matter — the
-  second is what makes a wrong guess survivable.
+- **One picture protocol: kitty's.** The pane used iTerm2's until
+  2026-12-03, and that was a negotiation, not an API: the terminal scaled the
+  picture by rules this process could not see (asked for a 147x14-cell sheet,
+  wezterm bound on the WIDTH and returned it ~31 rows tall, over every metric
+  below it), and the whole PNG went down the pty again on every pane redraw.
+  Kitty's protocol takes the box it is given, so `image::pane_box` works the
+  box out from the PNG's own pixel size and the cell size, rows first and
+  narrower if the pane is too narrow. A picture is sent once and placed by id
+  after that. A terminal that does not answer kitty's query gets no pictures;
+  the iTerm2 path was not kept as a fallback, because the only terminal here
+  that spoke iTerm2's protocol also speaks kitty's, and two paths is two sets
+  of terminal behavior to measure. The text region is still blanked after the
+  picture is placed.
 - **A row's picture is a kitty placement, deleted by id, never overwritten.**
   `Row::pictured` puts a picture before the label where the terminal answered
   kitty's support query at startup (`probe`), and nowhere else. Measured in
@@ -42,15 +48,23 @@ were; trim them here.
   always sent and a caller draws at `image::row_pixels()`. Rows are redrawn
   every frame, so `sync` diffs against the last frame and writes nothing when
   nothing moved. On the way out of the alternate screen every placement is
-  deleted.
+  deleted and every picture sent is freed (`d=I`), so a contact sheet is not
+  left in the terminal's memory for the life of the tab.
+- **The pane frees its last picture when it shows another.** A contact sheet
+  is hundreds of kilobytes and there is one per font looked at, so
+  `image::pane` deletes the previous one's data, not only its placement. Data
+  freed is no longer counted as sent, so a row wanting the same picture sends
+  it again rather than placing nothing.
 - **A pane picture gets the rows it asked for, not all the text left over.**
   A six-row avatar used to sit at the top of the pane with its name thirty
   rows below it. The region is now `min(free rows, Image::rows)`, and the
-  clear-after-placing rule above still covers a picture that spills.
+  text starts under the box `pane_box` returned, which is shorter when the
+  picture was wider than the pane.
 - **The two redraws are deliberate.** `app` redraws the row list per frame and
-  the right-hand pane only when the *selection* changes, because the pane can
-  hold an ~88KB PNG. Re-sending that at 60fps is ~5MB/s down a pty for an
-  animation the image is not part of. See the header of `app.rs`.
+  the right-hand pane only when the *selection* changes, because a pane
+  redraw is a full-screen clear and repaint. At 60fps that is megabytes a
+  second down a pty for an animation the pane is not part of. See the header
+  of `app.rs`.
 - **The reticle must settle.** If `Reticle::moving()` never goes false, `app`
   polls on a 16ms timeout forever and the process spins at 60fps showing a
   static list. There is a test for exactly this.
@@ -338,11 +352,12 @@ were; trim them here.
 
 ## Sharpness, and where it comes from
 
-An inline image is scaled by the terminal to fit the cells it is given, so a
+A picture is scaled by the terminal to fit the cells it is given, so a
 canvas that is not already the right number of PIXELS gets resampled — and
 resampled text is blur. `tui_core::probe` asks the terminal for its cell size
 (`CSI 16 t`) at startup and the canvases are built at exactly
-`cols x cell_w` by `rows x cell_h`, so the image is drawn 1:1.
+`cols x cell_w` by `rows x cell_h`, so the image is drawn 1:1: `pane_box`
+gives such a canvas exactly `cols` by `rows` cells.
 
 Nothing about the rasteriser was ever the problem. Verified by rendering
 against a terminal that reports a 21px cell and checking the canvas comes back

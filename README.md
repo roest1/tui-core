@@ -1,6 +1,6 @@
 # tui-core
 
-A small terminal UI framework in Rust: a screen stack, vim-style navigation (`hjkl`, `/` to filter), an animated reticle around the selected row, and inline images drawn 1:1 with the terminal's cells.
+A small terminal UI framework in Rust: a screen stack, vim-style navigation (`hjkl`, `/` to filter), an animated reticle around the selected row, and pictures (kitty's graphics protocol) drawn 1:1 with the terminal's cells.
 
 It powers the `font`, `dots` and `github` TUIs in [roest1/dotfiles](https://github.com/roest1/dotfiles). Each of those is its own binary sharing this crate, not a mode of one program.
 
@@ -24,7 +24,7 @@ A screen implements `tui_core::Screen` and runs with `tui_core::app::run(Box::ne
 | `filter` | what `/` narrows a list to |
 | `reticle` | the animated brackets around the selection |
 | `width` | how many cells a string occupies |
-| `image` | pictures: in the pane (iTerm2's protocol) and on rows (kitty's) |
+| `image` | pictures, by kitty's graphics protocol: in the pane and on rows |
 | `probe` | asks the terminal for its cell size, colors and kitty graphics support |
 | `term` | raw mode, the alternate screen, restore on panic |
 

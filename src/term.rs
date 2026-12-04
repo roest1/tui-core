@@ -81,7 +81,7 @@ impl Terminal {
             return Ok(());
         }
         // Placements first, so none is left drawn over the shell.
-        io::stdout().write_all(crate::image::leaving())?;
+        io::stdout().write_all(&crate::image::leaving())?;
         execute!(
             io::stdout(),
             DisableBracketedPaste,
@@ -116,7 +116,7 @@ impl Terminal {
 
 fn restore_now() -> io::Result<()> {
     let mut out = io::stdout();
-    let _ = out.write_all(crate::image::leaving());
+    let _ = out.write_all(&crate::image::leaving());
     let _ = execute!(
         out,
         DisableBracketedPaste,

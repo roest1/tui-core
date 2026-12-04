@@ -52,7 +52,7 @@ pub struct TermInfo {
     /// pixel-exact rendering it cannot deliver.
     pub measured: bool,
     /// Whether the terminal answered kitty's graphics query. See
-    /// `image::kitty`, which is what the rest of the code asks.
+    /// `image::supported`, which is what the rest of the code asks.
     pub kitty: bool,
 }
 

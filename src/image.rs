@@ -1,60 +1,15 @@
-//! Inline images: iTerm2's protocol for the pane, kitty's for rows.
+//! Pictures, by kitty's graphics protocol: in the pane and on rows.
 //!
-//! The pane half first, then the kitty half, whose header says why rows need
-//! the second protocol.
-//!
-//! Sized in CELLS with preserveAspectRatio so the picture fits the pane it is
-//! given rather than assuming a pixel geometry. Only the arguments iTerm2
-//! actually defines are sent: an unrecognised key risks the whole sequence
-//! being dropped, which takes the picture with it and leaves no clue why.
-
-use base64::{engine::general_purpose::STANDARD, Engine};
-
-/// Sized by HEIGHT in cells, deliberately, with width left to follow.
-///
-/// Giving both and trusting preserveAspectRatio to fit inside the box is what
-/// the first version did, and wezterm binds on the WIDTH instead: a sheet asked
-/// for 147x14 cells came back 147 wide and ~31 tall, painted straight over the
-/// metrics below it. Height is the dimension a pane can least afford to have
-/// guessed, so it is the one that gets stated.
-///
-/// The caller still clears the region below afterwards — see `app::draw_pane`.
-/// Belt and braces, because this is a negotiation with a terminal rather than
-/// an API, and the failure mode is an unreadable screen.
-pub fn inline(png: &[u8], rows: u16) -> Vec<u8> {
-    let b64 = STANDARD.encode(png);
-    format!(
-        "\x1b]1337;File=inline=1;size={};height={};preserveAspectRatio=1:{}\x07",
-        png.len(),
-        rows,
-        b64
-    )
-    .into_bytes()
-}
-
-/// Whether inline images will be drawn rather than dumped as base64 text.
-///
-/// The same question `lib/sgr.sh` asks before emitting SGR 6 and
-/// `altfont.lua` asks before emitting SGR 5, and it has the same shape: an
-/// escape the terminal does not implement is not ignored, it is PRINTED. Over
-/// ssh, in GNOME Terminal, inside `script`, an unguarded contact sheet is
-/// eighty kilobytes of base64 across the screen.
-pub fn supported() -> bool {
-    std::env::var("TERM_PROGRAM").as_deref() == Ok("WezTerm")
-}
-
-// ─── The kitty graphics protocol, for pictures on ROWS ─────────────────────
+//! One protocol for both. The pane used iTerm2's until 2026-12-03, which sent
+//! the whole picture again on every redraw and let the terminal choose the
+//! size; kitty's sends a picture once, places it by name, and fills the box it
+//! is given. A terminal that does not answer kitty's query gets no pictures,
+//! and every screen says what it has in words as well.
 //
-// The iTerm2 protocol above draws a picture and forgets it: the picture is the
-// cells it landed on, and overwriting them is how it goes away. That suits the
-// pane, which is drawn whole and cleared whole. It cannot put a picture on a
-// row, because rows are redrawn every frame and scroll, and nothing would say
-// which picture is where.
-//
-// Kitty's protocol gives every picture an id and every placement of it an id
-// of its own, so a placement can be moved or deleted by name. That is what a
-// row needs. Measured in wezterm 20260707 by screenshot, not taken from the
-// spec, and each of these shapes the code below:
+// Every picture has an id and every placement of it an id of its own, so a
+// placement can be moved or deleted by name. Measured in wezterm 20260707 by
+// screenshot, not taken from the spec, and each of these shapes the code
+// below:
 //
 //   * Writing spaces over a placement does NOT erase it. Every placement has
 //     to be deleted by id when its row changes or goes.
@@ -63,11 +18,12 @@ pub fn supported() -> bool {
 //   * `ESC [ 2 J` deletes every placement. The picture DATA survives it, so a
 //     redraw after a clear places again without sending again.
 //   * Given only a row count, wezterm keeps the picture's pixel width and
-//     stretches it to the height. So both are always sent, and a row's picture
-//     is drawn in the shape of its box (`row_pixels`).
+//     stretches it to the height. So both are always sent, and the box is
+//     the picture's own shape: `row_pixels` for a row, `pane_box` for the pane.
 //   * wezterm answers the support query with your config as it stands, with no
 //     `enable_kitty_graphics` in it.
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
@@ -77,16 +33,15 @@ pub const ROW_CELLS: u16 = 2;
 /// The kitty payload limit per escape. Longer data goes in chunks.
 const CHUNK: usize = 4096;
 
-/// Whether rows can carry pictures here.
+/// Whether pictures will be drawn here.
 ///
 /// Asked of the terminal at startup with kitty's own support query (see
-/// `probe`), not guessed from `$TERM`. `TUI_IMAGES=off` (or `iterm`) turns it
-/// off, for comparing.
-pub fn kitty() -> bool {
-    match std::env::var("TUI_IMAGES").as_deref() {
-        Ok("off") | Ok("iterm") => false,
-        _ => crate::term_info().kitty,
-    }
+/// `probe`), not guessed from `$TERM`: an escape a terminal does not implement
+/// is not always ignored, and over ssh or inside `script` a picture can arrive
+/// as a screenful of base64. `TUI_IMAGES=off` turns pictures off, for
+/// comparing.
+pub fn supported() -> bool {
+    std::env::var("TUI_IMAGES").as_deref() != Ok("off") && crate::term_info().kitty
 }
 
 /// The pixel size a row's picture should be drawn at: `ROW_CELLS` cells by
@@ -147,12 +102,27 @@ fn delete(id: u32, pid: u32) -> Vec<u8> {
 /// Every placement, deleted. The data stays.
 const DELETE_ALL: &[u8] = b"\x1b_Ga=d,d=a,q=2\x1b\\";
 
+/// A picture's every placement deleted AND its data freed (`d=I`, upper
+/// case). The pane's pictures go this way when the next one replaces them:
+/// a contact sheet is a few hundred kilobytes, one per font looked at.
+fn free(id: u32) -> Vec<u8> {
+    format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\").into_bytes()
+}
+
+/// The pane's one placement. Row placements are numbered from their cell
+/// (`pid`), which cannot reach this.
+const PANE_PID: u32 = u32::MAX;
+
 /// What the terminal holds: which pictures it has, and which is placed where.
 #[derive(Default)]
 struct Kitty {
     sent: HashSet<u32>,
     /// Screen cell `(x, y)` -> the picture placed there.
     slots: HashMap<(u16, u16), u32>,
+    /// The pane's picture, whose data is freed when another replaces it.
+    pane: Option<u32>,
+    /// Whether that picture is placed now. A clear takes the placement.
+    pane_placed: bool,
 }
 
 static KITTY: LazyLock<Mutex<Kitty>> = LazyLock::new(Mutex::default);
@@ -203,6 +173,81 @@ fn sync_in(k: &mut Kitty, x0: u16, x1: u16, want: &[Want]) -> Vec<u8> {
     out
 }
 
+/// The cell box a pane picture fills: `rows` tall, and as wide as its shape
+/// says, unless that is wider than `cols`, when it is `cols` wide and as tall
+/// as its shape says. `None` when the PNG's size cannot be read.
+///
+/// Both numbers are sent, because wezterm stretches a picture given one. A
+/// picture drawn at the pane's own pixel size (`term_info().cell` times the
+/// cells) comes out 1:1.
+pub fn pane_box(png: &[u8], cols: u16, rows: u16) -> Option<(u16, u16)> {
+    fit(png_size(png)?, crate::term_info().cell, cols, rows)
+}
+
+/// Width and height from a PNG's header, which the format puts first.
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+    if png.len() < 24 || &png[..8] != b"\x89PNG\r\n\x1a\n" || &png[12..16] != b"IHDR" {
+        return None;
+    }
+    let be = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+    Some((be(&png[16..20]), be(&png[20..24])))
+}
+
+fn fit(px: (u32, u32), cell: (u32, u32), cols: u16, rows: u16) -> Option<(u16, u16)> {
+    let (pw, ph) = (px.0 as u64, px.1 as u64);
+    let (cw, ch) = (cell.0.max(1) as u64, cell.1.max(1) as u64);
+    if pw == 0 || ph == 0 || cols == 0 || rows == 0 {
+        return None;
+    }
+    // Rounded to the nearest cell: a picture drawn for N cells is N cells.
+    let across = |r: u64| (pw * r * ch * 2 + ph * cw) / (ph * cw * 2);
+    let down = |c: u64| (ph * c * cw * 2 + pw * ch) / (pw * ch * 2);
+    let c = across(rows as u64).max(1);
+    if c <= cols as u64 {
+        return Some((c as u16, rows));
+    }
+    let r = down(cols as u64).clamp(1, rows as u64);
+    Some((cols, r as u16))
+}
+
+/// The bytes that show `png` in the pane at `at`, `cells` in size, or nothing
+/// there. The pane's last picture is freed when this one is another.
+fn pane_in(k: &mut Kitty, at: (u16, u16), shown: Option<(&[u8], (u16, u16))>) -> Vec<u8> {
+    let id = shown.map(|(png, _)| id_of(png));
+    let mut out = Vec::new();
+    if let Some(old) = k.pane.filter(|old| Some(*old) != id) {
+        // Its placements go with it, the rows' too if a row shared it, so
+        // they are no longer counted as placed: a row wanting it sends again.
+        out.extend(free(old));
+        k.sent.remove(&old);
+        k.slots.retain(|_, placed| *placed != old);
+        k.pane_placed = false;
+    } else if k.pane_placed {
+        if let Some(old) = k.pane {
+            out.extend(delete(old, PANE_PID));
+        }
+    }
+    k.pane = id;
+    k.pane_placed = false;
+    if let (Some(id), Some((png, (c, r)))) = (id, shown) {
+        if k.sent.insert(id) {
+            out.extend(transmit(id, png));
+        }
+        out.extend(format!("\x1b[{};{}H", at.1 + 1, at.0 + 1).into_bytes());
+        out.extend(place(id, PANE_PID, c, r));
+        k.pane_placed = true;
+    }
+    out
+}
+
+/// `pane_in` on the terminal's own record.
+pub(crate) fn pane(at: (u16, u16), shown: Option<(&[u8], (u16, u16))>) -> Vec<u8> {
+    match KITTY.lock() {
+        Ok(mut k) => pane_in(&mut k, at, shown),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// `sync_in` on the terminal's own record.
 pub(crate) fn sync(x0: u16, x1: u16, want: &[Want]) -> Vec<u8> {
     match KITTY.lock() {
@@ -215,20 +260,33 @@ pub(crate) fn sync(x0: u16, x1: u16, want: &[Want]) -> Vec<u8> {
 pub(crate) fn cleared() {
     if let Ok(mut k) = KITTY.lock() {
         k.slots.clear();
+        k.pane_placed = false;
     }
 }
 
 /// The alternate screen is being left. Every placement is deleted on the way
-/// out, so none is left over the shell, and the data is treated as gone: what
-/// the terminal keeps across the swap is not this program's to assume.
-pub(crate) fn leaving() -> &'static [u8] {
+/// out, so none is left over the shell, and every picture this process sent
+/// is freed, so none is left in the terminal's memory for the life of the
+/// tab. Coming back sends again.
+pub(crate) fn leaving() -> Vec<u8> {
     match KITTY.lock() {
-        Ok(mut k) if !k.slots.is_empty() || !k.sent.is_empty() => {
-            *k = Kitty::default();
-            DELETE_ALL
-        }
-        _ => b"",
+        Ok(mut k) => leaving_in(&mut k),
+        Err(_) => Vec::new(),
     }
+}
+
+fn leaving_in(k: &mut Kitty) -> Vec<u8> {
+    if k.slots.is_empty() && k.sent.is_empty() && !k.pane_placed {
+        return Vec::new();
+    }
+    let mut out = DELETE_ALL.to_vec();
+    let mut sent: Vec<u32> = k.sent.iter().copied().collect();
+    sent.sort_unstable();
+    for id in sent {
+        out.extend(free(id));
+    }
+    *k = Kitty::default();
+    out
 }
 
 #[cfg(test)]
@@ -328,6 +386,85 @@ mod tests {
             again.contains("a=p,") && !again.contains("a=t,"),
             "{again:?}"
         );
+    }
+
+    #[test]
+    fn a_pane_picture_keeps_its_shape_inside_the_box() {
+        let cell = (10, 20);
+        // Drawn at the pane's own pixels: exactly its cells.
+        assert_eq!(fit((800, 200), cell, 100, 10), Some((80, 10)));
+        // A square avatar six rows tall is twelve cells wide at 10x20.
+        assert_eq!(fit((96, 96), cell, 100, 6), Some((12, 6)));
+        // Too wide for the pane: as wide as the pane, and shorter.
+        assert_eq!(fit((800, 200), cell, 40, 10), Some((40, 5)));
+        assert_eq!(fit((0, 200), cell, 40, 10), None);
+    }
+
+    #[test]
+    fn a_png_says_its_size_and_anything_else_says_nothing() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend(300u32.to_be_bytes());
+        png.extend(40u32.to_be_bytes());
+        assert_eq!(png_size(&png), Some((300, 40)));
+        assert_eq!(png_size(b"GIF89a, not a png at all"), None);
+    }
+
+    /// The next picture frees the last one's data; the same one again only
+    /// places, and a clear in between means nothing to delete.
+    #[test]
+    fn the_pane_frees_what_it_no_longer_shows() {
+        let mut k = Kitty::default();
+        let (a, b) = (b"sheet a".to_vec(), b"sheet b".to_vec());
+        let first = text(&pane_in(&mut k, (50, 2), Some((&a, (40, 10)))));
+        assert!(
+            first.contains("a=t,") && first.contains("c=40,r=10"),
+            "{first:?}"
+        );
+        assert!(first.contains("\x1b[3;51H"), "{first:?}");
+
+        k.pane_placed = false; // what `cleared` does
+        let same = text(&pane_in(&mut k, (50, 2), Some((&a, (40, 10)))));
+        assert!(!same.contains("a=t,") && !same.contains("a=d"), "{same:?}");
+
+        k.pane_placed = false;
+        let next = text(&pane_in(&mut k, (50, 2), Some((&b, (40, 10)))));
+        let freed = next.find(&format!("d=I,i={}", id_of(&a))).expect("a freed");
+        assert!(freed < next.find("a=t,").expect("b sent"), "{next:?}");
+
+        let gone = text(&pane_in(&mut k, (50, 2), None));
+        assert!(gone.contains(&format!("d=I,i={}", id_of(&b))), "{gone:?}");
+        assert!(!k.sent.contains(&id_of(&b)) && k.pane.is_none());
+    }
+
+    /// Measured: placing a placed id makes it vanish. Drawn twice with no
+    /// clear between, the pane deletes its placement first.
+    #[test]
+    fn a_pane_drawn_twice_without_a_clear_deletes_before_placing() {
+        let mut k = Kitty::default();
+        let a = b"sheet a".to_vec();
+        pane_in(&mut k, (50, 2), Some((&a, (40, 10))));
+        let again = text(&pane_in(&mut k, (50, 2), Some((&a, (40, 10)))));
+        let del = again.find("a=d,d=i").expect("deleted");
+        assert!(del < again.find("a=p,").expect("placed"), "{again:?}");
+    }
+
+    #[test]
+    fn leaving_frees_every_picture_and_forgets_them() {
+        let mut k = Kitty::default();
+        let png = b"face".to_vec();
+        sync_in(
+            &mut k,
+            0,
+            40,
+            &[Want {
+                at: (4, 2),
+                png: &png,
+            }],
+        );
+        let out = text(&leaving_in(&mut k));
+        assert!(out.starts_with("\x1b_Ga=d,d=a,"), "{out:?}");
+        assert!(out.contains(&format!("d=I,i={}", id_of(&png))), "{out:?}");
+        assert!(leaving_in(&mut k).is_empty());
     }
 
     #[test]

@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Screenshots of an app built on THIS checkout of tui-core.
+#
+#   shots/run APP_DIR OUT_DIR [SCENE...]
+#
+# Builds APP_DIR against this tui-core, whatever its Cargo.lock pins, so one
+# framework change can be looked at in every app before it is merged. Then
+# plays APP_DIR/shots/*.scene (see examples/shoot.rs) and leaves a PNG per shot
+# in OUT_DIR; HTML alone if there is no Chrome, or SHOTS_HTML_ONLY is set.
+#
+# The app runs in a fresh HOME with a clean environment. APP_DIR/shots/setup
+# fills that HOME and APP_DIR/shots/bin goes first on PATH, which is where an
+# app puts a stand-in for anything that reaches the network.
+set -euo pipefail
+
+[ $# -ge 2 ] || { sed -n '4p' "$0" >&2; exit 2; }
+core=$(cd "$(dirname "$0")/.." && pwd)
+app=$(cd "$1" && pwd)
+mkdir -p "$2"
+out=$(cd "$2" && pwd)
+shift 2
+scenes=("$@")
+[ $# -gt 0 ] || scenes=("$app"/shots/*.scene)
+
+# A fixed path: a screen may show it, and it must not differ from run to run.
+world=${TMPDIR:-/tmp}/tui-shots
+mkdir "$world" || { echo "$world is there: another run, or one that was killed" >&2; exit 1; }
+cp "$app/Cargo.lock" "$world/Cargo.lock"
+# The patch below rewrites the app's lockfile; this puts it back.
+trap 'cp "$world/Cargo.lock" "$app/Cargo.lock"; rm -rf "$world"' EXIT
+
+target=${CARGO_TARGET_DIR:-$core/target}
+cargo build -q --manifest-path "$core/Cargo.toml" --target-dir "$target" --example shoot
+cargo build -q --manifest-path "$app/Cargo.toml" --target-dir "$target" \
+	--config "patch.'https://github.com/roest1/tui-core'.tui-core.path='$core'"
+
+mkdir "$world/home"
+clean=(env -i "HOME=$world/home" "PATH=$app/shots/bin:$target/debug:$PATH"
+	"LANG=C.UTF-8" "TZ=UTC" "GH_MISSED=$world/missed" "SHOTS_REAL_HOME=$HOME")
+[ ! -x "$app/shots/setup" ] || "${clean[@]}" "$app/shots/setup"
+
+failed=0
+(cd "$world/home" && "${clean[@]}" "$target/debug/examples/shoot" "$out" "${scenes[@]}") || failed=1
+if [ -s "$world/missed" ]; then
+	echo "asked gh for what shots/bin/gh does not answer:" >&2
+	sort -u "$world/missed" >&2
+fi
+
+chrome=$(command -v google-chrome || command -v chromium || true)
+if [ -n "$chrome" ] && [ -z "${SHOTS_HTML_ONLY:-}" ]; then
+	for html in "$out"/*.html; do
+		size=$(grep -om1 'name=shot content="[0-9]* [0-9]*"' "$html" | tr -dc '0-9 ' | sed 's/^ *//;s/ /,/')
+		"$chrome" --headless --disable-gpu --no-first-run --hide-scrollbars "--user-data-dir=$world/chrome" \
+			"--window-size=$size" "--screenshot=${html%.html}.png" "file://$html" 2>/dev/null
+	done
+fi
+exit $failed

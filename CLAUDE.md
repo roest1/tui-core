@@ -19,6 +19,11 @@ were; trim them here.
   A change to the loop gets a check here. It waits for the screen to show something
   rather than sleeping, and a check that a key did NOT act uses a second key whose
   effect depends on the first. `cargo test --test pty -- <name>` runs one.
+- `shots/run APP_DIR OUT_DIR` — screenshots of an app built on this checkout, as PNGs, with
+  no terminal and no display. `examples/shoot.rs` is the terminal: it runs the app on a pty,
+  plays the app's `shots/*.scene`, and writes HTML that Chrome turns into a picture. Run it on
+  `main` and on a branch to see what a change does to github-tui and theme-tui. It draws what
+  `width` believes, so it cannot catch a glyph wezterm draws wider.
 
 ## Things not to undo
 

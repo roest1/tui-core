@@ -1059,9 +1059,9 @@ fn draw_frame(out: &mut impl Write, screen: &mut dyn Screen, c: &Chrome) -> io::
 /// `[ Repos ] · Orgs · Profile · Keys`
 ///
 /// The active one is bracketed and bright; the rest are dim. Brackets rather
-/// than a reverse-video block for the same reason the reticle uses them: this
-/// repo's one visual idiom for "here" is a pair of brackets, and a second one
-/// would be a second thing to learn.
+/// than a reverse-video block for the same reason the reticle uses them: a pair
+/// of brackets is how this repo says "the keys are talking to this". The band
+/// behind a row says something else, which row is picked, and a tab is not one.
 ///
 /// Truncated from the RIGHT when it does not fit, so the leftmost tabs -- the
 /// ones a screen puts first because they matter most -- survive a narrow
@@ -1116,8 +1116,8 @@ struct View<'a> {
     x0: u16,
     top: usize,
     sel: usize,
-    /// `None` when another region has focus -- the list keeps its selection
-    /// highlight, but the brackets belong to whoever the keys are talking to.
+    /// `None` when another region has focus -- the list keeps its band, dimmer,
+    /// but the brackets belong to whoever the keys are talking to.
     reticle: Option<&'a Reticle>,
 }
 
@@ -1149,11 +1149,22 @@ fn draw_rows(
     // Pictures go where the terminal can place them by id, or nowhere.
     let pictures = crate::image::supported();
     let mut want: Vec<crate::image::Want> = Vec::new();
+    let info = crate::term_info();
+    let band = band(info.fg, info.bg, reticle.is_some());
+    // One row's pieces, held back so the band can be put behind all of them.
+    let mut line: Vec<u8> = Vec::new();
 
     for i in 0..height {
         let y = y0 + i as u16;
-        queue!(out, cursor::MoveTo(x0, y), style::Print(&blank))?;
-        let Some(row) = vis.get(top + i).map(|&r| &rows[r]) else {
+        let row = vis.get(top + i).map(|&r| &rows[r]);
+        let picked = top + i == sel && row.is_some_and(|r| r.selectable);
+        queue!(out, cursor::MoveTo(x0, y))?;
+        if picked {
+            queue!(out, style::Print(format!("{band}{blank}\x1b[0m")))?;
+        } else {
+            queue!(out, style::Print(&blank))?;
+        }
+        let Some(row) = row else {
             continue;
         };
         if !row.selectable && row.label.is_empty() {
@@ -1231,15 +1242,15 @@ fn draw_rows(
         // frame closing around whitespace.
         let name_cols = crate::width::width(label.trim_end());
 
-        queue!(out, cursor::MoveTo(indent, y))?;
+        queue!(line, cursor::MoveTo(indent, y))?;
         let styled = if row.group {
             format!("\x1b[1m{label}\x1b[0m")
-        } else if top + i == sel {
+        } else if picked {
             format!("\x1b[1;38;5;255m{label}\x1b[0m")
         } else {
             fg(250, &label)
         };
-        queue!(out, style::Print(styled))?;
+        queue!(line, style::Print(styled))?;
 
         // The detail starts a full SPREAD_ROOM past the label, because that is
         // exactly where the reticle's closing bracket can reach at full
@@ -1248,11 +1259,13 @@ fn draw_rows(
         if let Some(detail) = &row.detail {
             let dx = indent + label_cols as u16 + SPREAD_ROOM;
             let room = left.saturating_sub(dx + badge_w + 1);
+            // A shade brighter on the band, which eats some of the contrast.
+            let colour = if picked { 250 } else { 244 };
             if room > 2 {
                 queue!(
-                    out,
+                    line,
                     cursor::MoveTo(dx, y),
-                    style::Print(fg(244, truncate(detail, room)))
+                    style::Print(fg(colour, truncate(detail, room)))
                 )?;
             }
         }
@@ -1265,7 +1278,7 @@ fn draw_rows(
         for (badge, color) in badges.iter().rev() {
             let w = crate::width::width(badge) as u16;
             bx = bx.saturating_sub(w + 1);
-            queue!(out, cursor::MoveTo(bx, y), style::Print(fg(color, badge)))?;
+            queue!(line, cursor::MoveTo(bx, y), style::Print(fg(color, badge)))?;
         }
 
         if let Some(r) = reticle.filter(|r| r.row() == top + i && row.selectable) {
@@ -1276,7 +1289,7 @@ fn draw_rows(
             let close = (indent + name_cols as u16 + spread).min(left.saturating_sub(kept));
             if close > indent {
                 queue!(
-                    out,
+                    line,
                     cursor::MoveTo(open, y),
                     style::Print(fg(211, '[')),
                     cursor::MoveTo(close, y),
@@ -1284,6 +1297,13 @@ fn draw_rows(
                 )?;
             }
         }
+
+        if picked {
+            out.write_all(&on_band(&line, &band))?;
+        } else {
+            out.write_all(&line)?;
+        }
+        line.clear();
     }
     if pictures {
         out.write_all(&crate::image::sync(x0, left, &want))?;
@@ -1292,6 +1312,46 @@ fn draw_rows(
 }
 
 const SPREAD_ROOM: u16 = 5;
+
+/// The background behind the row under the cursor: the terminal's own
+/// background, part of the way to its foreground, so it reads as lifted in a
+/// light theme and a dark one. Half as far in a region without the keys.
+///
+/// The bright one is the colour theme-tui's contact sheet puts behind the font
+/// that is picked (`theme::selection`), because the two share a screen.
+fn band(fg: [u8; 3], bg: [u8; 3], focused: bool) -> String {
+    let pct: u32 = if focused { 18 } else { 9 };
+    let [r, g, b] =
+        std::array::from_fn(|i| (u32::from(fg[i]) * pct + u32::from(bg[i]) * (100 - pct)) / 100);
+    format!("\x1b[48;2;{r};{g};{b}m")
+}
+
+/// `line` drawn on `band`, and everything reset after.
+///
+/// Every piece of a row ends in a reset, and a screen's own text can hold more
+/// of them, so the band is put back after each. After resets ALONE: a colour
+/// leaves the background as it was.
+fn on_band(line: &[u8], band: &str) -> Vec<u8> {
+    let mut out = Vec::from(band);
+    let mut rest = line;
+    while let Some(at) = rest.windows(2).position(|w| w == b"\x1b[") {
+        let params = &rest[at + 2..];
+        let Some(len) = params.iter().position(|b| (0x40..=0x7e).contains(b)) else {
+            break;
+        };
+        let (seen, after) = rest.split_at(at + 2 + len + 1);
+        out.extend_from_slice(seen);
+        // `ESC [ m`, `ESC [ 0 m`, `ESC [ 0 ; 1 m`.
+        let first = params[..len].split(|&b| b == b';').next().unwrap_or(&[]);
+        if params[len] == b'm' && first.iter().all(|&b| b == b'0') {
+            out.extend_from_slice(band.as_bytes());
+        }
+        rest = after;
+    }
+    out.extend_from_slice(rest);
+    out.extend_from_slice(b"\x1b[0m");
+    out
+}
 
 /// `text` in one of the 256 colours, reset after.
 fn fg(colour: impl std::fmt::Display, text: impl std::fmt::Display) -> String {
@@ -1543,11 +1603,36 @@ fn truncate(s: &str, width: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        first_selectable, footer_lines, jump, layout, left_width, poll_timeout, scrolled, seek,
-        settled, under_cursor, Duration, FRAME,
+        band, first_selectable, footer_lines, jump, layout, left_width, on_band, poll_timeout,
+        scrolled, seek, settled, under_cursor, Duration, FRAME,
     };
     use crate::nav::Action;
     use crate::screen::Row;
+
+    /// A hole in the band wherever a piece of the row ended is what it looks
+    /// like to get this wrong.
+    #[test]
+    fn the_band_survives_every_reset_in_the_row() {
+        let drawn = |s: &str| String::from_utf8(on_band(s.as_bytes(), "<B>")).unwrap();
+        for reset in ["\x1b[0m", "\x1b[m", "\x1b[0;1;4m"] {
+            assert_eq!(
+                drawn(&format!("a{reset}b")),
+                format!("<B>a{reset}<B>b\x1b[0m")
+            );
+        }
+        for other in ["\x1b[38;5;211m", "\x1b[1m", "\x1b[10;20H", "\x1b[H"] {
+            assert_eq!(drawn(&format!("a{other}b")), format!("<B>a{other}b\x1b[0m"));
+        }
+    }
+
+    /// Between the two colours the terminal has, whichever is the lighter.
+    #[test]
+    fn the_band_is_lifted_off_the_background() {
+        let (white, black) = ([255; 3], [0; 3]);
+        assert_eq!(band(white, black, true), "\x1b[48;2;45;45;45m");
+        assert_eq!(band(white, black, false), "\x1b[48;2;22;22;22m");
+        assert_eq!(band(black, white, true), "\x1b[48;2;209;209;209m");
+    }
 
     /// The difference between "no rows" and "no rows SHOWING". A screen with
     /// nothing in it has always been handed row 0 and copes; a screen whose

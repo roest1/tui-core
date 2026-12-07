@@ -369,7 +369,7 @@ against a terminal that reports a 21px cell and checking the canvas comes back
 at 21.00px per row.
 ## Left-column layout
 
-Four slots, and three of them exist because the first version got it wrong:
+Five slots, and three of them exist because the first version got it wrong:
 
 - **label** — bold when the row is a `group`, so headers read as headers with
   no glyph needed to say so.
@@ -383,6 +383,10 @@ Four slots, and three of them exist because the first version got it wrong:
   divider into the pane.
 - **spacers** — `Row::spacer()`, skipped by navigation. A cursor that can rest
   in a blank row turns a grouping device into a pothole.
+- **band** — a background the width of the region, behind the row under the
+  cursor. Brackets say which region has the keys; the band says which row is
+  picked, so a region without the keys keeps one, dimmer. It is put back after
+  every reset in the row (`app::on_band`), or it has a hole after each piece.
 
 The reticle brackets the NAME, not the padded label, so a header padded for
 column alignment does not render as `[ claude      ]`.

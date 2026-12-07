@@ -1259,13 +1259,11 @@ fn draw_rows(
         if let Some(detail) = &row.detail {
             let dx = indent + label_cols as u16 + SPREAD_ROOM;
             let room = left.saturating_sub(dx + badge_w + 1);
-            // A shade brighter on the band, which eats some of the contrast.
-            let colour = if picked { 250 } else { 244 };
             if room > 2 {
                 queue!(
                     line,
                     cursor::MoveTo(dx, y),
-                    style::Print(fg(colour, truncate(detail, room)))
+                    style::Print(fg(244, truncate(detail, room)))
                 )?;
             }
         }
@@ -1331,6 +1329,9 @@ fn band(fg: [u8; 3], bg: [u8; 3], focused: bool) -> String {
 /// Every piece of a row ends in a reset, and a screen's own text can hold more
 /// of them, so the band is put back after each. After resets ALONE: a colour
 /// leaves the background as it was.
+///
+/// Greys come out six steps brighter. The band eats their contrast, and the
+/// dimmest, a pull request's number, was all but gone from the picked row.
 fn on_band(line: &[u8], band: &str) -> Vec<u8> {
     let mut out = Vec::from(band);
     let mut rest = line;
@@ -1340,7 +1341,17 @@ fn on_band(line: &[u8], band: &str) -> Vec<u8> {
             break;
         };
         let (seen, after) = rest.split_at(at + 2 + len + 1);
-        out.extend_from_slice(seen);
+        let grey = std::str::from_utf8(&params[..len])
+            .ok()
+            .and_then(|p| p.strip_prefix("38;5;")?.parse::<u8>().ok())
+            .filter(|n| params[len] == b'm' && (232..=249).contains(n));
+        match grey {
+            Some(n) => {
+                out.extend_from_slice(&rest[..at]);
+                out.extend_from_slice(format!("\x1b[38;5;{}m", n + 6).as_bytes());
+            }
+            None => out.extend_from_slice(seen),
+        }
         // `ESC [ m`, `ESC [ 0 m`, `ESC [ 0 ; 1 m`.
         let first = params[..len].split(|&b| b == b';').next().unwrap_or(&[]);
         if params[len] == b'm' && first.iter().all(|&b| b == b'0') {
@@ -1622,6 +1633,15 @@ mod tests {
         }
         for other in ["\x1b[38;5;211m", "\x1b[1m", "\x1b[10;20H", "\x1b[H"] {
             assert_eq!(drawn(&format!("a{other}b")), format!("<B>a{other}b\x1b[0m"));
+        }
+    }
+
+    /// Only greys, and not the ones already bright.
+    #[test]
+    fn greys_are_brighter_on_the_band() {
+        let drawn = |n: u8| on_band(format!("a\x1b[38;5;{n}mb").as_bytes(), "");
+        for (n, want) in [(240, 246), (244, 250), (249, 255), (250, 250), (211, 211)] {
+            assert_eq!(drawn(n), format!("a\x1b[38;5;{want}mb\x1b[0m").as_bytes());
         }
     }
 

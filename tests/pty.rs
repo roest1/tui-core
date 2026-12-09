@@ -76,6 +76,10 @@ type Check = fn() -> Result<(), String>;
 
 const CHECKS: &[(&str, Check)] = &[
     (
+        "the_band_is_on_the_row_under_the_cursor",
+        the_band_is_on_the_row_under_the_cursor,
+    ),
+    (
         "a_sidebar_pick_reaches_the_list",
         a_sidebar_pick_reaches_the_list,
     ),
@@ -444,6 +448,17 @@ fn a_late_probe_reply_is_not_typed() -> Result<(), String> {
     })
 }
 
+/// Behind one row, the whole width of it, and gone from the row it left.
+fn the_band_is_on_the_row_under_the_cursor() -> Result<(), String> {
+    let mut t = Term::open("plain", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("plain-0"))?;
+    t.wait("the band on the first row", |t| t.banded() == ["plain-0"])?;
+    t.send("j")?;
+    t.wait("the band on the second row alone", |t| {
+        t.banded() == ["plain-1"]
+    })
+}
+
 /// Time spent waiting for a key was counted as animation time, so the first
 /// frame after a pause had already closed most of the way: a single keypress
 /// never drew the brackets at the full spread it had just been given.
@@ -668,6 +683,19 @@ impl Term {
         self.line(self.grid.cells.len() - 1).trim().to_string()
     }
 
+    /// The names on the rows with a band behind every cell, up to the divider.
+    fn banded(&self) -> Vec<String> {
+        let rows = self.grid.cells.iter().zip(&self.grid.lifted);
+        rows.filter_map(|(cells, lifted)| {
+            let edge = cells.iter().position(|&c| c == '\u{2502}')?;
+            lifted[..edge].iter().all(|&l| l).then(|| {
+                let text: String = cells[..edge].iter().collect();
+                text.replace(['[', ']'], "").trim().to_string()
+            })
+        })
+        .collect()
+    }
+
     /// What the reticle's brackets are around.
     fn bracketed(&self) -> Option<String> {
         self.grid.to_string().lines().find_map(|l| {
@@ -702,7 +730,8 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 }
 
 /// As much of a terminal as this crate draws on: absolute cursor moves, a
-/// full clear, and text. Colours and modes are read and dropped.
+/// full clear, text, and whether it has a background colour. The other colours,
+/// and the modes, are read and dropped.
 ///
 /// Small because the crate is disciplined about what it emits -- every row is
 /// positioned with its own `CSI row ; col H` and nothing scrolls -- and
@@ -710,6 +739,9 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 /// here that the layout gave it.
 struct Grid {
     cells: Vec<Vec<char>>,
+    /// Which cells were drawn with a background colour.
+    lifted: Vec<Vec<bool>>,
+    background: bool,
     row: usize,
     col: usize,
     state: State,
@@ -731,6 +763,8 @@ impl Grid {
     fn new(rows: u16, cols: u16) -> Self {
         Self {
             cells: vec![vec![' '; cols as usize]; rows as usize],
+            lifted: vec![vec![false; cols as usize]; rows as usize],
+            background: false,
             row: 0,
             col: 0,
             state: State::Text,
@@ -743,11 +777,18 @@ impl Grid {
         for line in &mut self.cells {
             line.resize(cols as usize, ' ');
         }
+        self.lifted.resize(rows as usize, Vec::new());
+        for line in &mut self.lifted {
+            line.resize(cols as usize, false);
+        }
     }
 
     fn clear(&mut self) {
         for line in &mut self.cells {
             line.fill(' ');
+        }
+        for line in &mut self.lifted {
+            line.fill(false);
         }
     }
 
@@ -798,6 +839,8 @@ impl Grid {
                     self.col = at.next().unwrap_or(1).saturating_sub(1);
                 }
                 'J' if params == "2" => self.clear(),
+                'm' if params.starts_with("48;") => self.background = true,
+                'm' if params.is_empty() || params.starts_with('0') => self.background = false,
                 '\x40'..='\x7e' => {}
                 c => {
                     params.push(c);
@@ -819,6 +862,7 @@ impl Grid {
                 for cell in &mut line[self.col + 1..self.col + wide] {
                     *cell = CONTINUED;
                 }
+                self.lifted[self.row][self.col..self.col + wide].fill(self.background);
             }
         }
         self.col += wide;

@@ -660,17 +660,27 @@ impl Grid {
             bg = hex(BG),
             fg = hex(FG),
         );
+        // Under every glyph, as a terminal draws them: a glyph wider than its
+        // cell would be cut off by the background of the next.
+        let mut backgrounds = String::new();
+        let mut glyphs = String::new();
         for (y, line) in self.cells.iter().enumerate() {
             for (x, cell) in line.iter().enumerate() {
                 let (fg, bg) = colors(&cell.style);
-                let plain = cell.text == " " && bg.is_none() && !cell.style.underline;
-                if cell.text.is_empty() || plain {
+                if cell.text.is_empty() {
                     continue;
                 }
                 let wide = 1 + usize::from(line.get(x + 1).is_some_and(|c| c.text.is_empty()));
                 let mut css = format!("left:{}px;top:{}px;width:{}px", x * cw, y * ch, wide * cw);
                 if let Some(bg) = bg {
-                    let _ = write!(css, ";background:{}", hex(bg));
+                    let _ = writeln!(
+                        backgrounds,
+                        "<b style=\"{css};background:{}\"></b>",
+                        hex(bg)
+                    );
+                }
+                if cell.text == " " && !cell.style.underline {
+                    continue;
                 }
                 // Rules are drawn to the cell's edges, as a terminal draws
                 // them. A font's own stop short and a divider comes out dashed.
@@ -692,12 +702,14 @@ impl Grid {
                     }
                 };
                 let _ = writeln!(
-                    out,
+                    glyphs,
                     "<b style=\"font-weight:normal;{css}\">{}</b>",
                     escape(text)
                 );
             }
         }
+        out.push_str(&backgrounds);
+        out.push_str(&glyphs);
         for ((id, _), at) in &self.placed {
             if let Some(data) = self.sent.get(id) {
                 let _ = writeln!(

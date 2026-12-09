@@ -208,6 +208,10 @@ impl Screen for Host {
         self.active().initial_side_sel()
     }
 
+    fn name(&self) -> &'static str {
+        self.active().name()
+    }
+
     fn on_action(&mut self, action: Action, sel: usize) -> Flow {
         match action {
             Action::NextTab | Action::PrevTab => {
@@ -455,6 +459,7 @@ mod tests {
         assert!(matches!(h.answered(Some("x".into())), Flow::Continue));
         assert!(matches!(h.tick(), Tick::Idle));
         assert_eq!(h.initial_side_sel(), None);
+        assert!(h.name().ends_with("Fake"), "{}", h.name());
 
         h.on_action(Action::NextTab, 0);
 
@@ -473,6 +478,7 @@ mod tests {
             "a tab not yet visited answers for itself"
         );
         assert_eq!(h.initial_side_sel(), Some(1));
+        assert!(h.name().ends_with("Wide"), "{}", h.name());
     }
 
     #[test]

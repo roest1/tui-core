@@ -348,6 +348,19 @@ pub trait Screen {
         0
     }
 
+    /// The screen's type, as the compiler spells it: `github::prs::Prs`.
+    ///
+    /// For a test that holds only a `Box<dyn Screen>` and has to say which
+    /// screen that is: one that presses every key on every screen an app can
+    /// reach, and reports the ones it never got to. Not for drawing.
+    ///
+    /// Leave the default. It is built once for each implementor, so it names
+    /// the real type, where a caller asking `type_name` of the box would get
+    /// `dyn Screen`. `Host` forwards it, so a host answers for the tab showing.
+    fn name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
     /// Which SIDEBAR row to put that cursor on, if the screen has a view.
     /// Default: none, and the sidebar cursor stays where it is.
     ///

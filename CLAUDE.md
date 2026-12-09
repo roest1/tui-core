@@ -23,7 +23,11 @@ were; trim them here.
   no terminal and no display. `examples/shoot.rs` is the terminal: it runs the app on a pty,
   plays the app's `shots/*.scene`, and writes HTML that Chrome turns into a picture. Run it on
   `main` and on a branch to see what a change does to github-tui and theme-tui. It draws what
-  `width` believes, so it cannot catch a glyph wezterm draws wider.
+  `width` believes, so it cannot catch a glyph wezterm draws wider. Beside each picture is
+  the screen as text, and beside each scene a `.calls` file of what its stand-ins were asked;
+  an app keeps both and compares them in CI (github-tui's `shots/check`). That only works
+  because the run is the same twice: the clock is `SHOTS_NOW`, and a request the stand-in
+  cannot answer fails the run instead of drawing an error state.
 
 ## Things not to undo
 

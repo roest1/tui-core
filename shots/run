@@ -7,10 +7,18 @@
 # framework change can be looked at in every app before it is merged. Then
 # plays APP_DIR/shots/*.scene (see examples/shoot.rs) and leaves a PNG per shot
 # in OUT_DIR; HTML alone if there is no Chrome, or SHOTS_HTML_ONLY is set.
+# Beside each is the screen as text, and beside each scene what its stand-ins
+# were asked (examples/shoot.rs says how), for a test to compare.
 #
 # The app runs in a fresh HOME with a clean environment. APP_DIR/shots/setup
 # fills that HOME and APP_DIR/shots/bin goes first on PATH, which is where an
-# app puts a stand-in for anything that reaches the network.
+# app puts a stand-in for anything that reaches the network. A request the
+# stand-in has no answer for fails the run: the screen is then showing an error
+# nobody chose to take a picture of.
+#
+# The clock is SHOTS_NOW, an epoch second, and the same one every run unless
+# the caller sets another. Setup, the stand-ins and the app all read it, so a
+# screen that says "3 hours ago" or "14:00" says it again tomorrow.
 set -euo pipefail
 
 [ $# -ge 2 ] || { sed -n '4p' "$0" >&2; exit 2; }
@@ -21,6 +29,8 @@ out=$(cd "$2" && pwd)
 shift 2
 scenes=("$@")
 [ $# -gt 0 ] || scenes=("$app"/shots/*.scene)
+# The scenes are played from inside the fresh HOME.
+for i in "${!scenes[@]}"; do scenes[i]=$(realpath "${scenes[i]}"); done
 
 # A fixed path: a screen may show it, and it must not differ from run to run.
 world=${TMPDIR:-/tmp}/tui-shots
@@ -36,7 +46,8 @@ cargo build -q --manifest-path "$app/Cargo.toml" --target-dir "$target" \
 
 mkdir "$world/home"
 clean=(env -i "HOME=$world/home" "PATH=$app/shots/bin:$target/debug:$PATH"
-	"LANG=C.UTF-8" "TZ=UTC" "GH_MISSED=$world/missed" "SHOTS_REAL_HOME=$HOME")
+	"LANG=C.UTF-8" "TZ=UTC" "GH_MISSED=$world/missed" "SHOTS_REAL_HOME=$HOME"
+	"SHOTS_NOW=${SHOTS_NOW:-1767787200}") # 2026-01-07 12:00 UTC
 [ ! -x "$app/shots/setup" ] || "${clean[@]}" "$app/shots/setup"
 
 failed=0
@@ -44,6 +55,7 @@ failed=0
 if [ -s "$world/missed" ]; then
 	echo "asked gh for what shots/bin/gh does not answer:" >&2
 	sort -u "$world/missed" >&2
+	failed=1
 fi
 
 chrome=$(command -v google-chrome || command -v chromium || true)

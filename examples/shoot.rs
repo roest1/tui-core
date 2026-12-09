@@ -13,24 +13,34 @@
 //!     wait Branches      until the screen shows this text
 //!     gone fetching      until it does not
 //!     keys jj<cr>        type; <cr> <esc> <tab> <space> are keys
-//!     shot branches      settle, then write branches.html
+//!     shot branches      settle, then write branches.html and branches.txt
 //!
 //! The program gets this process's environment, so whoever calls this decides
 //! what `HOME` and `gh` are. A step that does not happen in time fails the
 //! scene and prints the screen: a picture of the wrong thing is worse than
 //! none.
 //!
+//! `branches.txt` is the same screen as plain text, which is what a test can
+//! compare and a review can read as a diff. A program that shows the time
+//! reads `SHOTS_NOW`, an epoch second, so the text is the same on every run.
+//!
+//! The program also gets `SHOTS_CALLS`, a file of this scene's own. A stand-in
+//! for something on the network appends a line for each thing it is asked, and
+//! `<scene>.calls` then lists, under each shot, what was asked for the first
+//! time on the way to it. A repeat is left out, so a screen that asks again on
+//! a timer cannot make two runs differ.
+//!
 //! Cells are measured with `tui_core::width`, so the picture shows the layout
 //! the crate believes in. It is NOT evidence about a real terminal: a glyph
 //! wezterm draws wider than `width` says looks fine here.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
 use std::time::{Duration, Instant};
 
@@ -97,6 +107,8 @@ fn play(scene: &Path, out: &Path) -> Result<(), String> {
     let text = std::fs::read_to_string(scene).map_err(|e| format!(" {e}"))?;
     let mut size = (140u16, 40u16);
     let mut term: Option<Term> = None;
+    let stem = scene.file_stem().unwrap_or_default().to_string_lossy();
+    let mut calls = Calls::new(out, &stem);
     for (n, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -110,7 +122,7 @@ fn play(scene: &Path, out: &Path) -> Result<(), String> {
                 .and_then(|(c, r)| Some((c.parse().ok()?, r.trim().parse().ok()?)))
                 .map(|s| size = s)
                 .ok_or_else(|| "size wants columns and rows".to_string()),
-            ("run", None) => Term::open(rest, size)
+            ("run", None) => Term::open(rest, size, &calls.log)
                 .map(|t| term = Some(t))
                 .map_err(|e| format!("could not run {rest}: {e}")),
             ("wait", Some(t)) => t.until(line, |s| s.contains(rest)),
@@ -119,6 +131,9 @@ fn play(scene: &Path, out: &Path) -> Result<(), String> {
             ("shot", Some(t)) => t.settle().and_then(|()| {
                 let path = out.join(format!("{rest}.html"));
                 std::fs::write(&path, t.grid.html(rest)).map_err(|e| e.to_string())?;
+                std::fs::write(path.with_extension("txt"), t.grid.text())
+                    .map_err(|e| e.to_string())?;
+                calls.shot(rest);
                 println!("{}", path.display());
                 Ok(())
             }),
@@ -126,7 +141,58 @@ fn play(scene: &Path, out: &Path) -> Result<(), String> {
         };
         step.map_err(|why| format!("{}: {why}", n + 1))?;
     }
-    Ok(())
+    drop(term);
+    calls.write(out, &stem).map_err(|e| format!(" {e}"))
+}
+
+/// What a scene's stand-ins were asked, shot by shot.
+struct Calls {
+    /// Where they write: `SHOTS_CALLS` in the program's environment.
+    log: PathBuf,
+    seen: BTreeSet<String>,
+    /// `(shot, what was first asked on the way to it)`.
+    shots: Vec<(String, BTreeSet<String>)>,
+}
+
+impl Calls {
+    fn new(out: &Path, stem: &str) -> Self {
+        let log = out.join(format!(".{stem}.asked"));
+        let _ = std::fs::remove_file(&log);
+        Self {
+            log,
+            seen: BTreeSet::new(),
+            shots: Vec::new(),
+        }
+    }
+
+    fn shot(&mut self, name: &str) {
+        let asked = std::fs::read_to_string(&self.log).unwrap_or_default();
+        let new: BTreeSet<String> = asked
+            .lines()
+            .filter(|l| !self.seen.contains(*l))
+            .map(str::to_string)
+            .collect();
+        self.seen.extend(new.iter().cloned());
+        self.shots.push((name.to_string(), new));
+    }
+
+    /// `<scene>.calls`, if anything logged at all: an app with no stand-in
+    /// gets no file rather than an empty one.
+    fn write(&self, out: &Path, stem: &str) -> io::Result<()> {
+        let logged = self.log.exists();
+        let _ = std::fs::remove_file(&self.log);
+        if !logged {
+            return Ok(());
+        }
+        let mut text = String::new();
+        for (name, new) in &self.shots {
+            let _ = writeln!(text, "# {name}");
+            for line in new {
+                let _ = writeln!(text, "{line}");
+            }
+        }
+        std::fs::write(out.join(format!("{stem}.calls")), text)
+    }
 }
 
 // ─── The program, on a pty ───────────────────────────────────────────────
@@ -138,7 +204,7 @@ struct Term {
 }
 
 impl Term {
-    fn open(line: &str, (cols, rows): (u16, u16)) -> io::Result<Self> {
+    fn open(line: &str, (cols, rows): (u16, u16), calls: &Path) -> io::Result<Self> {
         let mut words = line.split_whitespace();
         let program = words
             .next()
@@ -174,7 +240,8 @@ impl Term {
         command
             .args(words)
             .env("TERM", "xterm-256color")
-            .env("COLORTERM", "truecolor");
+            .env("COLORTERM", "truecolor")
+            .env("SHOTS_CALLS", calls);
         // SAFETY: `login_tty` is setsid, an ioctl, dup2 and close, which is
         // all that may safely run between fork and exec.
         unsafe {

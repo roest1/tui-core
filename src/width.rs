@@ -167,9 +167,11 @@ pub fn char_width(c: char) -> usize {
         | 0x1F6CC
         | 0x1F6D0..=0x1F6D2
         | 0x1F6D5..=0x1F6D7
+        | 0x1F6DC..=0x1F6DF
         | 0x1F6EB..=0x1F6EC
         | 0x1F6F4..=0x1F6FC
         | 0x1F7E0..=0x1F7EB
+        | 0x1F7F0
         | 0x1F90C..=0x1F93A
         | 0x1F93C..=0x1F945
         | 0x1F947..=0x1F9FF
@@ -283,6 +285,26 @@ mod tests {
             '\u{1f33f}',
         ] {
             assert_eq!(char_width(c), 2, "{c:?}");
+        }
+    }
+
+    /// Wide emoji that Unicode 14 and 15 put in gaps between older ranges. At
+    /// one cell each, a pull request title holding one pushed the rest of its
+    /// row right by a cell. `\u{1f6d8}` and `\u{1f6e0}` are the neighbours, which
+    /// wezterm draws in one.
+    #[test]
+    fn emoji_from_unicode_14_and_15_are_two_cells() {
+        for c in [
+            '\u{1f6dc}',
+            '\u{1f6dd}',
+            '\u{1f6de}',
+            '\u{1f6df}',
+            '\u{1f7f0}',
+        ] {
+            assert_eq!(char_width(c), 2, "{c:?}");
+        }
+        for c in ['\u{1f6d8}', '\u{1f6e0}'] {
+            assert_eq!(char_width(c), 1, "{c:?}");
         }
     }
 

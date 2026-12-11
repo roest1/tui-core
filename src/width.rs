@@ -100,10 +100,9 @@ pub fn char_width(c: char) -> usize {
     let u = c as u32;
     match u {
         // Combining marks: drawn on top of the previous cell, so they add
-        // nothing. A variation selector (FE0F) is in here, which matters --
-        // it is what turns `⚠` into an emoji presentation without widening it
-        // in most terminals.
-        0x0300..=0x036F | 0xFE00..=0xFE0F | 0x200D => 0,
+        // nothing. A variation selector (FE0F) is in here: whether it widens
+        // the character before it is the terminal's choice, see `drawn`.
+        0x0300..=0x036F | 0x20D0..=0x20FF | 0xFE00..=0xFE0F | 0x200D => 0,
         // The ranges Unicode marks Emoji_Presentation=Yes below U+1F000.
         // Written out rather than approximated, because `↑` (2191) and `★`
         // (2605) are NEIGHBOURS of wide characters and are one cell -- an
@@ -178,20 +177,40 @@ pub fn char_width(c: char) -> usize {
     }
 }
 
+/// Cells `c` adds after `before`.
+///
+/// `⚠` is one cell, and `⚠` followed by U+FE0F asks for the color emoji.
+/// Terminals disagree about that pair: by Unicode 14's rules it is two cells,
+/// and by older ones, wezterm's default among them, it stays one. `two` is
+/// what this terminal does, as `probe` measured it.
+fn drawn(c: char, before: Option<char>, two: bool) -> usize {
+    let widens = |b: char| char_width(b) == 1 && !b.is_ascii_alphabetic() && b != ' ';
+    if c == '\u{fe0f}' && two && before.is_some_and(widens) {
+        return 1;
+    }
+    char_width(c)
+}
+
 /// Cells a whole string occupies, ANSI escapes excluded.
 ///
 /// The escapes have to be skipped rather than counted: they are characters in
 /// the string and nothing on screen, which is the same arithmetic `lib/sgr.sh`
 /// and `make help`'s typewriter both have to do.
 pub fn width(s: &str) -> usize {
+    width_where(s, crate::term_info().wide_fe0f)
+}
+
+fn width_where(s: &str, two: bool) -> usize {
     let mut total = 0;
+    let mut before = None;
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
         if c == '\x1b' {
             rest_of_escape(&mut chars, |_| {});
             continue;
         }
-        total += char_width(c);
+        total += drawn(c, before, two);
+        before = Some(c);
     }
     total
 }
@@ -227,7 +246,11 @@ pub fn rpad(s: &str, cells: usize) -> String {
 /// what dropped the reset the string ended with: a truncated red line in the
 /// pane used to turn the plain lines under it red.
 pub fn truncate(s: &str, cells: usize) -> String {
-    if width(s) <= cells {
+    truncate_where(s, cells, crate::term_info().wide_fe0f)
+}
+
+fn truncate_where(s: &str, cells: usize, two: bool) -> String {
+    if width_where(s, two) <= cells {
         return s.to_string();
     }
     if cells == 0 {
@@ -237,6 +260,7 @@ pub fn truncate(s: &str, cells: usize) -> String {
     let mut out = String::new();
     let mut used = 0;
     let mut styled = false;
+    let mut before = None;
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
         if c == '\x1b' {
@@ -245,12 +269,13 @@ pub fn truncate(s: &str, cells: usize) -> String {
             rest_of_escape(&mut chars, |e| out.push(e));
             continue;
         }
-        let w = char_width(c);
+        let w = drawn(c, before, two);
         if used + w > budget {
             break;
         }
         out.push(c);
         used += w;
+        before = Some(c);
     }
     out.push('\u{2026}');
     if styled {
@@ -304,10 +329,44 @@ mod tests {
         assert_eq!(width("\x1b[1m\u{2705} ok\x1b[0m"), 5);
     }
 
-    /// A variation selector styles the previous character without widening it.
+    /// A variation selector adds nothing in a terminal that has not said
+    /// otherwise.
     #[test]
     fn a_combining_mark_adds_nothing() {
         assert_eq!(width("\u{26a0}\u{fe0f}"), 1);
+    }
+
+    /// Where the terminal draws `⚠` and U+FE0F in two cells, so does this, and
+    /// only for that: an emoji already two cells wide stays two.
+    #[test]
+    fn an_emoji_asked_for_in_color_is_as_wide_as_the_terminal_draws_it() {
+        for (s, one, two) in [
+            ("\u{1f6e1}\u{fe0f}", 1, 2),
+            ("\u{1f3d6}\u{fe0f} x", 3, 4),
+            // A keycap: the digit, the selector and an enclosing mark.
+            ("1\u{fe0f}\u{20e3}", 1, 2),
+            ("\u{1f6e1}", 1, 1),
+            ("\u{2705}\u{fe0f}", 2, 2),
+            ("a\u{fe0f}", 1, 1),
+            ("\u{fe0f}", 0, 0),
+        ] {
+            assert_eq!(width_where(s, false), one, "{s:?} in one cell");
+            assert_eq!(width_where(s, true), two, "{s:?} in two cells");
+        }
+    }
+
+    /// A cut never draws past its budget, whichever half of the pair it lands
+    /// on.
+    #[test]
+    fn truncation_counts_a_color_emoji_as_drawn() {
+        let s = "ab\u{1f6e1}\u{fe0f}cdef";
+        for two in [false, true] {
+            for cells in 1..9 {
+                let cut = truncate_where(s, cells, two);
+                assert!(width_where(&cut, two) <= cells, "{cut:?} in {cells}");
+            }
+        }
+        assert_eq!(truncate_where(s, 5, true), "ab\u{1f6e1}\u{fe0f}\u{2026}");
     }
 
     /// Padding a column of mixed glyph widths has to land on one boundary, or

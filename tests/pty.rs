@@ -145,6 +145,10 @@ const CHECKS: &[(&str, Check)] = &[
         a_late_probe_reply_is_not_typed,
     ),
     (
+        "a_color_emoji_is_as_wide_as_the_terminal_drew_it",
+        a_color_emoji_is_as_wide_as_the_terminal_drew_it,
+    ),
+    (
         "one_keypress_shows_the_brackets_opening",
         one_keypress_shows_the_brackets_opening,
     ),
@@ -444,6 +448,23 @@ fn a_late_probe_reply_is_not_typed() -> Result<(), String> {
     })
 }
 
+/// A symbol with U+FE0F is as wide as THIS terminal drew it, and one cell in a
+/// terminal that did not say. The screen prints what `width` believes.
+fn a_color_emoji_is_as_wide_as_the_terminal_drew_it() -> Result<(), String> {
+    for (col, says) in [
+        (Some(3), "cells-2"),
+        (Some(2), "cells-1"),
+        (None, "cells-1"),
+    ] {
+        let mut t = Term::open("emoji", 24, 100)?;
+        t.shield = col;
+        t.wait(&format!("{says} with the cursor at {col:?}"), |t| {
+            t.shows(says)
+        })?;
+    }
+    Ok(())
+}
+
 /// Time spent waiting for a key was counted as animation time, so the first
 /// frame after a pause had already closed most of the way: a single keypress
 /// never drew the brackets at the full spread it had just been given.
@@ -517,6 +538,9 @@ struct Term {
     raw: Vec<u8>,
     /// Whether to answer the probe, as a terminal does.
     answers: bool,
+    /// The column the cursor is on after the probe's emoji, for a terminal
+    /// that says.
+    shield: Option<u16>,
 }
 
 impl Term {
@@ -576,6 +600,7 @@ impl Term {
             grid: Grid::new(rows, cols),
             raw: Vec::new(),
             answers,
+            shield: None,
         })
     }
 
@@ -611,6 +636,9 @@ impl Term {
         // A pty reports the child's exit as an error rather than as an end.
         let n = self.master.read(&mut chunk).unwrap_or(0);
         let chunk = &chunk[..n];
+        if let (Some(col), true) = (self.shield, contains(chunk, b"\x1b[6n")) {
+            self.send(&format!("\x1b[1;{col}R"))?;
+        }
         if self.answers && contains(chunk, b"\x1b[c") {
             self.send("\x1b[?65;1c")?;
         }
@@ -855,6 +883,7 @@ fn show(which: &str) {
             told: 0,
         }),
         "hostile" => Box::new(Hostile),
+        "emoji" => Box::new(Emoji),
         "long" => Box::new(Plain::named(
             "a-label-that-is-much-longer-than-the-left-column-can-possibly-hold",
         )),
@@ -944,6 +973,31 @@ impl Screen for Hostile {
         Pane {
             image: None,
             lines: vec!["\x1b[38;5;203mred\x1b[0m\rpane line\x1b]52;c;aGk=\x07".into()],
+        }
+    }
+    fn on_action(&mut self, _: Action, _: usize) -> Flow {
+        Flow::Continue
+    }
+}
+
+/// A row that says how wide a color emoji is taken to be.
+struct Emoji;
+
+impl Screen for Emoji {
+    fn title(&self) -> String {
+        "emoji".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        let cells = tui_core::width::width("\u{1f6e1}\u{fe0f}");
+        vec![Row::leaf(format!("cells-{cells}"))]
+    }
+    fn footer(&self) -> String {
+        String::new()
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane {
+            image: None,
+            lines: Vec::new(),
         }
     }
     fn on_action(&mut self, _: Action, _: usize) -> Flow {

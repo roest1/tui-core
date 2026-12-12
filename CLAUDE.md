@@ -52,7 +52,9 @@ were; trim them here.
   stale one is deleted by `(image id, placement id)`; placing an id that is
   already placed makes the picture vanish, so deletes always go first;
   `ESC [ 2 J` removes every placement but keeps the data, so `draw_frame`
-  forgets the placements and the next frame places again without sending; and
+  forgets the placements and the next frame places again without sending
+  (kitty frees the data too, and says nothing, so anywhere but wezterm it is
+  sent again: `image::cleared_in`); and
   given rows alone wezterm keeps the picture's pixel width, so both cells are
   always sent and a caller draws at `image::row_pixels()`. Rows are redrawn
   every frame, so `sync` diffs against the last frame and writes nothing when

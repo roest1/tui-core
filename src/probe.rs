@@ -60,6 +60,9 @@ pub struct TermInfo {
     /// Whether the terminal answered kitty's graphics query. See
     /// `image::supported`, which is what the rest of the code asks.
     pub kitty: bool,
+    /// Whether a symbol followed by U+FE0F, such as `🛡️`, is drawn in two
+    /// cells. False when the terminal does not say. See `width`.
+    pub wide_fe0f: bool,
 }
 
 impl Default for TermInfo {
@@ -75,6 +78,7 @@ impl Default for TermInfo {
             attributes: Vec::new(),
             name: None,
             kitty: false,
+            wide_fe0f: false,
         }
     }
 }
@@ -148,6 +152,19 @@ fn name(text: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// Whether `SHIELD`, written from column one, left the cursor on column three.
+fn wide_fe0f(text: &str) -> bool {
+    text.split("\x1b[").any(|reply| {
+        reply
+            .split_once('R')
+            .and_then(|(at, _)| at.split_once(';'))
+            .is_some_and(|(row, col)| row.parse::<u16>().is_ok() && col == "3")
+    })
+}
+
+/// A one-cell symbol and the selector that asks for its color emoji.
+const SHIELD: &str = "\u{1f6e1}\u{fe0f}";
+
 /// Must be called with the terminal already in raw mode, so the replies are
 /// readable rather than being line-buffered into the void.
 pub fn probe(indices: &[u8]) -> TermInfo {
@@ -165,6 +182,9 @@ pub fn probe(indices: &[u8]) -> TermInfo {
     // Its name. These two are kept for a program behind a `Canvas`, which
     // would ask them itself and whose answers would arrive as keystrokes.
     query.push_str("\x1b[>0q");
+    // How wide it draws the pair cannot be asked, only measured: write it, ask
+    // where the cursor is, and clear the line before the first frame.
+    query.push_str(&format!("\r{SHIELD}\x1b[6n\r\x1b[K"));
     // A primary-device-attributes request goes LAST and is the finish line:
     // every terminal answers it, and it cannot overtake the replies queued
     // before it. Without a known-final reply the only options are waiting the
@@ -229,6 +249,7 @@ pub fn probe(indices: &[u8]) -> TermInfo {
     info.kitty = kitty_ok(&text);
     info.attributes = attributes(&text);
     info.name = name(&text);
+    info.wide_fe0f = wide_fe0f(&text);
 
     for part in text.split("\x1b]4;").skip(1) {
         let mut it = part.splitn(2, ';');
@@ -245,7 +266,7 @@ pub fn probe(indices: &[u8]) -> TermInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::{attributes, da1_arrived, kitty_ok, name, parse_rgb};
+    use super::{attributes, da1_arrived, kitty_ok, name, parse_rgb, wide_fe0f};
 
     /// The answer wezterm gave, measured, and the silence everything else
     /// gives.
@@ -267,6 +288,17 @@ mod tests {
         assert_eq!(attributes(kitty), [62, 52]);
         assert_eq!(name("\x1b[?62c"), None);
         assert_eq!(attributes("\x1b]11;rgb:cc/cc/cc\x07"), [0u16; 0]);
+    }
+
+    /// Column three is two cells. Anything else, silence included, is one.
+    #[test]
+    fn two_cells_is_only_a_cursor_on_column_three() {
+        assert!(wide_fe0f("\x1b[6;22;10t\x1b[1;3R\x1b[?65;4c"));
+        assert!(wide_fe0f("\x1b[24;3R"));
+        assert!(!wide_fe0f("\x1b[1;2R\x1b[?65;4c"));
+        assert!(!wide_fe0f("\x1b[1;13R"));
+        assert!(!wide_fe0f("\x1b[6;22;3t\x1b[?65;4c"));
+        assert!(!wide_fe0f(""));
     }
 
     /// The finish line has to be the device-attributes reply itself, whole.

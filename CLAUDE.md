@@ -13,8 +13,9 @@ were; trim them here.
   other half), `width` (how many CELLS a string occupies), `app` (the loop),
   `image` (pictures, by kitty's graphics protocol, in the pane and on rows), `canvas` (a
   pane another program draws into), `filter` (what
-  `/` narrows a list to), `probe` (asks the terminal for its cell size, its colors and
-  whether it speaks kitty's graphics protocol).
+  `/` narrows a list to), `probe` (asks the terminal for its cell size, its colors,
+  whether it speaks kitty's graphics protocol, and whether a symbol with U+FE0F, such as 🛡️,
+  is one cell or two, which `width` then uses).
 - `tests/pty.rs` — the event loop, driven through a real pty. The unit tests are of
   helpers; every bug the loop has had was in `app::event_loop`, which only this reaches.
   A change to the loop gets a check here. It waits for the screen to show something

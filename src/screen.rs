@@ -10,6 +10,7 @@
 //! "derive the visible rows from state" cannot desynchronise its display from
 //! its state, which is the bug class that made the old fzf screens stale.
 
+use crate::canvas::Canvas;
 use crate::nav::Action;
 use std::sync::Arc;
 use std::time::Duration;
@@ -282,6 +283,19 @@ pub trait Screen {
     fn footer(&self) -> String;
     /// Build the right-hand pane for the current selection.
     fn pane(&mut self, sel: usize, cols: u16, rows: u16) -> Pane;
+    /// The rest of the pane, when another program draws it.
+    ///
+    /// Asked after `pane`, about the same row, so this answers for the row
+    /// `pane` was last asked about. With one, `pane`'s lines are a heading
+    /// above it and the canvas has everything under them. `None`, the default,
+    /// is a pane that is only its lines.
+    ///
+    /// A screen has ONE canvas: it may come and go, but a different one in the
+    /// same place would be asked only for what changed.
+    fn canvas(&mut self) -> Option<&mut dyn Canvas> {
+        None
+    }
+
     /// Screen-specific keys. Navigation is handled for you.
     fn on_action(&mut self, action: Action, sel: usize) -> Flow;
 

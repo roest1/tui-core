@@ -258,9 +258,22 @@ pub(crate) fn sync(x0: u16, x1: u16, want: &[Want]) -> Vec<u8> {
 
 /// The screen was cleared, which took every placement with it.
 pub(crate) fn cleared() {
+    let name = crate::term_info().name.as_deref();
     if let Ok(mut k) = KITTY.lock() {
-        k.slots.clear();
-        k.pane_placed = false;
+        cleared_in(&mut k, name.is_some_and(|n| n.starts_with("WezTerm")));
+    }
+}
+
+/// `keeps` is whether the terminal still has the pictures themselves.
+///
+/// Measured: wezterm does. kitty frees one that is placed nowhere, and placing
+/// it again draws nothing and says nothing, so every avatar went at the first
+/// redraw. Anything not known to keep them is sent them again.
+fn cleared_in(k: &mut Kitty, keeps: bool) {
+    k.slots.clear();
+    k.pane_placed = false;
+    if !keeps {
+        k.sent.clear();
     }
 }
 
@@ -320,6 +333,25 @@ mod tests {
         assert!(first.contains("\x1b[3;5H"), "{first:?}");
         assert!(first.contains(&format!("a=p,i={},p={}", id_of(&png), pid((4, 2)))));
         assert!(sync_in(&mut k, 0, 40, &want).is_empty());
+    }
+
+    /// After a clear a picture is placed again, and sent again first unless
+    /// the terminal is one that kept it.
+    #[test]
+    fn a_clear_sends_again_where_the_data_went_with_it() {
+        for (keeps, sends) in [(true, false), (false, true)] {
+            let mut k = Kitty::default();
+            let png = b"face".to_vec();
+            let want = [Want {
+                at: (4, 2),
+                png: &png,
+            }];
+            sync_in(&mut k, 0, 40, &want);
+            cleared_in(&mut k, keeps);
+            let again = text(&sync_in(&mut k, 0, 40, &want));
+            assert!(again.contains("a=p,"), "{again:?}");
+            assert_eq!(again.contains("a=t,"), sends, "{again:?}");
+        }
     }
 
     /// Measured: re-placing a placed slot makes the picture vanish, so a move

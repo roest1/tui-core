@@ -51,6 +51,12 @@ pub struct TermInfo {
     /// False when nothing answered — the caller can then avoid promising
     /// pixel-exact rendering it cannot deliver.
     pub measured: bool,
+    /// The numbers in the device-attributes reply, which are what a terminal
+    /// says it can do: 4 is sixel. Empty when it did not answer.
+    pub attributes: Vec<u16>,
+    /// What the terminal calls itself, with its version, if it would say:
+    /// `WezTerm 20261209-...`, `kitty(0.46.2)`.
+    pub name: Option<String>,
     /// Whether the terminal answered kitty's graphics query. See
     /// `image::supported`, which is what the rest of the code asks.
     pub kitty: bool,
@@ -69,6 +75,8 @@ impl Default for TermInfo {
             bg: [0x23, 0x21, 0x36],
             palette: HashMap::new(),
             measured: false,
+            attributes: Vec::new(),
+            name: None,
             kitty: false,
             wide_fe0f: false,
         }
@@ -125,6 +133,25 @@ fn kitty_ok(text: &str) -> bool {
     text.contains("\x1b_Gi=31;OK")
 }
 
+/// The numbers in `CSI ? 65 ; 4 ; 6 c`.
+fn attributes(text: &str) -> Vec<u16> {
+    text.split("\x1b[?")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('c'))
+        // kitty's ends in a `;`, with nothing after it.
+        .map(|(nums, _)| nums.split(';').filter_map(|n| n.parse().ok()).collect())
+        .next()
+        .unwrap_or_default()
+}
+
+/// The name in `DCS > | name ST`.
+fn name(text: &str) -> Option<String> {
+    let (_, rest) = text.split_once("\x1bP>|")?;
+    let (name, _) = rest.split_once('\x1b')?;
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    (!name.is_empty()).then_some(name)
+}
+
 /// Whether `SHIELD`, written from column one, left the cursor on column three.
 fn wide_fe0f(text: &str) -> bool {
     text.split("\x1b[").any(|reply| {
@@ -152,6 +179,9 @@ pub fn probe(indices: &[u8]) -> TermInfo {
     // `ESC _ G i=31;OK`; one that does not drops the APC string silently,
     // and the device-attributes reply below still ends the wait.
     query.push_str("\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\");
+    // Its name. These two are kept for a program behind a `Canvas`, which
+    // would ask them itself and whose answers would arrive as keystrokes.
+    query.push_str("\x1b[>0q");
     // How wide it draws the pair cannot be asked, only measured: write it, ask
     // where the cursor is, and clear the line before the first frame.
     query.push_str(&format!("\r{SHIELD}\x1b[6n\r\x1b[K"));
@@ -217,6 +247,8 @@ pub fn probe(indices: &[u8]) -> TermInfo {
     }
 
     info.kitty = kitty_ok(&text);
+    info.attributes = attributes(&text);
+    info.name = name(&text);
     info.wide_fe0f = wide_fe0f(&text);
 
     for part in text.split("\x1b]4;").skip(1) {
@@ -234,7 +266,7 @@ pub fn probe(indices: &[u8]) -> TermInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::{da1_arrived, kitty_ok, parse_rgb, wide_fe0f};
+    use super::{attributes, da1_arrived, kitty_ok, name, parse_rgb, wide_fe0f};
 
     /// The answer wezterm gave, measured, and the silence everything else
     /// gives.
@@ -243,6 +275,19 @@ mod tests {
         assert!(kitty_ok("\x1b_Gi=31;OK\x1b\\\x1b[?65;4;6;18;22;52c"));
         assert!(!kitty_ok("\x1b[?65;4;6;18;22;52c"));
         assert!(!kitty_ok("\x1b_Gi=31;EINVAL:bad\x1b\\\x1b[?62c"));
+    }
+
+    /// As wezterm answered, measured, and as a terminal that will not say.
+    #[test]
+    fn what_the_terminal_says_it_is() {
+        let said = "\x1bP>|WezTerm 20261209\x1b\\\x1b[?65;4;6;18;22;52c";
+        assert_eq!(name(said).as_deref(), Some("WezTerm 20261209"));
+        assert_eq!(attributes(said), [65, 4, 6, 18, 22, 52]);
+        let kitty = "\x1bP>|kitty(0.48.2)\x1b\\\x1b[?62;52;c";
+        assert_eq!(name(kitty).as_deref(), Some("kitty(0.48.2)"));
+        assert_eq!(attributes(kitty), [62, 52]);
+        assert_eq!(name("\x1b[?62c"), None);
+        assert_eq!(attributes("\x1b]11;rgb:cc/cc/cc\x07"), [0u16; 0]);
     }
 
     /// Column three is two cells. Anything else, silence included, is one.

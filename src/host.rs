@@ -27,6 +27,7 @@
 //! mechanism `Flow::Retarget` exists to trigger. `app` never learns what a tab
 //! is.
 
+use crate::canvas::Canvas;
 use crate::nav::Action;
 use crate::screen::{Flow, Pane, Row, Screen, Split, Tabs, Tick};
 
@@ -183,6 +184,10 @@ impl Screen for Host {
 
     fn pane(&mut self, sel: usize, cols: u16, rows: u16) -> Pane {
         self.current().pane(sel, cols, rows)
+    }
+
+    fn canvas(&mut self) -> Option<&mut dyn Canvas> {
+        self.current().canvas()
     }
 
     fn tick(&mut self) -> Tick {
@@ -403,8 +408,18 @@ mod tests {
     /// set that is: every method with a default body.
     #[test]
     fn everything_comes_from_the_active_tab() {
-        struct Wide;
+        struct Blank;
+        impl Canvas for Blank {
+            fn paint(&mut self, _: bool) -> Vec<crate::Paint> {
+                Vec::new()
+            }
+            fn scroll(&mut self, _: Action) {}
+        }
+        struct Wide(Blank);
         impl Screen for Wide {
+            fn canvas(&mut self) -> Option<&mut dyn Canvas> {
+                Some(&mut self.0)
+            }
             fn title(&self) -> String {
                 "wide".into()
             }
@@ -449,7 +464,7 @@ mod tests {
             None,
             vec![
                 ("Narrow".into(), Box::new(Fake("n", 2)) as Box<dyn Screen>),
-                ("Wide".into(), Box::new(Wide)),
+                ("Wide".into(), Box::new(Wide(Blank))),
             ],
         );
         // The plain tab answers with the defaults.
@@ -459,6 +474,7 @@ mod tests {
         assert!(matches!(h.answered(Some("x".into())), Flow::Continue));
         assert!(matches!(h.tick(), Tick::Idle));
         assert_eq!(h.initial_side_sel(), None);
+        assert!(h.canvas().is_none());
         assert!(h.name().ends_with("Fake"), "{}", h.name());
 
         h.on_action(Action::NextTab, 0);
@@ -478,6 +494,7 @@ mod tests {
             "a tab not yet visited answers for itself"
         );
         assert_eq!(h.initial_side_sel(), Some(1));
+        assert!(h.canvas().is_some());
         assert!(h.name().ends_with("Wide"), "{}", h.name());
     }
 

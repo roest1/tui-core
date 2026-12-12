@@ -11,7 +11,8 @@ were; trim them here.
   `nav` (the keymap), `reticle` (the animated brackets), `screen` (what a
   screen provides), `host` (a screen that is several screens — the tab strip's
   other half), `width` (how many CELLS a string occupies), `app` (the loop),
-  `image` (pictures, by kitty's graphics protocol, in the pane and on rows), `filter` (what
+  `image` (pictures, by kitty's graphics protocol, in the pane and on rows), `canvas` (a
+  pane another program draws into), `filter` (what
   `/` narrows a list to), `probe` (asks the terminal for its cell size, its colors and
   whether it speaks kitty's graphics protocol).
 - `tests/pty.rs` — the event loop, driven through a real pty. The unit tests are of
@@ -71,6 +72,20 @@ were; trim them here.
   rows below it. The region is now `min(free rows, Image::rows)`, and the
   text starts under the box `pane_box` returned, which is shorter when the
   picture was wider than the pane.
+- **A canvas says what changed, and only the rest of the screen is blanked.**
+  `Screen::canvas` is for a pane another program draws, a Neovim in `github`. A pane
+  redraw is a full clear, which would take that program's pictures with it at every
+  cursor movement in the list, so `draw_frame` blanks around a canvas that is still in the
+  same place (`keep`). It is drawn whole only where the region really was blanked: a
+  resize, another pane or screen in its place, a detached child, a tab switch
+  (`Outcome::Replaced`). The loop sleeps on the canvas's descriptor and the keyboard
+  together (`wait`), so a program that draws when it likes needs no polling.
+
+  It does not weaken `width::clean`. Text is cleaned and cut to the region, and a picture
+  has to be one whole sixel, kitty or iTerm2 sequence that names no file
+  (`canvas::is_picture`). `probe` keeps the terminal's name and attributes so the program
+  behind a canvas can be told them; a question sent to the terminal while the loop runs is
+  answered as keystrokes.
 - **The two redraws are deliberate.** `app` redraws the row list per frame and
   the right-hand pane only when the *selection* changes, because a pane
   redraw is a full-screen clear and repaint. At 60fps that is megabytes a

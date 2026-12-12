@@ -31,12 +31,12 @@
 
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use tui_core::{Action, Flow, Host, Pane, Row, Screen, Split};
+use tui_core::{Action, Canvas, Flow, Host, Paint, Pane, Row, Screen, Split};
 
 /// Set in the child: which screen to show.
 const SCREEN: &str = "TUI_CORE_PTY_SCREEN";
@@ -151,6 +151,18 @@ const CHECKS: &[(&str, Check)] = &[
     (
         "an_idle_screen_writes_nothing",
         an_idle_screen_writes_nothing,
+    ),
+    (
+        "a_canvas_stays_on_the_screen_while_the_list_moves",
+        a_canvas_stays_on_the_screen_while_the_list_moves,
+    ),
+    (
+        "a_canvas_is_drawn_whole_after_something_covered_it",
+        a_canvas_is_drawn_whole_after_something_covered_it,
+    ),
+    (
+        "a_canvas_can_draw_without_a_key",
+        a_canvas_can_draw_without_a_key,
     ),
 ];
 
@@ -483,6 +495,79 @@ fn an_idle_screen_writes_nothing() -> Result<(), String> {
         0 => Ok(()),
         n => Err(format!("  {n} bytes written while idle")),
     }
+}
+
+const CLEAR: &[u8] = b"\x1b[2J";
+
+/// A canvas holds pictures that cost a lot to send, and a clear takes them
+/// all. So neither a cursor moving in the list beside it, nor the keys going
+/// into it, nor a scroll inside it may clear the screen.
+fn a_canvas_stays_on_the_screen_while_the_list_moves() -> Result<(), String> {
+    let mut t = Term::open("canvas", 24, 100)?;
+    t.wait("the canvas under the pane's own line", |t| {
+        t.shows("the heading") && t.shows("canvas line 0") && t.wrote(PICTURE)
+    })?;
+    t.quiet()?;
+    let before = t.raw.len();
+    t.send("j")?;
+    t.wait("the cursor to move", |t| {
+        t.bracketed().as_deref() == Some("drawn-1")
+    })?;
+    t.send("l")?;
+    t.wait("the footer to say where the canvas is", |t| {
+        t.footer().contains("line 1 of 100")
+    })?;
+    t.send("j")?;
+    t.wait("the canvas to scroll", |t| {
+        t.footer().contains("line 2 of 100") && !t.shows("canvas line 0.")
+    })?;
+    t.quiet()?;
+    if !t.shows("the heading") || !t.shows("canvas line 1.") {
+        return Err(format!("  the pane lost something:\n{}", t.grid));
+    }
+    if contains(&t.raw[before..], CLEAR) {
+        return Err("  the screen was cleared under the canvas".into());
+    }
+    Ok(())
+}
+
+/// The other half: where the region really was blanked, everything on the
+/// canvas is drawn again, pictures included.
+fn a_canvas_is_drawn_whole_after_something_covered_it() -> Result<(), String> {
+    let mut t = Term::open("canvas", 24, 100)?;
+    t.wait("the canvas", |t| t.shows("canvas line 0."))?;
+    t.send("G")?; // the row whose pane is only lines
+    t.wait("the plain pane alone", |t| {
+        t.shows("only lines") && !t.shows("canvas line")
+    })?;
+    let covered = t.raw.len();
+    t.send("gg")?;
+    t.wait("the canvas again", |t| {
+        t.shows("canvas line 0.") && contains(&t.raw[covered..], PICTURE)
+    })?;
+    t.send("\r")?; // a screen on top
+    t.wait("the screen on top", |t| {
+        t.shows("on-top-0") && !t.shows("canvas line")
+    })?;
+    let covered = t.raw.len();
+    t.send("q")?;
+    t.wait("the canvas after a pop", |t| {
+        t.shows("canvas line 0.") && contains(&t.raw[covered..], PICTURE)
+    })?;
+    t.quiet()?;
+    let covered = t.raw.len();
+    t.resize(30, 100)?;
+    t.wait("the canvas after a resize", |t| {
+        contains(&t.raw[covered..], PICTURE)
+    })
+}
+
+/// The program behind a canvas draws when it likes. The loop is asleep with
+/// nothing to wait for but a key, and has to wake for this too.
+fn a_canvas_can_draw_without_a_key() -> Result<(), String> {
+    let mut t = Term::open("canvas", 24, 100)?;
+    t.wait("the canvas", |t| t.shows("canvas line 0."))?;
+    t.wait("what it drew by itself", |t| t.shows("drawn by itself"))
 }
 
 /// The 1-based columns at which a reticle bracket `[` was drawn.
@@ -855,6 +940,7 @@ fn show(which: &str) {
             told: 0,
         }),
         "hostile" => Box::new(Hostile),
+        "canvas" => Box::new(Drawn::new()),
         "long" => Box::new(Plain::named(
             "a-label-that-is-much-longer-than-the-left-column-can-possibly-hold",
         )),
@@ -863,6 +949,132 @@ fn show(which: &str) {
     if let Err(e) = tui_core::app::run(screen) {
         eprintln!("pty child: {e}");
         std::process::exit(1);
+    }
+}
+
+const PICTURE: &[u8] = b"\x1b]1337;File=inline=1:AAAA\x07";
+
+/// A pane something else draws into, for every row but the last.
+struct Drawn {
+    sel: usize,
+    page: Page,
+}
+
+/// A hundred lines and a picture, and one more line when a byte arrives.
+struct Page {
+    top: usize,
+    news: File,
+    late: bool,
+    fresh: bool,
+}
+
+impl Drawn {
+    fn new() -> Self {
+        let mut ends = [0; 2];
+        // SAFETY: room for the two descriptors `pipe` writes, each then owned
+        // by exactly one `File`.
+        let (news, mut writer) = unsafe {
+            assert_eq!(libc::pipe(ends.as_mut_ptr()), 0);
+            (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1]))
+        };
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            let _ = writer.write_all(b"!");
+            // Kept open: a closed pipe is always readable.
+            std::mem::forget(writer);
+        });
+        Self {
+            sel: 0,
+            page: Page {
+                top: 0,
+                news,
+                late: false,
+                fresh: false,
+            },
+        }
+    }
+}
+
+impl Canvas for Page {
+    fn paint(&mut self, whole: bool) -> Vec<Paint> {
+        let mut fds = libc::pollfd {
+            fd: self.news.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one initialised pollfd, count 1, no wait.
+        if unsafe { libc::poll(&mut fds, 1, 0) } > 0 {
+            let _ = self.news.read(&mut [0]);
+            (self.late, self.fresh) = (true, true);
+        }
+        if !whole && !std::mem::take(&mut self.fresh) {
+            return Vec::new();
+        }
+        let mut out: Vec<Paint> = (0..10)
+            .map(|row| Paint::Text {
+                row,
+                col: 0,
+                text: format!("canvas line {}.", self.top + row as usize),
+            })
+            .collect();
+        out.push(Paint::Picture {
+            row: 2,
+            col: 20,
+            bytes: PICTURE.to_vec(),
+        });
+        if self.late {
+            out.push(Paint::Text {
+                row: 12,
+                col: 0,
+                text: "drawn by itself".into(),
+            });
+        }
+        out
+    }
+    fn scroll(&mut self, action: Action) {
+        if action == Action::Down {
+            self.top += 1;
+            self.fresh = true;
+        }
+    }
+    fn place(&self) -> Option<(usize, usize)> {
+        Some((self.top + 1, 100))
+    }
+    fn fd(&self) -> Option<RawFd> {
+        Some(self.news.as_raw_fd())
+    }
+}
+
+impl Screen for Drawn {
+    fn title(&self) -> String {
+        "drawn".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        (0..4).map(|i| Row::leaf(format!("drawn-{i}"))).collect()
+    }
+    fn footer(&self) -> String {
+        "drawn keys".into()
+    }
+    fn pane(&mut self, sel: usize, _: u16, _: u16) -> Pane {
+        self.sel = sel;
+        Pane {
+            image: None,
+            lines: vec![if sel == 3 {
+                "only lines"
+            } else {
+                "the heading"
+            }
+            .into()],
+        }
+    }
+    fn canvas(&mut self) -> Option<&mut dyn Canvas> {
+        (self.sel != 3).then_some(&mut self.page as &mut dyn Canvas)
+    }
+    fn on_action(&mut self, action: Action, _: usize) -> Flow {
+        match action {
+            Action::Activate => Flow::Push(Box::new(Plain::named("on-top"))),
+            _ => Flow::Continue,
+        }
     }
 }
 

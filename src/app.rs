@@ -20,7 +20,8 @@
 //! nothing. A TUI that spins at 60fps to show a static list is a laptop fan.
 
 use std::collections::VecDeque;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
+use std::os::fd::{AsRawFd, RawFd};
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -28,6 +29,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{self, Event, KeyEventKind};
 use crossterm::{cursor, queue, style, terminal};
 
+use crate::canvas::Region;
 use crate::nav::{Action, Keymap};
 use crate::reticle::Reticle;
 use crate::screen::{Flow, Pane, Row, Screen, Split, Tabs, Tick};
@@ -187,6 +189,9 @@ enum Outcome {
     Nothing,
     /// Applied. Redraw.
     Applied,
+    /// Applied, and what is on the terminal is not what was last drawn there,
+    /// or belongs to another tab. A canvas has to draw itself whole again.
+    Replaced,
     Quit,
     Pop,
     Push(Box<dyn Screen>),
@@ -334,10 +339,12 @@ fn apply(
         Flow::Detach(argv) => {
             detach(term, out, &argv, None)?;
             *rows = frame.screen.rows();
+            return Ok(Outcome::Replaced);
         }
         Flow::DetachIn { dir, argv } => {
             detach(term, out, &argv, Some(&dir))?;
             *rows = frame.screen.rows();
+            return Ok(Outcome::Replaced);
         }
         Flow::Ask { label, initial } => {
             frame.edit = Some(Edit {
@@ -351,6 +358,7 @@ fn apply(
         Flow::Retarget => {
             *rows = frame.screen.rows();
             frame.open(rows);
+            return Ok(Outcome::Replaced);
         }
     }
     Ok(Outcome::Applied)
@@ -383,6 +391,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
     let mut busy = false;
     let mut pane_lines = 0usize;
     let mut pane_room = 0usize;
+    // Where a canvas is on the terminal, drawn and whole, if one is.
+    let mut canvas_at: Option<Region> = None;
 
     loop {
         let depth = stack.len();
@@ -442,6 +452,16 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         // leave room for and no pane to leave room beside.
         let left = if full { cols } else { left_width(cols) };
         let tabs = frame.screen.tabs();
+        // Before the footer is written, because it says where the canvas is
+        // scrolled to, and that moves with what has just arrived.
+        let mut paints = Vec::new();
+        let mut canvas_place = None;
+        if canvas_at.is_some() {
+            if let Some(canvas) = frame.screen.canvas() {
+                paints = canvas.paint(false);
+                canvas_place = canvas.place();
+            }
+        }
         // Each region says what ITS keys do. The screen only speaks for the
         // list, because that is the only region whose contents it owns -- and a
         // footer that still advertised `enter runs it` while the keys were
@@ -475,11 +495,18 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     // The position, not the visible range: the range would need the
                     // pane height, which comes from the layout, which needs this
                     // string's line count. Circular for no gain.
-                    Focus::Pane => format!(
-                        "j/k scroll \u{b7} ctrl-d/u page \u{b7} h back to the list \u{b7} line {} of {}",
-                        frame.pane_top + 1,
-                        pane_lines
-                    ),
+                    Focus::Pane => {
+                        let keys = "j/k scroll \u{b7} ctrl-d/u page \u{b7} h back to the list";
+                        match (canvas_at, canvas_place) {
+                            (None, _) => {
+                                format!("{keys} \u{b7} line {} of {pane_lines}", frame.pane_top + 1)
+                            }
+                            (_, Some((line, of))) => {
+                                format!("{keys} \u{b7} line {line} of {of}")
+                            }
+                            _ => keys.into(),
+                        }
+                    }
                 };
                 if frame.filter.is_empty() {
                     region
@@ -512,9 +539,25 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     frame.screen.pane(row, cols.saturating_sub(left + 1), ph)
                 })
             });
+            // A canvas takes what the pane's own lines leave.
+            let region = pane.as_ref().and_then(|pane| {
+                frame.screen.canvas()?;
+                let top = u16::try_from(pane.lines.len()).ok()?;
+                (top < ph).then(|| Region {
+                    x: left + 1,
+                    y: geo.header_h + top,
+                    width: cols.saturating_sub(left + 1),
+                    height: ph - top,
+                })
+            });
+            // The same canvas in the same place stays on the screen, and the
+            // frame is drawn around it. Clearing it would mean sending every
+            // picture on it again each time the cursor moved in the list.
+            let keep = region.filter(|_| region == canvas_at);
             draw_frame(
                 &mut buf,
                 frame.screen.as_mut(),
+                keep,
                 &Chrome {
                     tabs: tabs.as_ref(),
                     focus: frame.focus,
@@ -537,9 +580,15 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     left + 1,
                     geo.header_h,
                     cols.saturating_sub(left + 1),
-                    ph,
+                    region.map_or(ph, |r| r.y - geo.header_h),
                     frame.pane_top,
                 )?;
+            }
+            canvas_at = region;
+            if region.is_some() && keep.is_none() {
+                if let Some(canvas) = frame.screen.canvas() {
+                    paints = canvas.paint(true);
+                }
             }
             pane_dirty = false;
         }
@@ -581,6 +630,13 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             list_h,
         )?;
         draw_footer(&mut buf, &foot, cols, screen_rows, depth, geo.footer_h)?;
+        if let Some(at) = canvas_at.filter(|_| !paints.is_empty()) {
+            // Text goes down before the pictures over it, so the terminal is
+            // asked to show neither until both are there.
+            buf.splice(0..0, *b"\x1b[?2026h");
+            crate::canvas::draw(&mut buf, &paints, at)?;
+            buf.extend_from_slice(b"\x1b[?2026l");
+        }
         out.write_all(&buf)?;
         out.flush()?;
         buf.clear();
@@ -614,7 +670,10 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         // Nothing is waited for while some of a paste is left to type.
         let ev = if !pasted.is_empty() {
             None
-        } else if event::poll(timeout)? {
+        } else if wait(
+            timeout,
+            canvas_at.and(frame.screen.canvas()).and_then(|c| c.fd()),
+        )? {
             Some(event::read()?)
         } else {
             None
@@ -623,6 +682,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         // divider, the pane and the footer where the new size says they go.
         if matches!(ev, Some(Event::Resize(..))) {
             pane_dirty = true;
+            canvas_at = None;
         }
         let action = match ev {
             Some(Event::Key(k)) if k.kind == KeyEventKind::Press => keys.resolve(k),
@@ -746,6 +806,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                         // to group things visually; a cursor that can rest in
                         // one turns them into potholes.
                         Focus::List => frame.sel = seek(&rows, &vis, frame.sel, 1),
+                        Focus::Pane if canvas_at.is_some() => scroll_canvas(frame, action),
                         Focus::Pane => frame.pane_top = (frame.pane_top + 1).min(pane_room),
                     },
                     // ── k: up, and off the top row into the strip ──
@@ -769,6 +830,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                                 frame.sel = next;
                             }
                         }
+                        Focus::Pane if canvas_at.is_some() => scroll_canvas(frame, action),
                         Focus::Pane => frame.pane_top = frame.pane_top.saturating_sub(1),
                     },
                     // ── gg, G, ctrl-d, ctrl-u: the same four jumps in whichever
@@ -779,6 +841,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                             Focus::Sidebar => {
                                 frame.side_sel = jump(&side, &svis, frame.side_sel, action, half);
                             }
+                            Focus::Pane if canvas_at.is_some() => scroll_canvas(frame, action),
                             Focus::Pane => {
                                 frame.pane_top = match action {
                                     Action::Top => 0,
@@ -925,6 +988,10 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         match outcome {
             Outcome::Nothing => {}
             Outcome::Applied => pane_dirty = true,
+            Outcome::Replaced => {
+                pane_dirty = true;
+                canvas_at = None;
+            }
             Outcome::Quit => return Ok(()),
             Outcome::Push(next) => {
                 let mut pushed = Frame::new(next);
@@ -932,6 +999,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 pushed.open(&rows);
                 stack.push(pushed);
                 pane_dirty = true;
+                canvas_at = None;
             }
             // The root is never popped: a screen asking to close it is asking
             // for nothing.
@@ -943,6 +1011,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     back.open(&rows);
                 }
                 pane_dirty = true;
+                canvas_at = None;
             }
             Outcome::Pop => {}
         }
@@ -962,6 +1031,48 @@ fn under_cursor(rows: &[Row], vis: &[usize], sel: usize) -> Option<usize> {
 /// when no row is.
 fn on_row(frame: &mut Frame, action: Action, cur: Option<usize>) -> Flow {
     cur.map_or(Flow::Continue, |row| frame.screen.on_action(action, row))
+}
+
+/// A motion in the pane, when what is in it scrolls itself.
+fn scroll_canvas(frame: &mut Frame, action: Action) {
+    if let Some(canvas) = frame.screen.canvas() {
+        canvas.scroll(action);
+    }
+}
+
+/// Wait for a key, or for `also` to have something to read. True for a key.
+///
+/// crossterm can wait on the terminal and nothing else, so with a canvas the
+/// sleeping is done here, on both descriptors, and crossterm is asked before
+/// and after without waiting: before, because it may be holding a key it has
+/// already read, and after, because the bytes have to become one.
+fn wait(timeout: Duration, also: Option<RawFd>) -> io::Result<bool> {
+    let Some(also) = also else {
+        return event::poll(timeout);
+    };
+    let stdin = io::stdin();
+    // crossterm reads `/dev/tty` when stdin is something else, and there is no
+    // asking it for that descriptor. Looking every frame is the fallback.
+    if !stdin.is_terminal() {
+        return event::poll(timeout.min(FRAME));
+    }
+    if event::poll(Duration::ZERO)? {
+        return Ok(true);
+    }
+    let on = |fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let mut fds = [on(stdin.as_raw_fd()), on(also)];
+    // A resize arrives as a signal, which interrupts this wait when the kernel
+    // gives it to this thread -- and it may give it to another. So the longest
+    // sleep is a second.
+    let ms = timeout.min(Duration::from_secs(1)).as_millis() as i32;
+    // SAFETY: an array of two initialised pollfds, its length, and a
+    // non-negative timeout. Interrupted is as good as timed out.
+    unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+    event::poll(Duration::ZERO)
 }
 
 /// Where `gg`, `G`, ctrl-d and ctrl-u put a cursor: the ends, or half a
@@ -1004,7 +1115,16 @@ struct Chrome<'a> {
     geo: &'a Layout,
 }
 
-fn draw_frame(out: &mut impl Write, screen: &mut dyn Screen, c: &Chrome) -> io::Result<()> {
+/// The chrome: the title or the strip, its rule, and the divider.
+///
+/// `keep` is a region to leave as it is: everything around it is blanked
+/// instead of the whole screen being cleared.
+fn draw_frame(
+    out: &mut impl Write,
+    screen: &mut dyn Screen,
+    keep: Option<Region>,
+    c: &Chrome,
+) -> io::Result<()> {
     let Chrome {
         tabs,
         focus,
@@ -1015,13 +1135,22 @@ fn draw_frame(out: &mut impl Write, screen: &mut dyn Screen, c: &Chrome) -> io::
     } = *c;
     let tabs_focused = focus == Focus::Tabs;
     let pane_focused = focus == Focus::Pane;
-    queue!(
-        out,
-        terminal::Clear(terminal::ClearType::All),
-        cursor::MoveTo(0, 0)
-    )?;
-    // The clear took every kitty placement with it.
-    crate::image::cleared();
+    if let Some(keep) = keep {
+        let beside = " ".repeat(keep.x as usize);
+        for r in 0..rows {
+            queue!(out, cursor::MoveTo(0, r))?;
+            if (keep.y..keep.y + keep.height).contains(&r) {
+                queue!(out, style::Print(&beside))?;
+            } else {
+                queue!(out, terminal::Clear(terminal::ClearType::CurrentLine))?;
+            }
+        }
+    } else {
+        queue!(out, terminal::Clear(terminal::ClearType::All))?;
+        // The clear took every kitty placement with it.
+        crate::image::cleared();
+    }
+    queue!(out, cursor::MoveTo(0, 0))?;
     match tabs {
         None => {
             let title = screen.title();
@@ -1536,7 +1665,7 @@ fn draw_footer(
 /// And cleaned first. Every label, detail, pane line and footer a screen
 /// supplies comes through here on its way to the terminal, which makes it the
 /// place to take out anything that would drive it -- see `width::clean`.
-fn truncate(s: &str, width: u16) -> String {
+pub(crate) fn truncate(s: &str, width: u16) -> String {
     crate::width::truncate(&crate::width::clean(s), width as usize)
 }
 

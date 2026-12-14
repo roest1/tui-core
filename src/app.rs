@@ -1193,6 +1193,23 @@ fn draw_frame(
     Ok(())
 }
 
+/// Render one tab's label (bracketed when active) and return `(styled, cells)`.
+fn format_tab(name: &str, active: bool, focused: bool) -> (String, usize) {
+    let name = crate::width::clean(name);
+    let cells = crate::width::width(&name) + if active { 4 } else { 0 };
+    let styled = if active {
+        // The reticle's own pink when the strip HAS focus, dim when it
+        // does not -- so "where am I" is answered by the same pair of
+        // brackets everywhere in this program, rather than by a second
+        // idiom to learn.
+        let b = if focused { "211" } else { "240" };
+        format!("\x1b[38;5;{b}m[\x1b[1;38;5;255m {name} \x1b[0m\x1b[38;5;{b}m]\x1b[0m")
+    } else {
+        fg(244, name)
+    };
+    (styled, cells)
+}
+
 /// `[ Repos ] · Orgs · Profile · Keys`
 ///
 /// The active one is bracketed and bright; the rest are dim. Brackets rather
@@ -1202,8 +1219,37 @@ fn draw_frame(
 ///
 /// Truncated from the RIGHT when it does not fit, so the leftmost tabs -- the
 /// ones a screen puts first because they matter most -- survive a narrow
-/// terminal.
+/// terminal. Trailing tabs marked `pinned` sit flush against the right edge
+/// (with a 1-cell margin, symmetric with the left) so a contextual tab like
+/// Settings stays in the same spot across screens.
 fn tab_strip(tabs: &Tabs, cols: u16, focused: bool) -> String {
+    let total = cols as usize;
+    let split = tabs.names.len().saturating_sub(tabs.pinned);
+    let (left_names, right_names) = tabs.names.split_at(split);
+
+    // Build the right-pinned group first so we know how many cells to reserve.
+    let mut right_out = String::new();
+    let mut right_w = 0usize;
+    for (j, name) in right_names.iter().enumerate() {
+        let i = split + j;
+        let (styled, cells) = format_tab(name, i == tabs.active, focused);
+        if j > 0 {
+            right_out.push_str("  ");
+            right_w += 2;
+        }
+        right_out.push_str(&styled);
+        right_w += cells;
+    }
+    // Keep 2 cells of air between the left group and the right group, plus 1
+    // cell of right margin, whenever the terminal is wide enough to hold the
+    // pinned tab without starving the left side.
+    let pin_right = !right_names.is_empty() && right_w + 4 < total;
+    let left_limit = if pin_right {
+        total.saturating_sub(right_w + 3)
+    } else {
+        total
+    };
+
     let mut out = String::from(" ");
     let mut width = 1usize;
     if let Some(label) = &tabs.label {
@@ -1211,8 +1257,8 @@ fn tab_strip(tabs: &Tabs, cols: u16, focused: bool) -> String {
         out.push_str(&fg(245, &label));
         width += crate::width::width(&label);
     }
-    for (i, name) in tabs.names.iter().enumerate() {
-        let name = crate::width::clean(name);
+    let iter_names = if pin_right { left_names } else { &tabs.names };
+    for (i, name) in iter_names.iter().enumerate() {
         // Width is counted from the PLAIN text, because the SGR codes are
         // zero-width on screen and characters in the string -- the same
         // arithmetic `lib/sgr.sh` and the row renderer both have to do.
@@ -1221,25 +1267,25 @@ fn tab_strip(tabs: &Tabs, cols: u16, focused: bool) -> String {
         } else {
             "  "
         };
-        let plain = sep.len() + crate::width::width(&name) + if i == tabs.active { 4 } else { 0 };
-        if width + plain + 1 > cols as usize {
+        let (styled, cells) = format_tab(name, i == tabs.active, focused);
+        let plain = sep.len() + cells;
+        if width + plain + 1 > left_limit {
             out.push_str(&fg(240, '\u{2026}'));
+            width += 1;
             break;
         }
         out.push_str(sep);
-        if i == tabs.active {
-            // The reticle's own pink when the strip HAS focus, dim when it
-            // does not -- so "where am I" is answered by the same pair of
-            // brackets everywhere in this program, rather than by a second
-            // idiom to learn.
-            let b = if focused { "211" } else { "240" };
-            out.push_str(&format!(
-                "\x1b[38;5;{b}m[\x1b[1;38;5;255m {name} \x1b[0m\x1b[38;5;{b}m]\x1b[0m"
-            ));
-        } else {
-            out.push_str(&fg(244, name));
-        }
+        out.push_str(&styled);
         width += plain;
+    }
+
+    if pin_right {
+        let target = total.saturating_sub(right_w + 1);
+        let gap = target.saturating_sub(width).max(2);
+        for _ in 0..gap {
+            out.push(' ');
+        }
+        out.push_str(&right_out);
     }
     out
 }
@@ -1885,5 +1931,40 @@ mod tests {
         super::draw_footer(&mut out, "enter open", 80, 24, 2, 1, false).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("q back"), "missing back hint: {s:?}");
+    }
+
+    /// A right-pinned tab lands flush against the right edge (1-cell margin)
+    /// regardless of how many tabs sit on the left, and survives narrow
+    /// truncation of the left group.
+    #[test]
+    fn pinned_tab_aligns_to_right_edge_and_survives_narrow_width() {
+        let tabs = crate::screen::Tabs {
+            label: Some("repo".into()),
+            names: vec![
+                "About".into(),
+                "Branches".into(),
+                "Pull Requests".into(),
+                "Actions".into(),
+                "Settings".into(),
+            ],
+            active: 1,
+            pinned: 1,
+        };
+        let wide = super::tab_strip(&tabs, 100, false);
+        assert_eq!(crate::width::width(&wide), 99, "1-cell right margin");
+        assert!(wide.ends_with("Settings\x1b[0m"), "{wide:?}");
+
+        // Narrow: left side truncates with `…`, pinned Settings still fits.
+        let narrow = super::tab_strip(&tabs, 48, false);
+        assert!(narrow.contains('\u{2026}'), "expected ellipsis: {narrow:?}");
+        assert!(
+            narrow.contains("Settings"),
+            "pinned tab dropped: {narrow:?}"
+        );
+        assert!(
+            crate::width::width(&narrow) <= 48,
+            "overflowed 48 cols: {}",
+            crate::width::width(&narrow)
+        );
     }
 }

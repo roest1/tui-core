@@ -140,6 +140,10 @@ pub struct Tabs {
     pub label: Option<String>,
     pub names: Vec<String>,
     pub active: usize,
+    /// Number of trailing tabs pinned flush against the right edge of the
+    /// strip (for a tab like Settings that stays in the same spot across
+    /// levels regardless of how many sibling tabs sit on the left).
+    pub pinned: usize,
 }
 
 /// The right-hand pane. An image is a first-class member because the font

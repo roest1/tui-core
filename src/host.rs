@@ -41,6 +41,8 @@ pub struct Host {
     /// its first row must come back to its first row, not to wherever it
     /// would have opened.
     marks: Vec<Option<usize>>,
+    /// Number of trailing tabs pinned to the far right edge of the tab strip.
+    pinned: usize,
 }
 
 impl Host {
@@ -54,7 +56,20 @@ impl Host {
             screens,
             active: 0,
             marks,
+            pinned: 0,
         }
+    }
+
+    /// Pin the last tab flush against the right edge of the strip.
+    ///
+    /// Keeps a contextual tab like Settings in the same physical spot across
+    /// screens with different numbers of tabs, while still participating in
+    /// `h`/`l` navigation on the strip.
+    pub fn pin_last(mut self) -> Self {
+        if self.screens.len() >= 2 {
+            self.pinned = 1;
+        }
+        self
     }
 
     /// Open on a particular tab rather than the first.
@@ -121,6 +136,7 @@ impl Screen for Host {
             label: self.label.clone(),
             names: self.names.clone(),
             active: self.active,
+            pinned: self.pinned,
         })
     }
 
@@ -503,5 +519,16 @@ mod tests {
         let h = host();
         let i = h.index_of("Keys").expect("named tab");
         assert_eq!(h.opening_on(i).tabs().unwrap().active, 2);
+    }
+
+    #[test]
+    fn pin_last_pins_trailing_tab_and_keeps_ring_navigation() {
+        let mut h = host().pin_last();
+        assert_eq!(h.tabs().unwrap().pinned, 1);
+        // `h` from tab 0 still wraps straight to the right-pinned tab.
+        h.on_action(Action::PrevTab, 0);
+        assert_eq!(h.tabs().unwrap().active, 2);
+        h.on_action(Action::NextTab, 0);
+        assert_eq!(h.tabs().unwrap().active, 0);
     }
 }

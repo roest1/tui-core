@@ -629,7 +629,15 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             geo.header_h,
             list_h,
         )?;
-        draw_footer(&mut buf, &foot, cols, screen_rows, depth, geo.footer_h)?;
+        draw_footer(
+            &mut buf,
+            &foot,
+            cols,
+            screen_rows,
+            depth,
+            geo.footer_h,
+            frame.edit.is_some(),
+        )?;
         if let Some(at) = canvas_at.filter(|_| !paints.is_empty()) {
             // Text goes down before the pictures over it, so the terminal is
             // asked to show neither until both are there.
@@ -1626,22 +1634,27 @@ fn draw_footer(
     rows: u16,
     depth: usize,
     footer_h: u16,
+    editing: bool,
 ) -> io::Result<()> {
     // The screen says what its own keys do; the stack says what `q` does,
     // which the screen cannot know. It goes on the LAST line, so it is in the
-    // same place whether the footer is one line or three.
-    let back = if depth > 1 { "q back" } else { "q quit" };
+    // same place whether the footer is one line or three. While a filter or
+    // text field has focus, `q` types the letter `q` rather than leaving, so
+    // advertising `q quit` / `q back` would be a lie.
+    let back = (!editing).then_some(if depth > 1 { "q back" } else { "q quit" });
     let lines: Vec<&str> = footer.lines().collect();
     let top = rows.saturating_sub(footer_h);
     for i in 0..footer_h {
         let y = top + i;
         let mut text = lines.get(i as usize).copied().unwrap_or("").to_string();
         if i + 1 == footer_h {
-            if text.is_empty() {
-                text = back.to_string();
-            } else {
-                text.push_str(" \u{b7} ");
-                text.push_str(back);
+            if let Some(back) = back {
+                if text.is_empty() {
+                    text = back.to_string();
+                } else {
+                    text.push_str(" \u{b7} ");
+                    text.push_str(back);
+                }
             }
         }
         queue!(
@@ -1841,5 +1854,36 @@ mod tests {
         assert!(left_width(80) <= 50);
         assert_eq!(left_width(200), 52);
         assert!(left_width(40) >= 24);
+    }
+
+    /// While `/` filter or a text field is open, pressing `q` types `q` into
+    /// the input rather than leaving — so the footer must not advertise `q`.
+    #[test]
+    fn editing_footer_omits_q_quit_and_q_back() {
+        let mut out = Vec::new();
+        super::draw_footer(
+            &mut out,
+            "filter: em\u{2588}  enter keep",
+            80,
+            24,
+            1,
+            1,
+            true,
+        )
+        .unwrap();
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.contains("filter: em"));
+        assert!(!s.contains("q quit"), "unexpected quit hint: {s:?}");
+        assert!(!s.contains("q back"), "unexpected back hint: {s:?}");
+
+        let mut out = Vec::new();
+        super::draw_footer(&mut out, "enter open", 80, 24, 1, 1, false).unwrap();
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.contains("q quit"), "missing quit hint: {s:?}");
+
+        let mut out = Vec::new();
+        super::draw_footer(&mut out, "enter open", 80, 24, 2, 1, false).unwrap();
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.contains("q back"), "missing back hint: {s:?}");
     }
 }

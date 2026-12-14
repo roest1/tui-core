@@ -781,15 +781,17 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 pane_dirty = true;
             } else {
                 match action {
-                    // At the root this leaves; anywhere else it goes back one
-                    // screen, which is what every other pane-and-list tool in
-                    // this repo trained your fingers to expect.
-                    Action::Quit => {
-                        // A filter in force is cleared FIRST. Without this,
-                        // `esc` on a narrowed list throws away the screen you
-                        // were on -- a surprising amount to lose for a key
-                        // pressed meaning "show me everything again" -- and
-                        // the footer says it clears.
+                    // `ctrl-c` exits the entire app cleanly from any depth.
+                    Action::Quit => return Ok(()),
+                    // `-` goes up one screen (like oil.nvim); no-op at root.
+                    Action::Back => {
+                        if depth > 1 {
+                            outcome = Outcome::Pop;
+                        }
+                    }
+                    // `esc` clears an active filter first, and otherwise goes
+                    // back one screen when below the root.
+                    Action::Cancel => {
                         if !frame.filter.is_empty() {
                             frame.filter.clear();
                             // The cursor stays on the ROW it was on: with
@@ -797,9 +799,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                             frame.sel = cur.unwrap_or(0);
                             frame.reticle = Reticle::new(frame.sel);
                             pane_dirty = true;
-                        } else if depth == 1 {
-                            return Ok(());
-                        } else {
+                        } else if depth > 1 {
                             outcome = Outcome::Pop;
                         }
                     }
@@ -1682,12 +1682,16 @@ fn draw_footer(
     footer_h: u16,
     editing: bool,
 ) -> io::Result<()> {
-    // The screen says what its own keys do; the stack says what `q` does,
-    // which the screen cannot know. It goes on the LAST line, so it is in the
-    // same place whether the footer is one line or three. While a filter or
-    // text field has focus, `q` types the letter `q` rather than leaving, so
-    // advertising `q quit` / `q back` would be a lie.
-    let back = (!editing).then_some(if depth > 1 { "q back" } else { "q quit" });
+    // The screen says what its own keys do; the stack says what `-` and
+    // `ctrl-c` do, which the screen cannot know. It goes on the LAST line, so
+    // it is in the same place whether the footer is one line or three. While a
+    // filter or text field has focus, `-` types `-` rather than going back, so
+    // omit the navigation hint.
+    let back = (!editing).then_some(if depth > 1 {
+        "- back \u{b7} ctrl-c quit"
+    } else {
+        "ctrl-c quit"
+    });
     let lines: Vec<&str> = footer.lines().collect();
     let top = rows.saturating_sub(footer_h);
     for i in 0..footer_h {
@@ -1902,8 +1906,8 @@ mod tests {
         assert!(left_width(40) >= 24);
     }
 
-    /// While `/` filter or a text field is open, pressing `q` types `q` into
-    /// the input rather than leaving — so the footer must not advertise `q`.
+    /// While `/` filter or a text field is open, `-` types `-` rather than
+    /// going back — so the footer must omit the back/quit hint while editing.
     #[test]
     fn editing_footer_omits_q_quit_and_q_back() {
         let mut out = Vec::new();
@@ -1919,18 +1923,20 @@ mod tests {
         .unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("filter: em"));
-        assert!(!s.contains("q quit"), "unexpected quit hint: {s:?}");
-        assert!(!s.contains("q back"), "unexpected back hint: {s:?}");
+        assert!(!s.contains("ctrl-c quit"), "unexpected quit hint: {s:?}");
+        assert!(!s.contains("- back"), "unexpected back hint: {s:?}");
 
         let mut out = Vec::new();
         super::draw_footer(&mut out, "enter open", 80, 24, 1, 1, false).unwrap();
         let s = String::from_utf8(out).unwrap();
-        assert!(s.contains("q quit"), "missing quit hint: {s:?}");
+        assert!(s.contains("ctrl-c quit"), "missing quit hint: {s:?}");
+        assert!(!s.contains("- back"), "root should not say back: {s:?}");
 
         let mut out = Vec::new();
         super::draw_footer(&mut out, "enter open", 80, 24, 2, 1, false).unwrap();
         let s = String::from_utf8(out).unwrap();
-        assert!(s.contains("q back"), "missing back hint: {s:?}");
+        assert!(s.contains("- back"), "missing back hint: {s:?}");
+        assert!(s.contains("ctrl-c quit"), "missing quit hint: {s:?}");
     }
 
     /// A right-pinned tab lands flush against the right edge (1-cell margin)

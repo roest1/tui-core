@@ -45,6 +45,9 @@ pub enum Action {
     NextTab,
     PrevTab,
     Help,
+    /// `-` — go back one screen (like oil.nvim going up a directory).
+    Back,
+    /// `ctrl-c` — exit the whole app cleanly from any depth or edit field.
     Quit,
     /// `/` — start narrowing this list.
     Find,
@@ -137,7 +140,8 @@ impl Keymap {
             (KeyCode::Enter, _) => Action::Activate,
             (KeyCode::Char('/'), false) => Action::Find,
             (KeyCode::Char('?'), false) => Action::Help,
-            (KeyCode::Char('q'), false) | (KeyCode::Esc, _) => Action::Quit,
+            (KeyCode::Char('-'), false) => Action::Back,
+            (KeyCode::Esc, _) => Action::Cancel,
             (KeyCode::Char(c), false) => Action::Key(c),
             _ => return None,
         };
@@ -240,5 +244,18 @@ mod tests {
         assert_eq!(k.resolve(ctrl('u')), Some(Action::PageUp));
         k.typing(true);
         assert_eq!(k.resolve(ctrl('u')), Some(Action::Clear));
+    }
+
+    /// `-` goes back (like oil.nvim) in normal mode and types `-` in a field;
+    /// `ctrl-c` quits from everywhere; `q` does neither.
+    #[test]
+    fn dash_goes_back_and_ctrl_c_quits() {
+        let mut k = Keymap::default();
+        assert_eq!(k.resolve(key('-')), Some(Action::Back));
+        assert_eq!(k.resolve(ctrl('c')), Some(Action::Quit));
+        assert_eq!(k.resolve(key('q')), Some(Action::Key('q')));
+        k.typing(true);
+        assert_eq!(k.resolve(key('-')), Some(Action::Type('-')));
+        assert_eq!(k.resolve(ctrl('c')), Some(Action::Quit));
     }
 }

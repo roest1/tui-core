@@ -571,7 +571,7 @@ fn a_canvas_is_drawn_whole_after_something_covered_it() -> Result<(), String> {
         t.shows("on-top-0") && !t.shows("canvas line")
     })?;
     let covered = t.raw.len();
-    t.send("q")?;
+    t.send("-")?;
     t.wait("the canvas after a pop", |t| {
         t.shows("canvas line 0.") && contains(&t.raw[covered..], PICTURE)
     })?;

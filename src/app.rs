@@ -34,6 +34,7 @@ use crate::nav::{Action, Keymap};
 use crate::reticle::Reticle;
 use crate::screen::{Flow, Pane, Row, Screen, Split, Tabs, Tick};
 use crate::term::Terminal;
+use crate::textbox::TextBox;
 
 const FRAME: Duration = Duration::from_millis(16);
 /// The most of a paste a field will take. A field is one line holding one
@@ -113,9 +114,13 @@ struct Frame {
     filter: String,
     /// The text field, when one has the keyboard.
     edit: Option<Edit>,
+    /// The centered bordered text editor modal, when one has the keyboard.
+    textbox: Option<TextBox>,
     /// False until the screen has been asked where to open. A screen seeded
     /// underneath the top one is asked when it is first popped to, not before.
     opened: bool,
+    /// The tab on show when this was last drawn, for `retarget`.
+    tab: Option<usize>,
 }
 
 impl Frame {
@@ -132,8 +137,28 @@ impl Frame {
             side_reticle: Reticle::new(0),
             filter: String::new(),
             edit: None,
+            textbox: None,
             opened: false,
+            tab: None,
         }
+    }
+
+    /// Every row was replaced: put the cursor where the screen says.
+    ///
+    /// On another tab, the filter and the sidebar cursor describe the one that
+    /// was LEFT. Carried across, a filter typed on one tab emptied the next.
+    /// Here and not where a tab is picked, because a screen can switch its own:
+    /// `p` on a branch is the pull requests tab.
+    fn retarget(&mut self, rows: &[Row]) {
+        let tab = self.screen.tabs().map(|t| t.active);
+        if tab != self.tab {
+            self.tab = tab;
+            self.filter.clear();
+            self.side_sel = 0;
+            self.side_top = 0;
+            self.side_reticle = Reticle::new(0);
+        }
+        self.open(rows);
     }
 
     /// Put the cursor where the screen asks to open, with nothing animating.
@@ -352,12 +377,21 @@ fn apply(
                 text: initial,
             });
         }
+        Flow::Edit {
+            title,
+            initial,
+            multiline,
+            masked,
+            max_len,
+        } => {
+            frame.textbox = Some(TextBox::new(title, initial, multiline, masked, max_len));
+        }
         // Every row was replaced, so clamping the old index would land the
         // cursor somewhere arbitrary. The screen is asked where to open,
         // exactly as it is on a push.
         Flow::Retarget => {
             *rows = frame.screen.rows();
-            frame.open(rows);
+            frame.retarget(rows);
             return Ok(Outcome::Replaced);
         }
     }
@@ -452,6 +486,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         // leave room for and no pane to leave room beside.
         let left = if full { cols } else { left_width(cols) };
         let tabs = frame.screen.tabs();
+        frame.tab = tabs.as_ref().map(|t| t.active);
         // Before the footer is written, because it says where the canvas is
         // scrolled to, and that moves with what has just arrived.
         let mut paints = Vec::new();
@@ -522,6 +557,14 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 }
             }
         };
+        // The box names its own keys on its border, and the ones below it would
+        // be typed. Blank but as tall, so nothing behind the box moves.
+        let boxed = frame.textbox.is_some();
+        let foot = if boxed {
+            "\n".repeat(footer_lines(&foot).into())
+        } else {
+            foot
+        };
         let geo = layout(screen_rows, tabs.is_some(), footer_lines(&foot));
         let list_h = geo.list_h;
 
@@ -539,8 +582,10 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     frame.screen.pane(row, cols.saturating_sub(left + 1), ph)
                 })
             });
-            // A canvas takes what the pane's own lines leave.
-            let region = pane.as_ref().and_then(|pane| {
+            // A canvas takes what the pane's own lines leave. None under the
+            // text box: its pictures would go over the box, and a canvas that
+            // was never there is drawn whole once the box has closed.
+            let region = pane.as_ref().filter(|_| !boxed).and_then(|pane| {
                 frame.screen.canvas()?;
                 let top = u16::try_from(pane.lines.len()).ok()?;
                 (top < ph).then(|| Region {
@@ -573,10 +618,13 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             if frame.pane_top > pane_room {
                 frame.pane_top = pane_room;
             }
-            if let Some(pane) = &pane {
+            if let Some(mut pane) = pane {
+                if boxed {
+                    pane.image = None;
+                }
                 draw_pane(
                     &mut buf,
-                    pane,
+                    &pane,
                     left + 1,
                     geo.header_h,
                     cols.saturating_sub(left + 1),
@@ -605,6 +653,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     top: frame.side_top,
                     sel: frame.side_sel,
                     reticle: (frame.focus == Focus::Sidebar).then_some(&frame.side_reticle),
+                    pictures: !boxed,
                 },
                 left,
                 geo.header_h,
@@ -624,11 +673,13 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 sel: frame.sel,
                 // Only the focused region wears the brackets.
                 reticle: (frame.focus == Focus::List).then_some(&frame.reticle),
+                pictures: !boxed,
             },
             right,
             geo.header_h,
             list_h,
         )?;
+        let typing = frame.edit.is_some() || boxed;
         draw_footer(
             &mut buf,
             &foot,
@@ -636,13 +687,20 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             screen_rows,
             depth,
             geo.footer_h,
-            frame.edit.is_some(),
+            typing,
         )?;
         if let Some(at) = canvas_at.filter(|_| !paints.is_empty()) {
             // Text goes down before the pictures over it, so the terminal is
             // asked to show neither until both are there.
             buf.splice(0..0, *b"\x1b[?2026h");
             crate::canvas::draw(&mut buf, &paints, at)?;
+            buf.extend_from_slice(b"\x1b[?2026l");
+        }
+        if let Some(tb) = frame.textbox.as_mut() {
+            // The rows go down first and the box over them, every frame, so the
+            // terminal is asked to show neither until both are there.
+            buf.splice(0..0, *b"\x1b[?2026h");
+            tb.draw(&mut buf, cols, screen_rows)?;
             buf.extend_from_slice(b"\x1b[?2026l");
         }
         out.write_all(&buf)?;
@@ -660,19 +718,27 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 rows = frame.screen.rows();
                 continue;
             }
+            Tick::Retarget => {
+                busy = true;
+                pane_dirty = true;
+                canvas_at = None;
+                rows = frame.screen.rows();
+                frame.retarget(&rows);
+                continue;
+            }
         }
         // While a field has the keyboard, bare letters are text. Set from the
         // frame on every iteration rather than tracked alongside it, so a
         // push, a pop, a detach or a tab switch cannot leave the keymap in the
         // wrong mode -- which is the one failure here that would be silent and
         // total: every single-key action firing while you tried to type.
-        keys.typing(frame.edit.is_some());
+        keys.typing(typing);
 
         let animating = frame.reticle.moving() || frame.side_reticle.moving();
         let timeout = poll_timeout(animating || busy, wake);
         busy = false;
 
-        if frame.edit.is_none() {
+        if !typing {
             pasted.clear();
         }
         // Nothing is waited for while some of a paste is left to type.
@@ -705,6 +771,12 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             // one identifier, and a newline would have meant "accept". Split
             // on `\r` as well, which is what a terminal sends for a pasted
             // line break.
+            Some(Event::Paste(text)) if frame.textbox.is_some() => {
+                if let Some(tb) = frame.textbox.as_mut() {
+                    tb.insert_str(&text);
+                }
+                None
+            }
             Some(Event::Paste(text)) if frame.edit.is_some() => {
                 let line = text.split(['\r', '\n']).next().unwrap_or_default();
                 pasted.extend(line.chars().filter(|c| !c.is_control()).take(PASTE_MAX));
@@ -722,8 +794,50 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             // been missed.
             let was = (frame.focus, frame.pane_top);
 
-            // A field has the keyboard: everything but motion is text.
-            if let Some(edit) = frame.edit.as_mut() {
+            // Centered bordered textbox modal owns all keystrokes until saved or cancelled.
+            if let Some(tb) = frame.textbox.as_mut() {
+                let mut done: Option<Option<String>> = None;
+                let inner_w = TextBox::inner_width(cols);
+                match action {
+                    Action::Type(c) => tb.insert_char(c),
+                    Action::Backspace => tb.backspace(),
+                    Action::Delete => tb.delete(),
+                    Action::DeleteWord => tb.delete_word_back(),
+                    Action::Clear => tb.clear(),
+                    Action::Left => tb.move_left(),
+                    Action::Right => tb.move_right(),
+                    Action::WordLeft => tb.move_word_left(),
+                    Action::WordRight => tb.move_word_right(),
+                    Action::Home => tb.move_home(),
+                    Action::End => tb.move_end(),
+                    Action::Up => tb.move_up(inner_w),
+                    Action::Down => tb.move_down(inner_w),
+                    Action::Accept => {
+                        if tb.multiline {
+                            tb.insert_char('\n');
+                        } else {
+                            done = Some(Some(tb.text.clone()));
+                        }
+                    }
+                    Action::Save => done = Some(Some(tb.text.clone())),
+                    Action::Cancel => done = Some(None),
+                    Action::Quit => return Ok(()),
+                    _ => {}
+                }
+                if let Some(answer) = done {
+                    frame.textbox = None;
+                    let flow = frame.screen.answered(answer);
+                    outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                    rows = frame.screen.rows();
+                    vis = crate::filter::visible(&rows, &frame.filter);
+                    let at = frame.sel.min(vis.len().saturating_sub(1));
+                    frame.sel = first_selectable(&rows, &vis, at, -1);
+                    // The box is gone, and the pane was under it. While it is
+                    // open it covers the same cells every frame, so a key typed
+                    // in it redraws the box and not the whole screen.
+                    pane_dirty = true;
+                }
+            } else if let Some(edit) = frame.edit.as_mut() {
                 let mut done: Option<Option<String>> = None;
                 match action {
                     Action::Type(c) => edit.text.push(c),
@@ -806,8 +920,9 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     // ── j: down, or out of the strip into the list ──
                     Action::Down => match frame.focus {
                         Focus::Tabs => {
-                            // Into whichever region the body starts with.
-                            frame.focus = if sided { Focus::Sidebar } else { Focus::List };
+                            // Land on the main list first; on a `Split::Sidebar`
+                            // screen the filter sidebar is still one `h` away.
+                            frame.focus = Focus::List;
                         }
                         Focus::Sidebar => frame.side_sel = seek(&side, &svis, frame.side_sel, 1),
                         // Every motion lands on a SELECTABLE row. Spacers exist
@@ -922,15 +1037,6 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                         };
                         // Not about a row, so it is sent even when none shows.
                         let flow = frame.screen.on_action(to, cur.unwrap_or(0));
-                        if matches!(flow, Flow::Retarget) {
-                            // The filter and the sidebar cursor describe the
-                            // tab being LEFT. Carried across, a filter typed
-                            // on one tab emptied the next.
-                            frame.filter.clear();
-                            frame.side_sel = 0;
-                            frame.side_top = 0;
-                            frame.side_reticle = Reticle::new(0);
-                        }
                         outcome = apply(flow, frame, &mut rows, term, &mut out)?;
                     }
                     // Enter on the strip commits the tab and drops into it,
@@ -1302,6 +1408,8 @@ struct View<'a> {
     /// `None` when another region has focus -- the list keeps its selection
     /// highlight, but the brackets belong to whoever the keys are talking to.
     reticle: Option<&'a Reticle>,
+    /// False under a text box, which a picture would be drawn over.
+    pictures: bool,
 }
 
 /// One row: reticle room, then marker, label, detail — and the badges pinned
@@ -1324,13 +1432,14 @@ fn draw_rows(
         top,
         sel,
         reticle,
+        pictures,
     } = *view;
     // `x0` is where this region starts and `left` where it ends, so one
     // function draws the narrow column, the full width, or the right-hand list
     // of a sidebar screen.
     let blank = " ".repeat(left.saturating_sub(x0) as usize);
     // Pictures go where the terminal can place them by id, or nowhere.
-    let pictures = crate::image::supported();
+    let pictures = pictures && crate::image::supported();
     let mut want: Vec<crate::image::Want> = Vec::new();
 
     for i in 0..height {
@@ -1468,13 +1577,21 @@ fn draw_rows(
             }
         }
     }
-    if pictures {
+    if crate::image::supported() {
         out.write_all(&crate::image::sync(x0, left, &want))?;
     }
     Ok(())
 }
 
 const SPREAD_ROOM: u16 = 5;
+
+/// The cells a plain row's label has on a `Split::Full` screen `cols` wide: the
+/// indent on its left, and on its right the cell kept for the closing bracket
+/// and the one that is never written. A row is cut at this, so a screen whose
+/// rows are prose wraps them to it.
+pub fn full_label_cells(cols: u16) -> u16 {
+    cols.saturating_sub(2 + SPREAD_ROOM + 2)
+}
 
 /// `text` in one of the 256 colours, reset after.
 fn fg(colour: impl std::fmt::Display, text: impl std::fmt::Display) -> String {
@@ -1735,11 +1852,29 @@ pub(crate) fn truncate(s: &str, width: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        first_selectable, footer_lines, jump, layout, left_width, poll_timeout, scrolled, seek,
-        settled, under_cursor, Duration, FRAME,
+        draw_rows, first_selectable, footer_lines, full_label_cells, jump, layout, left_width,
+        poll_timeout, scrolled, seek, settled, under_cursor, Duration, View, FRAME,
     };
     use crate::nav::Action;
     use crate::screen::Row;
+
+    /// What a screen wraps to has to be what a row is cut at.
+    #[test]
+    fn a_label_as_wide_as_it_is_told_is_not_cut() {
+        for (over, cut) in [(0, false), (1, true)] {
+            let label = "x".repeat(full_label_cells(80) as usize + over);
+            let view = View {
+                x0: 0,
+                top: 0,
+                sel: 1,
+                reticle: None,
+                pictures: false,
+            };
+            let mut out = Vec::new();
+            draw_rows(&mut out, &[Row::leaf(label)], &[0], &view, 80, 0, 1).unwrap();
+            assert_eq!(String::from_utf8(out).unwrap().contains('\u{2026}'), cut);
+        }
+    }
 
     /// The difference between "no rows" and "no rows SHOWING". A screen with
     /// nothing in it has always been handed row 0 and copes; a screen whose

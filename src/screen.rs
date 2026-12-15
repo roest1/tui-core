@@ -195,6 +195,13 @@ pub enum Tick {
     Wake(Duration),
     /// New state arrived. Wake and redraw the pane.
     Changed,
+    /// `Changed`, and the rows are other rows: ask `initial_sel` where the
+    /// cursor belongs, as `Flow::Retarget` does for a key.
+    ///
+    /// For a screen that moves itself with no key of its own to answer, such as
+    /// a tab switched to from a menu that has just closed. Without it the cursor
+    /// stayed at the old list's position, on a row nobody chose.
+    Retarget,
 }
 
 pub enum Flow {
@@ -226,6 +233,21 @@ pub enum Flow {
         label: String,
         /// Pre-filled, for a rename or an edit.
         initial: String,
+    },
+    /// Open a centered, bordered in-TUI textbox modal with full cursor
+    /// navigation (arrows, Home/End, Ctrl-Left/Right, Delete, Ctrl-W) and soft
+    /// word wrapping, then deliver the result to `Screen::answered`.
+    Edit {
+        title: String,
+        initial: String,
+        /// When true, Enter inserts a newline and Ctrl-S saves.
+        /// When false, Enter saves (for single-paragraph fields like repo
+        /// descriptions).
+        multiline: bool,
+        /// When true, characters are displayed as `•` bullets (for secrets).
+        masked: bool,
+        /// Optional character limit shown as a live counter (`n/max`).
+        max_len: Option<usize>,
     },
     /// Like `Dirty`, but the cursor's place is no longer meaningful — ask
     /// `initial_sel` again.

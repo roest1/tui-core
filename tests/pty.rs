@@ -36,7 +36,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use tui_core::{Action, Canvas, Flow, Host, Paint, Pane, Row, Screen, Split};
+use tui_core::{Action, Canvas, Flow, Host, Paint, Pane, Row, Screen, Split, Tabs, Tick};
 
 /// Set in the child: which screen to show.
 const SCREEN: &str = "TUI_CORE_PTY_SCREEN";
@@ -167,6 +167,22 @@ const CHECKS: &[(&str, Check)] = &[
     (
         "a_canvas_can_draw_without_a_key",
         a_canvas_can_draw_without_a_key,
+    ),
+    (
+        "a_text_box_cannot_drive_the_terminal",
+        a_text_box_cannot_drive_the_terminal,
+    ),
+    (
+        "a_text_box_takes_a_paste_and_answers",
+        a_text_box_takes_a_paste_and_answers,
+    ),
+    (
+        "a_canvas_is_put_away_under_a_text_box",
+        a_canvas_is_put_away_under_a_text_box,
+    ),
+    (
+        "a_screen_that_moves_itself_moves_the_cursor",
+        a_screen_that_moves_itself_moves_the_cursor,
     ),
 ];
 
@@ -368,6 +384,89 @@ fn a_screen_cannot_drive_the_terminal() -> Result<(), String> {
         return Err("  a colour the screen asked for was taken out".into());
     }
     Ok(())
+}
+
+/// The text box draws what it was given to edit, which can be as hostile as
+/// anything else on a screen, and did not go through `width::clean`.
+fn a_text_box_cannot_drive_the_terminal() -> Result<(), String> {
+    let mut t = Term::open("hostile", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("label"))?;
+    t.send("e")?;
+    t.wait("the box", |t| t.shows("box title") && t.shows("body"))?;
+    t.quiet()?;
+    for sent in [&b"\x1b]52"[..], b"\x1b[5n"] {
+        if t.wrote(sent) {
+            return Err(format!(
+                "  {:?} reached the terminal",
+                String::from_utf8_lossy(sent)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The answer is the text as it was, controls and all, with what was pasted.
+fn a_text_box_takes_a_paste_and_answers() -> Result<(), String> {
+    let mut t = Term::open("hostile", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("label"))?;
+    t.send("e")?;
+    // The screen's own keys would be typed, so the footer stops naming them.
+    t.wait("the box, and no keys under it", |t| {
+        t.shows("box title") && t.footer().is_empty()
+    })?;
+    let typed = t.raw.len();
+    t.send("\x1b[200~ one\rtwo\x1b[201~")?;
+    t.wait("the paste", |t| t.shows("two"))?;
+    // It covers the same cells each frame, so a key is not a full redraw.
+    if contains(&t.raw[typed..], CLEAR) {
+        return Err("  typing in the box cleared the screen".into());
+    }
+    t.send("\x13")?; // ctrl-s
+    t.wait("the answer", |t| {
+        t.footer().contains("took 24 chars, 2 lines") && !t.shows("box title")
+    })
+}
+
+/// A picture is drawn over text, so a canvas under the box covered it; and what
+/// the box covered was not drawn again when it closed.
+fn a_canvas_is_put_away_under_a_text_box() -> Result<(), String> {
+    let mut t = Term::open("canvas", 24, 100)?;
+    t.wait("the canvas", |t| t.shows("drawn by itself"))?;
+    t.quiet()?;
+    let open = t.raw.len();
+    t.send("e")?;
+    t.wait("the box alone", |t| {
+        t.shows("over it") && !t.shows("canvas line")
+    })?;
+    t.send("typed")?;
+    t.wait("what was typed", |t| t.shows("typed"))?;
+    if contains(&t.raw[open..], PICTURE) {
+        return Err("  a picture was drawn over the box".into());
+    }
+    let closed = t.raw.len();
+    t.send("\x1b")?;
+    t.wait("the canvas whole again", |t| {
+        t.shows("canvas line 9.") && !t.shows("over it") && contains(&t.raw[closed..], PICTURE)
+    })
+}
+
+/// A tab switched to by the screen itself, from `tick`: the cursor stayed at
+/// the old list's position, so `enter` acted on a row nobody chose, and the old
+/// list's filter hid the new one's rows.
+fn a_screen_that_moves_itself_moves_the_cursor() -> Result<(), String> {
+    let mut t = Term::open("jumper", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("from-0"))?;
+    t.send("/from-1\r")?;
+    t.wait("the filter", |t| t.footer().contains("filtering on"))?;
+    t.send("x")?;
+    t.wait("the other tab, unfiltered", |t| {
+        t.shows("to-0") && !t.footer().contains("filtering on")
+    })?;
+    t.wait("the cursor where it was sent", |t| t.shows("[ to-2 ]"))?;
+    t.send("\r")?;
+    t.wait("that row to be the one acted on", |t| {
+        t.footer().contains("opened to-2")
+    })
 }
 
 /// A resize redrew the rows and nothing else: the divider stopped where the
@@ -967,7 +1066,8 @@ fn show(which: &str) {
             open: true,
             told: 0,
         }),
-        "hostile" => Box::new(Hostile),
+        "hostile" => Box::new(Hostile { took: None }),
+        "jumper" => Box::new(Jumper::default()),
         "canvas" => Box::new(Drawn::new()),
         "emoji" => Box::new(Emoji),
         "long" => Box::new(Plain::named(
@@ -1102,6 +1202,13 @@ impl Screen for Drawn {
     fn on_action(&mut self, action: Action, _: usize) -> Flow {
         match action {
             Action::Activate => Flow::Push(Box::new(Plain::named("on-top"))),
+            Action::Key('e') => Flow::Edit {
+                title: "over it".into(),
+                initial: String::new(),
+                multiline: false,
+                masked: false,
+                max_len: None,
+            },
             _ => Flow::Continue,
         }
     }
@@ -1167,7 +1274,9 @@ impl Screen for Side {
 
 /// Every string a screen can hand over, each with something in it that a
 /// terminal would act on.
-struct Hostile;
+struct Hostile {
+    took: Option<String>,
+}
 
 impl Screen for Hostile {
     fn title(&self) -> String {
@@ -1179,7 +1288,14 @@ impl Screen for Hostile {
             .badged("badge\x1b[5n", 244)]
     }
     fn footer(&self) -> String {
-        "footer\x1b[5n".into()
+        match &self.took {
+            Some(t) => format!(
+                "took {} chars, {} lines",
+                t.chars().count(),
+                t.lines().count()
+            ),
+            None => "footer\x1b[5n".into(),
+        }
     }
     fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
         Pane {
@@ -1187,8 +1303,76 @@ impl Screen for Hostile {
             lines: vec!["\x1b[38;5;203mred\x1b[0m\rpane line\x1b]52;c;aGk=\x07".into()],
         }
     }
-    fn on_action(&mut self, _: Action, _: usize) -> Flow {
-        Flow::Continue
+    fn on_action(&mut self, action: Action, _: usize) -> Flow {
+        match action {
+            Action::Key('e') => Flow::Edit {
+                title: "box title\x1b[5n".into(),
+                initial: "body\x1b]52;c;aGk=\x07".into(),
+                multiline: true,
+                masked: false,
+                max_len: None,
+            },
+            _ => Flow::Continue,
+        }
+    }
+    fn answered(&mut self, text: Option<String>) -> Flow {
+        self.took = text;
+        Flow::Dirty
+    }
+}
+
+/// Two tabs, and a key after which `tick` is what switches them.
+#[derive(Default)]
+struct Jumper {
+    asked: bool,
+    there: bool,
+    opened: Option<usize>,
+}
+
+impl Screen for Jumper {
+    fn title(&self) -> String {
+        "jumper".into()
+    }
+    fn tabs(&self) -> Option<Tabs> {
+        Some(Tabs {
+            names: vec!["From".into(), "To".into()],
+            active: usize::from(self.there),
+            label: None,
+            pinned: 0,
+        })
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        let name = if self.there { "to" } else { "from" };
+        (0..4).map(|i| Row::leaf(format!("{name}-{i}"))).collect()
+    }
+    fn footer(&self) -> String {
+        self.opened
+            .map_or("jumper keys".into(), |i| format!("opened to-{i}"))
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane::default()
+    }
+    fn initial_sel(&self) -> usize {
+        if self.there {
+            2
+        } else {
+            0
+        }
+    }
+    fn tick(&mut self) -> Tick {
+        if std::mem::take(&mut self.asked) {
+            self.there = true;
+            return Tick::Retarget;
+        }
+        Tick::Idle
+    }
+    fn on_action(&mut self, action: Action, sel: usize) -> Flow {
+        match action {
+            Action::Key('x') => self.asked = true,
+            Action::Activate => self.opened = Some(sel),
+            _ => return Flow::Continue,
+        }
+        Flow::Dirty
     }
 }
 

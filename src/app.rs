@@ -34,6 +34,7 @@ use crate::nav::{Action, Keymap};
 use crate::reticle::Reticle;
 use crate::screen::{Flow, Pane, Row, Screen, Split, Tabs, Tick};
 use crate::term::Terminal;
+use crate::textbox::TextBox;
 
 const FRAME: Duration = Duration::from_millis(16);
 /// The most of a paste a field will take. A field is one line holding one
@@ -113,6 +114,8 @@ struct Frame {
     filter: String,
     /// The text field, when one has the keyboard.
     edit: Option<Edit>,
+    /// The centered bordered text editor modal, when one has the keyboard.
+    textbox: Option<TextBox>,
     /// False until the screen has been asked where to open. A screen seeded
     /// underneath the top one is asked when it is first popped to, not before.
     opened: bool,
@@ -132,6 +135,7 @@ impl Frame {
             side_reticle: Reticle::new(0),
             filter: String::new(),
             edit: None,
+            textbox: None,
             opened: false,
         }
     }
@@ -351,6 +355,17 @@ fn apply(
                 what: Asking::Screen(label),
                 text: initial,
             });
+        }
+        Flow::Edit {
+            title,
+            initial,
+            multiline,
+            max_len,
+        } => {
+            if crate::image::supported() {
+                let _ = out.write_all(&crate::image::leaving());
+            }
+            frame.textbox = Some(TextBox::new(title, initial, multiline, max_len));
         }
         // Every row was replaced, so clamping the old index would land the
         // cursor somewhere arbitrary. The screen is asked where to open,
@@ -573,10 +588,13 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             if frame.pane_top > pane_room {
                 frame.pane_top = pane_room;
             }
-            if let Some(pane) = &pane {
+            if let Some(mut pane) = pane {
+                if frame.textbox.is_some() {
+                    pane.image = None;
+                }
                 draw_pane(
                     &mut buf,
-                    pane,
+                    &pane,
                     left + 1,
                     geo.header_h,
                     cols.saturating_sub(left + 1),
@@ -629,6 +647,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             geo.header_h,
             list_h,
         )?;
+        let typing = frame.edit.is_some() || frame.textbox.is_some();
         draw_footer(
             &mut buf,
             &foot,
@@ -636,14 +655,17 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             screen_rows,
             depth,
             geo.footer_h,
-            frame.edit.is_some(),
+            typing,
         )?;
-        if let Some(at) = canvas_at.filter(|_| !paints.is_empty()) {
+        if let Some(at) = canvas_at.filter(|_| !paints.is_empty() && frame.textbox.is_none()) {
             // Text goes down before the pictures over it, so the terminal is
             // asked to show neither until both are there.
             buf.splice(0..0, *b"\x1b[?2026h");
             crate::canvas::draw(&mut buf, &paints, at)?;
             buf.extend_from_slice(b"\x1b[?2026l");
+        }
+        if let Some(tb) = frame.textbox.as_mut() {
+            tb.draw(&mut buf, cols, screen_rows)?;
         }
         out.write_all(&buf)?;
         out.flush()?;
@@ -666,13 +688,13 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         // push, a pop, a detach or a tab switch cannot leave the keymap in the
         // wrong mode -- which is the one failure here that would be silent and
         // total: every single-key action firing while you tried to type.
-        keys.typing(frame.edit.is_some());
+        keys.typing(typing);
 
         let animating = frame.reticle.moving() || frame.side_reticle.moving();
         let timeout = poll_timeout(animating || busy, wake);
         busy = false;
 
-        if frame.edit.is_none() {
+        if !typing {
             pasted.clear();
         }
         // Nothing is waited for while some of a paste is left to type.
@@ -705,6 +727,13 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             // one identifier, and a newline would have meant "accept". Split
             // on `\r` as well, which is what a terminal sends for a pasted
             // line break.
+            Some(Event::Paste(text)) if frame.textbox.is_some() => {
+                if let Some(tb) = frame.textbox.as_mut() {
+                    tb.insert_str(&text);
+                }
+                pane_dirty = true;
+                None
+            }
             Some(Event::Paste(text)) if frame.edit.is_some() => {
                 let line = text.split(['\r', '\n']).next().unwrap_or_default();
                 pasted.extend(line.chars().filter(|c| !c.is_control()).take(PASTE_MAX));
@@ -722,8 +751,47 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             // been missed.
             let was = (frame.focus, frame.pane_top);
 
-            // A field has the keyboard: everything but motion is text.
-            if let Some(edit) = frame.edit.as_mut() {
+            // Centered bordered textbox modal owns all keystrokes until saved or cancelled.
+            if let Some(tb) = frame.textbox.as_mut() {
+                let mut done: Option<Option<String>> = None;
+                let inner_w = TextBox::inner_width(cols);
+                match action {
+                    Action::Type(c) => tb.insert_char(c),
+                    Action::Backspace => tb.backspace(),
+                    Action::Delete => tb.delete(),
+                    Action::DeleteWord => tb.delete_word_back(),
+                    Action::Clear => tb.clear(),
+                    Action::Left => tb.move_left(),
+                    Action::Right => tb.move_right(),
+                    Action::WordLeft => tb.move_word_left(),
+                    Action::WordRight => tb.move_word_right(),
+                    Action::Home => tb.move_home(),
+                    Action::End => tb.move_end(),
+                    Action::Up => tb.move_up(inner_w),
+                    Action::Down => tb.move_down(inner_w),
+                    Action::Accept => {
+                        if tb.multiline {
+                            tb.insert_char('\n');
+                        } else {
+                            done = Some(Some(tb.text.clone()));
+                        }
+                    }
+                    Action::Save => done = Some(Some(tb.text.clone())),
+                    Action::Cancel => done = Some(None),
+                    Action::Quit => return Ok(()),
+                    _ => {}
+                }
+                if let Some(answer) = done {
+                    frame.textbox = None;
+                    let flow = frame.screen.answered(answer);
+                    outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                    rows = frame.screen.rows();
+                    vis = crate::filter::visible(&rows, &frame.filter);
+                    let at = frame.sel.min(vis.len().saturating_sub(1));
+                    frame.sel = first_selectable(&rows, &vis, at, -1);
+                }
+                pane_dirty = true;
+            } else if let Some(edit) = frame.edit.as_mut() {
                 let mut done: Option<Option<String>> = None;
                 match action {
                     Action::Type(c) => edit.text.push(c),

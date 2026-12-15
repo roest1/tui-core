@@ -20,6 +20,7 @@ pub mod probe;
 pub mod reticle;
 pub mod screen;
 pub mod term;
+mod textbox;
 pub mod width;
 
 use std::sync::{LazyLock, OnceLock};

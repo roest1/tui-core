@@ -227,6 +227,19 @@ pub enum Flow {
         /// Pre-filled, for a rename or an edit.
         initial: String,
     },
+    /// Open a centered, bordered in-TUI textbox modal with full cursor
+    /// navigation (arrows, Home/End, Ctrl-Left/Right, Delete, Ctrl-W) and soft
+    /// word wrapping, then deliver the result to `Screen::answered`.
+    Edit {
+        title: String,
+        initial: String,
+        /// When true, Enter inserts a newline and Ctrl-S saves.
+        /// When false, Enter saves (for single-paragraph fields like repo
+        /// descriptions).
+        multiline: bool,
+        /// Optional character limit shown as a live counter (`n/max`).
+        max_len: Option<usize>,
+    },
     /// Like `Dirty`, but the cursor's place is no longer meaningful — ask
     /// `initial_sel` again.
     ///

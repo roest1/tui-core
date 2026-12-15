@@ -237,6 +237,8 @@ pub enum Flow {
         /// When false, Enter saves (for single-paragraph fields like repo
         /// descriptions).
         multiline: bool,
+        /// When true, characters are displayed as `•` bullets (for secrets).
+        masked: bool,
         /// Optional character limit shown as a live counter (`n/max`).
         max_len: Option<usize>,
     },

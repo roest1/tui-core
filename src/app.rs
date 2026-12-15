@@ -360,12 +360,13 @@ fn apply(
             title,
             initial,
             multiline,
+            masked,
             max_len,
         } => {
             if crate::image::supported() {
                 let _ = out.write_all(&crate::image::leaving());
             }
-            frame.textbox = Some(TextBox::new(title, initial, multiline, max_len));
+            frame.textbox = Some(TextBox::new(title, initial, multiline, masked, max_len));
         }
         // Every row was replaced, so clamping the old index would land the
         // cursor somewhere arbitrary. The screen is asked where to open,

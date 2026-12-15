@@ -30,6 +30,7 @@ pub(crate) struct TextBox {
     /// UTF-8 byte offset of the cursor (always on a `char` boundary).
     pub cursor: usize,
     pub multiline: bool,
+    pub masked: bool,
     pub max_len: Option<usize>,
     /// Top visible visual line index.
     pub scroll: usize,
@@ -38,7 +39,13 @@ pub(crate) struct TextBox {
 }
 
 impl TextBox {
-    pub fn new(title: String, initial: String, multiline: bool, max_len: Option<usize>) -> Self {
+    pub fn new(
+        title: String,
+        initial: String,
+        multiline: bool,
+        masked: bool,
+        max_len: Option<usize>,
+    ) -> Self {
         let mut clean = if multiline {
             initial.replace("\r\n", "\n").replace('\r', "\n")
         } else {
@@ -55,6 +62,7 @@ impl TextBox {
             text: clean,
             cursor,
             multiline,
+            masked,
             max_len,
             scroll: 0,
             preferred_col: None,
@@ -287,7 +295,7 @@ impl TextBox {
 
                     for (rel, ch) in self.text[line_start..para_end].char_indices() {
                         let abs = line_start + rel;
-                        let cw = char_width(ch);
+                        let cw = if self.masked { 1 } else { char_width(ch) };
                         if cur_w + cw > max_w && abs > line_start {
                             if let Some((sp_start, sp_after)) = last_space {
                                 break_at = sp_start;
@@ -298,7 +306,7 @@ impl TextBox {
                             }
                             break;
                         }
-                        if ch == ' ' {
+                        if ch == ' ' && !self.masked {
                             last_space = Some((abs, abs + 1));
                         }
                         cur_w += cw;
@@ -359,16 +367,33 @@ impl TextBox {
                 && (self.cursor <= line.end || (is_last && self.cursor <= line.next))
             {
                 let end = self.cursor.min(line.end);
-                return (i, width(&self.text[line.start..end]));
+                let col = if self.masked {
+                    self.text[line.start..end].chars().count()
+                } else {
+                    width(&self.text[line.start..end])
+                };
+                return (i, col);
             }
             // Cursor sitting on a collapsed wrap space belongs at the end of
             // this line.
             if self.cursor > line.end && self.cursor < line.next {
-                return (i, width(&self.text[line.start..line.end]));
+                let col = if self.masked {
+                    self.text[line.start..line.end].chars().count()
+                } else {
+                    width(&self.text[line.start..line.end])
+                };
+                return (i, col);
             }
         }
         let last = lines.len() - 1;
-        (last, width(&self.text[lines[last].start..lines[last].end]))
+        let col = if self.masked {
+            self.text[lines[last].start..lines[last].end]
+                .chars()
+                .count()
+        } else {
+            width(&self.text[lines[last].start..lines[last].end])
+        };
+        (last, col)
     }
 
     fn byte_at_visual_col(&self, line: &VisualLine, target_col: usize) -> usize {
@@ -435,6 +460,15 @@ impl TextBox {
                 };
                 Some((format!(" {n}/{max} "), col))
             }
+            None if self.masked => {
+                let n = self.char_count();
+                let label = if n == 0 {
+                    " hidden ".into()
+                } else {
+                    format!(" {n} chars ")
+                };
+                Some((label, HINT))
+            }
             None => None,
         };
         let title_str = format!(" {} ", self.title);
@@ -483,12 +517,13 @@ impl TextBox {
                     let mut drew_cursor = false;
                     let mut col = 0usize;
                     for ch in slice.chars() {
-                        let cw = char_width(ch);
+                        let shown = if self.masked { '\u{2022}' } else { ch };
+                        let cw = if self.masked { 1 } else { char_width(ch) };
                         if !drew_cursor && col == cur_col {
-                            rendered.push_str(&format!("\x1b[7m{ch}\x1b[27m"));
+                            rendered.push_str(&format!("\x1b[7m{shown}\x1b[27m"));
                             drew_cursor = true;
                         } else {
-                            rendered.push(ch);
+                            rendered.push(shown);
                         }
                         col += cw;
                     }
@@ -497,6 +532,10 @@ impl TextBox {
                         rendered.push_str("\x1b[7m \x1b[27m");
                         used_cells += 1;
                     }
+                } else if self.masked {
+                    let count = slice.chars().count();
+                    rendered.push_str(&"\u{2022}".repeat(count));
+                    used_cells = count;
                 } else {
                     rendered.push_str(slice);
                     used_cells = width(slice);
@@ -551,7 +590,7 @@ mod tests {
 
     #[test]
     fn cursor_movement_and_editing_handle_middle_of_string_and_utf8() {
-        let mut tb = TextBox::new("Edit".into(), "hello world".into(), false, None);
+        let mut tb = TextBox::new("Edit".into(), "hello world".into(), false, false, None);
         assert_eq!(tb.cursor, 11);
         tb.move_word_left();
         assert_eq!(tb.cursor, 6);
@@ -578,6 +617,7 @@ mod tests {
             "Edit description".into(),
             "Keeps the light on: beam, horn and tide control for small harbors".into(),
             false,
+            false,
             Some(350),
         );
         let lines = tb.wrap_lines(24);
@@ -594,7 +634,7 @@ mod tests {
 
     #[test]
     fn max_len_caps_typed_and_pasted_characters() {
-        let mut tb = TextBox::new("Desc".into(), "abc".into(), false, Some(5));
+        let mut tb = TextBox::new("Desc".into(), "abc".into(), false, false, Some(5));
         tb.insert_str("defgh");
         assert_eq!(tb.text, "abcde");
         tb.insert_char('z');
@@ -603,12 +643,12 @@ mod tests {
 
     #[test]
     fn multiline_preserves_newlines_while_single_line_flattens_them() {
-        let mut single = TextBox::new("Desc".into(), "a\nb".into(), false, None);
+        let mut single = TextBox::new("Desc".into(), "a\nb".into(), false, false, None);
         assert_eq!(single.text, "a b");
         single.insert_str("\nc");
         assert_eq!(single.text, "a b c");
 
-        let mut multi = TextBox::new("Body".into(), "line1\nline2".into(), true, None);
+        let mut multi = TextBox::new("Body".into(), "line1\nline2".into(), true, false, None);
         assert_eq!(multi.text, "line1\nline2");
         multi.insert_char('\n');
         multi.insert_str("line3");
@@ -618,7 +658,13 @@ mod tests {
 
     #[test]
     fn draw_renders_border_title_counter_and_cursor() {
-        let mut tb = TextBox::new("Edit description".into(), "hello".into(), false, Some(350));
+        let mut tb = TextBox::new(
+            "Edit description".into(),
+            "hello".into(),
+            false,
+            false,
+            Some(350),
+        );
         let mut out = Vec::new();
         tb.draw(&mut out, 80, 24).unwrap();
         let s = String::from_utf8(out).unwrap();
@@ -627,5 +673,17 @@ mod tests {
         assert!(s.contains("hello"));
         assert!(s.contains("\x1b[7m"));
         assert!(s.contains("enter save"));
+    }
+
+    #[test]
+    fn masked_mode_hides_characters_with_bullets() {
+        let mut tb = TextBox::new("Secret value".into(), String::new(), false, true, None);
+        tb.insert_str("super-secret-token");
+        let mut out = Vec::new();
+        tb.draw(&mut out, 80, 24).unwrap();
+        let s = String::from_utf8(out).unwrap();
+        assert!(!s.contains("super-secret-token"));
+        assert!(s.contains("18 chars"));
+        assert!(s.contains("\u{2022}\u{2022}\u{2022}"));
     }
 }

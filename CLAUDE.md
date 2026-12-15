@@ -124,6 +124,10 @@ were; trim them here.
   so. Otherwise a key pressed meaning "show me everything again" throws away
   the screen you were on.
 
+  **It looks in what is read.** Not in the colors, whose numbers are in every
+  colored row, and for a line that goes on in the next row (`Row::part_of`) in
+  the whole line.
+
   A filter in force is named in the footer when the field is closed. A list
   quietly hiding rows is the worst thing a filter can do.
 - **`nav` has exactly two tables, and the mode lives there.** While a field has

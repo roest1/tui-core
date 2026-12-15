@@ -229,6 +229,23 @@ fn rest_of_escape(chars: &mut std::str::Chars, mut each: impl FnMut(char)) {
     }
 }
 
+/// `s` as it is read: without the escapes that color it.
+pub fn unstyled(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains('\x1b') {
+        return s.into();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            rest_of_escape(&mut chars, |_| {});
+        } else {
+            out.push(c);
+        }
+    }
+    out.into()
+}
+
 /// Pad `s` on the right to `cells`, measured properly. Longer strings are
 /// returned unchanged -- the caller truncates if it needs to.
 pub fn pad(s: &str, cells: usize) -> String {

@@ -38,7 +38,10 @@
 //! things visually, and three blank lines between two surviving rows is not
 //! grouping.
 
+use std::sync::Arc;
+
 use crate::screen::Row;
+use crate::width::unstyled;
 
 /// The row to put the cursor on once a filter is applied: the first LEAF, or
 /// the first anything if there are no leaves.
@@ -55,7 +58,8 @@ pub fn first_leaf(rows: &[Row], vis: &[usize]) -> usize {
 }
 
 /// Does this row match? Label and detail together, since a PR's author and a
-/// branch's subject are both things you would type.
+/// branch's subject are both things you would type. As they are read, without
+/// their colors: `38` and `m` are in every colored row there is.
 pub fn matches(row: &Row, needle: &str) -> bool {
     matches_folded(row, &fold(needle))
 }
@@ -83,8 +87,9 @@ fn matches_folded(row: &Row, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
     }
+    let label = row.whole.as_deref().unwrap_or(&row.label);
     let detail = row.detail.as_deref().unwrap_or_default();
-    fold(&format!("{} {detail}", row.label)).contains(needle)
+    fold(&unstyled(&format!("{label} {detail}"))).contains(needle)
 }
 
 /// Indices of the rows to draw, in the order the screen gave them.
@@ -96,9 +101,23 @@ pub fn visible(rows: &[Row], needle: &str) -> Vec<usize> {
         return (0..rows.len()).collect();
     }
     let needle = fold(needle);
+    // The line the last row was a piece of, and whether it matched. Looked at
+    // once and not once a piece: this runs on every frame, and a minified file
+    // is one line in thousands of them.
+    let mut line: Option<(&Arc<str>, bool)> = None;
     let mut keep: Vec<bool> = rows
         .iter()
-        .map(|r| r.selectable && matches_folded(r, &needle))
+        .map(|r| {
+            let Some(whole) = r.whole.as_ref().filter(|_| r.detail.is_none()) else {
+                return r.selectable && matches_folded(r, &needle);
+            };
+            let found = match line {
+                Some((last, found)) if Arc::ptr_eq(last, whole) => found,
+                _ => matches_folded(r, &needle),
+            };
+            line = Some((whole, found));
+            r.selectable && found
+        })
         .collect();
     // A group whose own NAME matched brings everything under it, because that
     // is what typing the name of a group means. Without this the heading came
@@ -296,6 +315,46 @@ mod tests {
         assert_eq!(fold("\u{c9}t\u{c9}"), "\u{e9}t\u{e9}");
         let rows = vec![Row::leaf("\u{c9}t\u{e9} 2026")];
         assert_eq!(visible(&rows, "\u{e9}T\u{c9}"), vec![0]);
+    }
+
+    /// A color is not something anybody reads, so it is not something to find,
+    /// and it does not come between two letters that are side by side.
+    #[test]
+    fn a_color_is_not_text() {
+        let rows = vec![
+            Row::leaf("\x1b[38;5;203m+let\x1b[0m\x1b[1m ter\x1b[0mm = 1;"),
+            Row::leaf("plain").detail("\x1b[2mdim\x1b[0m"),
+        ];
+        for needle in ["38", "[", "203", "0m"] {
+            assert!(visible(&rows, needle).is_empty(), "{needle}");
+        }
+        assert_eq!(visible(&rows, "let term"), vec![0]);
+        assert_eq!(visible(&rows, "plain dim"), vec![1]);
+    }
+
+    /// A line in two rows is found by a word the cut went through, and found
+    /// whole.
+    #[test]
+    fn a_line_in_pieces_is_found_whole() {
+        let line: Arc<str> = "\x1b[32malpha beta\x1b[0m".into();
+        let rows = vec![
+            Row::leaf("other"),
+            Row::leaf("\x1b[32malpha b\x1b[0m").part_of(line.clone()),
+            Row::leaf("\x1b[32meta\x1b[0m").part_of(line),
+        ];
+        for needle in ["beta", "alpha", "ETA"] {
+            assert_eq!(visible(&rows, needle), vec![1, 2], "{needle}");
+        }
+        assert!(visible(&rows, "32").is_empty());
+
+        // The next line is looked at for itself, whatever the last one said.
+        let pieces = |text: &str| {
+            let whole: Arc<str> = text.into();
+            [0, 1].map(|_| Row::leaf("piece").part_of(whole.clone()))
+        };
+        let rows = [pieces("one"), pieces("two"), pieces("one")].concat();
+        assert_eq!(visible(&rows, "one"), vec![0, 1, 4, 5]);
+        assert_eq!(visible(&rows, "two"), vec![2, 3]);
     }
 
     /// A needle longer than the row is simply no match.

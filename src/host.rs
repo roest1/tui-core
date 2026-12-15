@@ -210,7 +210,12 @@ impl Screen for Host {
         // Only the ACTIVE tab ticks. A background tab polling a workflow run
         // you are not looking at is exactly the cost the two-clock design went
         // to trouble to avoid.
-        self.current().tick()
+        let tick = self.current().tick();
+        // The same as `answer_of_tab`, for a tab that moved itself.
+        if matches!(tick, Tick::Retarget) {
+            self.marks[self.active] = None;
+        }
+        tick
     }
 
     fn focus(&mut self, sel: usize) {
@@ -290,6 +295,41 @@ mod tests {
         h.on_action(Action::NextTab, 0);
         assert_eq!(h.rows().len(), 5);
         assert!(h.footer().starts_with("o keys"));
+    }
+
+    /// A tab can move its own cursor with no key to answer, and the place the
+    /// host remembers for it is where the cursor was before that.
+    #[test]
+    fn a_tab_that_retargets_from_tick_is_asked_where_to_go() {
+        struct Moves;
+        impl Screen for Moves {
+            fn title(&self) -> String {
+                String::new()
+            }
+            fn rows(&mut self) -> Vec<Row> {
+                (0..9).map(|i| Row::leaf(i.to_string())).collect()
+            }
+            fn footer(&self) -> String {
+                String::new()
+            }
+            fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+                Pane::default()
+            }
+            fn initial_sel(&self) -> usize {
+                7
+            }
+            fn tick(&mut self) -> Tick {
+                Tick::Retarget
+            }
+            fn on_action(&mut self, _: Action, _: usize) -> Flow {
+                Flow::Continue
+            }
+        }
+        let mut h = Host::new(None, vec![("M".into(), Box::new(Moves) as Box<dyn Screen>)]);
+        h.focus(2);
+        assert_eq!(h.initial_sel(), 2);
+        assert!(matches!(h.tick(), Tick::Retarget));
+        assert_eq!(h.initial_sel(), 7);
     }
 
     /// The strip is a ring. Stopping at the ends makes the last tab the

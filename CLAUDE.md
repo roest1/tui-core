@@ -10,7 +10,7 @@ were; trim them here.
 - `src/` — the framework. `term` (raw mode, alt screen, restore-on-panic),
   `nav` (the keymap), `reticle` (the animated brackets), `screen` (what a
   screen provides), `host` (a screen that is several screens — the tab strip's
-  other half), `width` (how many CELLS a string occupies), `app` (the loop),
+  other half), `textbox` (the bordered editor `Flow::Edit` opens), `width` (how many CELLS a string occupies), `app` (the loop),
   `image` (pictures, by kitty's graphics protocol, in the pane and on rows), `canvas` (a
   pane another program draws into), `filter` (what
   `/` narrows a list to), `probe` (asks the terminal for its cell size, its colors,
@@ -137,6 +137,25 @@ were; trim them here.
   ctrl-c leaves from inside a field, because a field you cannot get out of is
   the one way this traps someone. ctrl-u clears it (PageUp outside). Arrows
   still navigate, so "type a bit, arrow down, enter" works.
+- **The text box makes the drawing safe, never the text.** `Flow::Edit` opens on what is
+  there now, which can be a stranger's: a pull request's body. So `textbox::shown` draws
+  each control character as one visible cell, and what is saved is what was there. Cleaning
+  the text instead would change a body nobody edited. Everything in it is measured by
+  `clusters`, a character with what is drawn on top of it, so the cursor, the wrapping and
+  the border agree.
+
+  *What is masked is pasted as it is*, line breaks and tabs included, less the line break a
+  copied line ends in. A key flattened to one line was saved, and bullets do not show it.
+
+  *While it is open there are no pictures*, on rows, in the pane or on a canvas, because a
+  picture is drawn over text. A canvas is treated as not there, so closing the box draws it
+  whole. A key typed in the box redraws the box alone.
+
+- **`Tick::Retarget` is for a screen that moves itself.** A menu that switches tabs closes
+  first, so there is no key left to answer `Flow::Retarget` to. `Tick::Changed` left the
+  cursor at the old tab's position: "Go to PR #208" landed on #214, and `enter` acted on it.
+  Either Retarget clears the filter and the sidebar cursor when the tab is another one.
+
 - **`Flow::Ask` is screen-driven, and smaller than expected.** Filtering means
   the same thing everywhere so the framework does it; a VALUE only the screen
   knows what to do with comes back via `Screen::answered`, and the screen

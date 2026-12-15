@@ -195,6 +195,13 @@ pub enum Tick {
     Wake(Duration),
     /// New state arrived. Wake and redraw the pane.
     Changed,
+    /// `Changed`, and the rows are other rows: ask `initial_sel` where the
+    /// cursor belongs, as `Flow::Retarget` does for a key.
+    ///
+    /// For a screen that moves itself with no key of its own to answer, such as
+    /// a tab switched to from a menu that has just closed. Without it the cursor
+    /// stayed at the old list's position, on a row nobody chose.
+    Retarget,
 }
 
 pub enum Flow {

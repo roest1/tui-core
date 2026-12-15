@@ -151,6 +151,9 @@ were; trim them here.
   picture is drawn over text. A canvas is treated as not there, so closing the box draws it
   whole. A key typed in the box redraws the box alone.
 
+  *While it is open the footer is blank*, and as tall as it was. The box's border names its
+  keys; the screen's would be typed into it.
+
 - **`Tick::Retarget` is for a screen that moves itself.** A menu that switches tabs closes
   first, so there is no key left to answer `Flow::Retarget` to. `Tick::Changed` left the
   cursor at the old tab's position: "Go to PR #208" landed on #214, and `enter` acted on it.

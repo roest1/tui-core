@@ -410,7 +410,10 @@ fn a_text_box_takes_a_paste_and_answers() -> Result<(), String> {
     let mut t = Term::open("hostile", 24, 100)?;
     t.wait("the first frame", |t| t.shows("label"))?;
     t.send("e")?;
-    t.wait("the box", |t| t.shows("box title"))?;
+    // The screen's own keys would be typed, so the footer stops naming them.
+    t.wait("the box, and no keys under it", |t| {
+        t.shows("box title") && t.footer().is_empty()
+    })?;
     let typed = t.raw.len();
     t.send("\x1b[200~ one\rtwo\x1b[201~")?;
     t.wait("the paste", |t| t.shows("two"))?;

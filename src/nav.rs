@@ -63,7 +63,7 @@ pub enum Action {
     Delete,
     /// Delete the word before the cursor (ctrl-w while typing).
     DeleteWord,
-    /// Move the text cursor left/right/home/end/word while typing.
+    /// Move the text cursor left, right, home, end or by word while typing.
     Left,
     Right,
     WordLeft,

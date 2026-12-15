@@ -557,6 +557,14 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 }
             }
         };
+        // The box names its own keys on its border, and the ones below it would
+        // be typed. Blank but as tall, so nothing behind the box moves.
+        let boxed = frame.textbox.is_some();
+        let foot = if boxed {
+            "\n".repeat(footer_lines(&foot).into())
+        } else {
+            foot
+        };
         let geo = layout(screen_rows, tabs.is_some(), footer_lines(&foot));
         let list_h = geo.list_h;
 
@@ -564,7 +572,6 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         frame.top = scrolled(frame.top, frame.sel, list_h);
         frame.side_top = scrolled(frame.side_top, frame.side_sel, list_h);
 
-        let boxed = frame.textbox.is_some();
         if pane_dirty {
             let ph = screen_rows.saturating_sub(geo.header_h + geo.footer_h);
             // Built BEFORE the frame is cleared only when there is one -- a

@@ -49,6 +49,8 @@ pub struct Row {
     pub selectable: bool,
     /// See `Row::pictured`.
     pub picture: Option<Arc<Vec<u8>>>,
+    /// See `Row::part_of`.
+    pub whole: Option<Arc<str>>,
 }
 
 impl Row {
@@ -72,7 +74,19 @@ impl Row {
             badges: Vec::new(),
             selectable: true,
             picture: None,
+            whole: None,
         }
+    }
+
+    /// This row is a piece of `whole`, which is what `/` looks in.
+    ///
+    /// For a line too long for the screen that goes on in the next row. A word
+    /// the cut went through is in neither piece, and one that was found brought
+    /// back the piece it was in and not the rest of the line. Give every piece
+    /// the same `whole` and they are found together.
+    pub fn part_of(mut self, whole: Arc<str>) -> Self {
+        self.whole = Some(whole);
+        self
     }
 
     /// A blank, unselectable row. Grouping four lanes visually beats saying

@@ -9,7 +9,7 @@ use std::io::{self, Write};
 
 use crossterm::{cursor, queue, style};
 
-use crate::width::width;
+use crate::width::{clean, truncate, width};
 
 /// One visual line after soft-wrapping a buffer to `inner_w` cells.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,7 +23,9 @@ pub(crate) struct VisualLine {
 }
 
 /// Interactive bordered text box state.
-#[derive(Debug, Clone)]
+///
+/// No `Debug`: the text can be a secret, and a derived one would print it.
+#[derive(Clone)]
 pub(crate) struct TextBox {
     pub title: String,
     pub text: String,
@@ -46,20 +48,19 @@ impl TextBox {
         masked: bool,
         max_len: Option<usize>,
     ) -> Self {
-        let mut clean = if multiline {
-            initial.replace("\r\n", "\n").replace('\r', "\n")
-        } else {
-            initial.replace("\r\n", " ").replace(['\r', '\n'], " ")
-        };
+        let mut text = initial.replace("\r\n", "\n").replace('\r', "\n");
+        if !multiline && !masked {
+            text = text.replace('\n', " ");
+        }
         if let Some(limit) = max_len {
-            if clean.chars().count() > limit {
-                clean = clean.chars().take(limit).collect();
+            if text.chars().count() > limit {
+                text = text.chars().take(limit).collect();
             }
         }
-        let cursor = clean.len();
+        let cursor = text.len();
         Self {
             title,
-            text: clean,
+            text,
             cursor,
             multiline,
             masked,
@@ -77,8 +78,13 @@ impl TextBox {
         if c == '\r' {
             return;
         }
-        let c = if c == '\n' && !self.multiline { ' ' } else { c };
-        if c.is_control() && c != '\n' {
+        // What is masked is not looked at, so nothing about it is changed: a
+        // key that lost its line breaks would be saved, and nobody would see.
+        let c = match c {
+            '\n' | '\t' if !self.multiline && !self.masked => ' ',
+            c => c,
+        };
+        if c.is_control() && !matches!(c, '\n' | '\t') && !self.masked {
             return;
         }
         if let Some(limit) = self.max_len {
@@ -91,14 +97,17 @@ impl TextBox {
         self.preferred_col = None;
     }
 
+    /// A paste. Where `enter` accepts, the line break a copied line ends in is
+    /// not part of what was copied: it became a space on the end of a token.
     pub fn insert_str(&mut self, s: &str) {
         let normalized = s.replace("\r\n", "\n").replace('\r', "\n");
-        for c in normalized.chars() {
-            if c == '\n' && !self.multiline {
-                self.insert_char(' ');
-            } else if c == '\n' || !c.is_control() {
-                self.insert_char(c);
-            }
+        let pasted = if self.multiline {
+            normalized.as_str()
+        } else {
+            normalized.trim_end_matches('\n')
+        };
+        for c in pasted.chars() {
+            self.insert_char(c);
         }
     }
 
@@ -195,20 +204,28 @@ impl TextBox {
         }
     }
 
+    /// Where the character before `idx` starts, with whatever is drawn on top
+    /// of it: an accent is not a place a cursor can be.
     fn prev_char_boundary(&self, idx: usize) -> usize {
-        self.text[..idx]
-            .char_indices()
-            .next_back()
-            .map(|(i, _)| i)
-            .unwrap_or(0)
+        let mut at = idx;
+        for (i, c) in self.text[..idx].char_indices().rev() {
+            // A line break has nothing drawn on it.
+            if c == '\n' && at != idx {
+                break;
+            }
+            at = i;
+            if !joins(c) {
+                break;
+            }
+        }
+        at
     }
 
     fn next_char_boundary(&self, idx: usize) -> usize {
         self.text[idx..]
             .chars()
             .next()
-            .map(|c| idx + c.len_utf8())
-            .unwrap_or(self.text.len())
+            .map_or(self.text.len(), |c| idx + cluster_len(&self.text[idx..], c))
     }
 
     fn line_start(&self, idx: usize) -> usize {
@@ -289,25 +306,25 @@ impl TextBox {
                 let mut line_start = pos;
                 while line_start < para_end {
                     let mut cur_w = 0usize;
-                    let mut last_space: Option<(usize, usize)> = None;
+                    let mut last_space: Option<usize> = None;
                     let mut break_at = para_end;
                     let mut next_start = para_end;
 
-                    for (rel, ch) in self.text[line_start..para_end].char_indices() {
+                    for (rel, cluster) in clusters(&self.text[line_start..para_end]) {
                         let abs = line_start + rel;
-                        let cw = if self.masked { 1 } else { char_width(ch) };
+                        let cw = self.cells(cluster);
+                        let space = cluster == " " && !self.masked;
                         if cur_w + cw > max_w && abs > line_start {
-                            if let Some((sp_start, sp_after)) = last_space {
-                                break_at = sp_start;
-                                next_start = sp_after;
-                            } else {
-                                break_at = abs;
-                                next_start = abs;
-                            }
+                            (break_at, next_start) = match last_space {
+                                // The space that does not fit is the break.
+                                _ if space => (abs, abs + 1),
+                                Some(sp) => (sp, sp + 1),
+                                None => (abs, abs),
+                            };
                             break;
                         }
-                        if ch == ' ' && !self.masked {
-                            last_space = Some((abs, abs + 1));
+                        if space {
+                            last_space = Some(abs);
                         }
                         cur_w += cw;
                     }
@@ -360,52 +377,49 @@ impl TextBox {
     }
 
     /// Return `(visual_row, visual_col_cells)` for `self.cursor`.
+    ///
+    /// On a line cut in the middle of a word, the end of one line and the start
+    /// of the next are the same byte, and it is the START of the next. Read as
+    /// the end of the first, `j` from column 0 never got past such a line.
     pub(crate) fn cursor_visual(&self, lines: &[VisualLine]) -> (usize, usize) {
-        for (i, line) in lines.iter().enumerate() {
-            let is_last = i + 1 == lines.len();
-            if self.cursor >= line.start
-                && (self.cursor <= line.end || (is_last && self.cursor <= line.next))
-            {
-                let end = self.cursor.min(line.end);
-                let col = if self.masked {
-                    self.text[line.start..end].chars().count()
-                } else {
-                    width(&self.text[line.start..end])
-                };
-                return (i, col);
-            }
-            // Cursor sitting on a collapsed wrap space belongs at the end of
-            // this line.
-            if self.cursor > line.end && self.cursor < line.next {
-                let col = if self.masked {
-                    self.text[line.start..line.end].chars().count()
-                } else {
-                    width(&self.text[line.start..line.end])
-                };
-                return (i, col);
-            }
-        }
         let last = lines.len() - 1;
-        let col = if self.masked {
-            self.text[lines[last].start..lines[last].end]
-                .chars()
-                .count()
-        } else {
-            width(&self.text[lines[last].start..lines[last].end])
-        };
-        (last, col)
+        let row = lines
+            .iter()
+            .position(|line| self.cursor < line.next)
+            .unwrap_or(last);
+        let line = &lines[row];
+        // On the space a line was broken at, the cursor is at the line's end.
+        let end = self.cursor.clamp(line.start, line.end);
+        (row, self.cells_of(&self.text[line.start..end]))
     }
 
     fn byte_at_visual_col(&self, line: &VisualLine, target_col: usize) -> usize {
         let mut col = 0usize;
-        for (rel, ch) in self.text[line.start..line.end].char_indices() {
-            let cw = char_width(ch);
+        for (rel, cluster) in clusters(&self.text[line.start..line.end]) {
+            let cw = self.cells(cluster);
             if col + cw > target_col {
                 return line.start + rel;
             }
             col += cw;
         }
+        // The end of a line cut in a word is the next line's start.
+        if line.next == line.end && line.end < self.text.len() {
+            return self.prev_char_boundary(line.end).max(line.start);
+        }
         line.end
+    }
+
+    /// Cells one cluster takes as this box draws it.
+    fn cells(&self, cluster: &str) -> usize {
+        if self.masked {
+            1
+        } else {
+            width(&shown(cluster))
+        }
+    }
+
+    fn cells_of(&self, s: &str) -> usize {
+        clusters(s).map(|(_, c)| self.cells(c)).sum()
     }
 
     /// Inner text width in cells given total terminal `cols`.
@@ -417,7 +431,7 @@ impl TextBox {
 
     /// Draw the centered bordered modal over the current screen buffer.
     pub(crate) fn draw(&mut self, out: &mut impl Write, cols: u16, rows: u16) -> io::Result<()> {
-        if cols < 20 || rows < 8 {
+        if cols < 24 || rows < 8 {
             return Ok(());
         }
         let box_w = cols.saturating_sub(4).clamp(24, 78) as usize;
@@ -426,14 +440,15 @@ impl TextBox {
             rows.saturating_sub(8).clamp(5, 14) as usize
         } else {
             rows.saturating_sub(8).clamp(3, 6) as usize
-        };
+        }
+        .min(rows as usize - 4);
         let box_h = vis_lines + 4; // top border + pad + content + pad + bottom border
 
         let x0 = (cols as usize).saturating_sub(box_w) / 2;
         let y0 = (rows as usize).saturating_sub(box_h) / 2;
 
         let lines = self.wrap_lines(inner_w);
-        let (cur_row, cur_col) = self.cursor_visual(&lines);
+        let (cur_row, _) = self.cursor_visual(&lines);
         if cur_row < self.scroll {
             self.scroll = cur_row;
         } else if cur_row >= self.scroll + vis_lines {
@@ -461,19 +476,26 @@ impl TextBox {
                 Some((format!(" {n}/{max} "), col))
             }
             None if self.masked => {
+                // The one thing said about what is hidden: how much of it there
+                // is, which is how a paste cut short is noticed.
                 let n = self.char_count();
-                let label = if n == 0 {
-                    " hidden ".into()
-                } else {
-                    format!(" {n} chars ")
+                let lines = self.text.lines().count();
+                let label = match (n, lines) {
+                    (0, _) => " hidden ".into(),
+                    (_, 2..) => format!(" {n} chars, {lines} lines "),
+                    _ => format!(" {n} chars "),
                 };
                 Some((label, HINT))
             }
             None => None,
         };
-        let title_str = format!(" {} ", self.title);
-        let title_w = width(&title_str);
+        // In a box too narrow for both, the title is the one that has to be read.
+        let count_str = count_str.filter(|(s, _)| width(s) + 12 <= box_w);
         let count_w = count_str.as_ref().map(|(s, _)| width(s)).unwrap_or(0);
+        // Corners, the dash after the first, and one before the count.
+        let room = box_w.saturating_sub(count_w + 6);
+        let title_str = format!(" {} ", truncate(&clean(&self.title), room));
+        let title_w = width(&title_str);
         let dashes = box_w.saturating_sub(3 + title_w + count_w).max(1);
         queue!(out, cursor::MoveTo(x0 as u16, y0 as u16))?;
         if let Some((cs, ccol)) = count_str {
@@ -511,34 +533,26 @@ impl TextBox {
             let mut used_cells = 0usize;
 
             if let Some(vl) = lines.get(line_idx) {
-                let slice = &self.text[vl.start..vl.end];
-                if line_idx == cur_row {
-                    // Render up to cursor, inverted cursor cell, then rest of line.
-                    let mut drew_cursor = false;
-                    let mut col = 0usize;
-                    for ch in slice.chars() {
-                        let shown = if self.masked { '\u{2022}' } else { ch };
-                        let cw = if self.masked { 1 } else { char_width(ch) };
-                        if !drew_cursor && col == cur_col {
-                            rendered.push_str(&format!("\x1b[7m{shown}\x1b[27m"));
-                            drew_cursor = true;
-                        } else {
-                            rendered.push(shown);
-                        }
-                        col += cw;
+                let at_cursor = line_idx == cur_row;
+                let mut drew_cursor = false;
+                for (rel, cluster) in clusters(&self.text[vl.start..vl.end]) {
+                    let text = if self.masked {
+                        "\u{2022}".into()
+                    } else {
+                        shown(cluster)
+                    };
+                    let abs = vl.start + rel;
+                    if at_cursor && (abs..abs + cluster.len()).contains(&self.cursor) {
+                        rendered.push_str(&format!("\x1b[7m{text}\x1b[27m"));
+                        drew_cursor = true;
+                    } else {
+                        rendered.push_str(&text);
                     }
-                    used_cells = col;
-                    if !drew_cursor && used_cells < content_cells {
-                        rendered.push_str("\x1b[7m \x1b[27m");
-                        used_cells += 1;
-                    }
-                } else if self.masked {
-                    let count = slice.chars().count();
-                    rendered.push_str(&"\u{2022}".repeat(count));
-                    used_cells = count;
-                } else {
-                    rendered.push_str(slice);
-                    used_cells = width(slice);
+                    used_cells += self.cells(cluster);
+                }
+                if at_cursor && !drew_cursor && used_cells < content_cells {
+                    rendered.push_str("\x1b[7m \x1b[27m");
+                    used_cells += 1;
                 }
             }
             let pad = content_cells.saturating_sub(used_cells);
@@ -565,7 +579,8 @@ impl TextBox {
         } else {
             " enter save \u{b7} ctrl-u clear \u{b7} esc cancel "
         };
-        let hint_w = width(hint);
+        let hint = truncate(hint, box_w.saturating_sub(4));
+        let hint_w = width(&hint);
         let b_dashes = box_w.saturating_sub(3 + hint_w).max(1);
         queue!(
             out,
@@ -579,9 +594,54 @@ impl TextBox {
     }
 }
 
-fn char_width(c: char) -> usize {
-    let mut buf = [0u8; 4];
-    width(c.encode_utf8(&mut buf)).max(1)
+/// Is `c` drawn on the character before it, with no cell of its own?
+fn joins(c: char) -> bool {
+    crate::width::char_width(c) == 0
+}
+
+/// Bytes of `c`, which `s` starts with, and of everything drawn on top of it.
+fn cluster_len(s: &str, c: char) -> usize {
+    let first = c.len_utf8();
+    if c == '\n' {
+        return first;
+    }
+    s[first..]
+        .char_indices()
+        .find(|(_, c)| !joins(*c))
+        .map_or(s.len(), |(i, _)| first + i)
+}
+
+/// `s` a character at a time, each with what is drawn on top of it. Every
+/// measurement in here goes by these, so the cursor, the wrapping and the
+/// border cannot disagree about where a character is.
+fn clusters(s: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let rest = &s[at..];
+        let len = cluster_len(rest, rest.chars().next()?);
+        let found = (at, &rest[..len]);
+        at += len;
+        Some(found)
+    })
+}
+
+/// One cluster as it is drawn, which is never what it is sent to the terminal
+/// to DO. What is being edited can be a stranger's, a pull request's body, and
+/// has to be saved as it was: so it is the drawing that is made safe, one
+/// visible cell for each control character, and the text is left alone.
+fn shown(cluster: &str) -> String {
+    let mut out = String::with_capacity(cluster.len());
+    for c in cluster.chars() {
+        match c {
+            '\t' => out.push(' '),
+            '\0'..='\x1f' => out.push(char::from_u32(0x2400 + c as u32).unwrap_or('?')),
+            c if c.is_control() => out.push('\u{fffd}'),
+            // Nothing before it to be drawn on.
+            c if out.is_empty() && joins(c) => out.extend(['\u{25cc}', c]),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -685,5 +745,183 @@ mod tests {
         assert!(!s.contains("super-secret-token"));
         assert!(s.contains("18 chars"));
         assert!(s.contains("\u{2022}\u{2022}\u{2022}"));
+    }
+
+    fn drawn_of(tb: &mut TextBox) -> String {
+        let mut out = Vec::new();
+        tb.draw(&mut out, 80, 24).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+    #[test]
+    fn untrusted_initial_text_cannot_drive_the_terminal() {
+        let mut tb = TextBox::new(
+            "Body".into(),
+            "hi\x1b]52;c;aGk=\x07\x1b[2J".into(),
+            true,
+            false,
+            None,
+        );
+        let s = drawn_of(&mut tb);
+        assert!(!s.contains("\x1b]52;"), "OSC 52 reached the terminal");
+        assert!(!s.contains("\x1b[2J"), "clear reached the terminal");
+    }
+    #[test]
+    fn tab_in_initial_is_not_sent_raw() {
+        let mut tb = TextBox::new("Body".into(), "\tcode".into(), true, false, None);
+        assert!(!drawn_of(&mut tb).contains('\t'), "raw tab drawn");
+    }
+    #[test]
+    fn pasted_secret_with_trailing_newline_is_the_secret() {
+        let mut tb = TextBox::new("Value".into(), String::new(), false, true, None);
+        tb.insert_str("ghp_token\n");
+        assert_eq!(tb.text, "ghp_token");
+    }
+    #[test]
+    fn pasted_pem_keeps_its_lines() {
+        let mut tb = TextBox::new("Value".into(), String::new(), false, true, None);
+        let pem = "-----BEGIN KEY-----\nabc\ndef\n-----END KEY-----";
+        tb.insert_str(pem);
+        assert_eq!(tb.text, pem);
+    }
+    #[test]
+    fn down_from_column_zero_gets_past_a_hard_wrapped_line() {
+        let mut tb = TextBox::new("Body".into(), "x".repeat(100), true, false, None);
+        tb.move_home();
+        for _ in 0..9 {
+            tb.move_down(20);
+        }
+        let lines = tb.wrap_lines(20);
+        assert_eq!(
+            tb.cursor_visual(&lines).0,
+            lines.len() - 1,
+            "cursor byte {}",
+            tb.cursor
+        );
+    }
+    #[test]
+    fn a_word_that_fills_the_line_leaves_no_blank_line() {
+        let tb = TextBox::new("B".into(), "abcdefgh ijklmnop".into(), true, false, None);
+        let l = tb.wrap_lines(8);
+        let t: Vec<&str> = l.iter().map(|v| &tb.text[v.start..v.end]).collect();
+        assert_eq!(t, ["abcdefgh", "ijklmnop"]);
+    }
+    /// The cells of each row the box drew, by what the terminal is sent.
+    fn row_cells(drawn: &str) -> Vec<usize> {
+        drawn
+            .split("\x1b[0m")
+            .filter_map(|row| row.split_once('H'))
+            .map(|(_, row)| width(row))
+            .collect()
+    }
+
+    #[test]
+    fn combining_and_zwj_keep_the_border_straight() {
+        for text in [
+            "e\u{301}x",
+            "\u{301}x",
+            "\u{1f468}\u{200d}\u{1f469}",
+            "\u{4e2d}",
+        ] {
+            let mut tb = TextBox::new("B".into(), text.into(), false, false, None);
+            let cells = row_cells(&drawn_of(&mut tb));
+            assert!(cells.len() > 4, "{cells:?}");
+            assert!(cells.iter().all(|w| *w == cells[0]), "{text:?} {cells:?}");
+        }
+    }
+
+    #[test]
+    fn an_accent_is_moved_over_and_deleted_with_its_letter() {
+        let mut tb = TextBox::new("B".into(), "ae\u{301}b".into(), false, false, None);
+        tb.move_left();
+        tb.move_left();
+        assert_eq!(tb.cursor, 1);
+        tb.move_right();
+        tb.backspace();
+        assert_eq!(tb.text, "ab");
+    }
+
+    #[test]
+    fn up_and_down_visit_every_line_of_one_long_word() {
+        let mut tb = TextBox::new("B".into(), "x".repeat(100), true, false, None);
+        for want in (0..4).rev() {
+            tb.move_up(20);
+            assert_eq!(tb.cursor_visual(&tb.wrap_lines(20)).0, want);
+        }
+        for want in 1..5 {
+            tb.move_down(20);
+            assert_eq!(tb.cursor_visual(&tb.wrap_lines(20)).0, want);
+        }
+    }
+
+    #[test]
+    fn a_long_title_is_cut_to_the_box() {
+        let mut tb = TextBox::new("n".repeat(200), "x".into(), false, false, Some(350));
+        let cells = row_cells(&drawn_of(&mut tb));
+        assert!(cells.iter().all(|w| *w == cells[0]), "{cells:?}");
+    }
+
+    /// Any editing, at any size: no panic, a straight border, one cursor, and
+    /// nothing sent but this box's own escapes.
+    #[test]
+    fn random_editing_never_panics() {
+        let alphabet = [
+            'a',
+            ' ',
+            '\n',
+            '\t',
+            '\u{1f680}',
+            '\u{e9}',
+            '\u{301}',
+            '\u{200d}',
+            '\u{fe0f}',
+            '-',
+        ];
+        let mut seed: u64 = 7;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize
+        };
+        for round in 0..200 {
+            let cap = (round % 5 == 0).then_some(30);
+            let mut tb = TextBox::new(
+                "F".into(),
+                String::new(),
+                round % 2 == 0,
+                round % 3 == 0,
+                cap,
+            );
+            for _ in 0..200 {
+                let w = 4 + next() % 30;
+                match next() % 16 {
+                    0..=5 => tb.insert_char(alphabet[next() % alphabet.len()]),
+                    6 => tb.backspace(),
+                    7 => tb.delete(),
+                    8 => tb.delete_word_back(),
+                    9 => tb.move_left(),
+                    10 => tb.move_right(),
+                    11 => tb.move_word_left(),
+                    12 => tb.move_word_right(),
+                    13 => tb.move_up(w),
+                    14 => tb.move_down(w),
+                    _ => tb.move_home(),
+                }
+                assert!(tb.text.is_char_boundary(tb.cursor));
+                let mut out = Vec::new();
+                tb.draw(&mut out, (next() % 120) as u16, (next() % 40) as u16)
+                    .unwrap();
+                let drawn = String::from_utf8(out).unwrap();
+                let cells = row_cells(&drawn);
+                assert!(
+                    cells.iter().all(|w| *w == cells[0]),
+                    "{:?} {cells:?}",
+                    tb.text
+                );
+                if !drawn.is_empty() {
+                    assert_eq!(drawn.matches("\x1b[7m").count(), 1, "{:?}", tb.text);
+                }
+            }
+        }
     }
 }

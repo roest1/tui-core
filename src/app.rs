@@ -806,8 +806,9 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     // ── j: down, or out of the strip into the list ──
                     Action::Down => match frame.focus {
                         Focus::Tabs => {
-                            // Into whichever region the body starts with.
-                            frame.focus = if sided { Focus::Sidebar } else { Focus::List };
+                            // Land on the main list first; on a `Split::Sidebar`
+                            // screen the filter sidebar is still one `h` away.
+                            frame.focus = Focus::List;
                         }
                         Focus::Sidebar => frame.side_sel = seek(&side, &svis, frame.side_sel, 1),
                         // Every motion lands on a SELECTABLE row. Spacers exist

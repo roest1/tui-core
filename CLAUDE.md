@@ -10,10 +10,12 @@ were; trim them here.
 - `src/` — the framework. `term` (raw mode, alt screen, restore-on-panic),
   `nav` (the keymap), `reticle` (the animated brackets), `screen` (what a
   screen provides), `host` (a screen that is several screens — the tab strip's
-  other half), `width` (how many CELLS a string occupies), `app` (the loop),
-  `image` (pictures, by kitty's graphics protocol, in the pane and on rows), `filter` (what
-  `/` narrows a list to), `probe` (asks the terminal for its cell size, its colors and
-  whether it speaks kitty's graphics protocol).
+  other half), `textbox` (the bordered editor `Flow::Edit` opens), `width` (how many CELLS a string occupies), `app` (the loop),
+  `image` (pictures, by kitty's graphics protocol, in the pane and on rows), `canvas` (a
+  pane another program draws into), `filter` (what
+  `/` narrows a list to), `probe` (asks the terminal for its cell size, its colors,
+  whether it speaks kitty's graphics protocol, and whether a symbol with U+FE0F, such as 🛡️,
+  is one cell or two, which `width` then uses).
 - `tests/pty.rs` — the event loop, driven through a real pty. The unit tests are of
   helpers; every bug the loop has had was in `app::event_loop`, which only this reaches.
   A change to the loop gets a check here. It waits for the screen to show something
@@ -52,7 +54,9 @@ were; trim them here.
   stale one is deleted by `(image id, placement id)`; placing an id that is
   already placed makes the picture vanish, so deletes always go first;
   `ESC [ 2 J` removes every placement but keeps the data, so `draw_frame`
-  forgets the placements and the next frame places again without sending; and
+  forgets the placements and the next frame places again without sending
+  (kitty frees the data too, and says nothing, so anywhere but wezterm it is
+  sent again: `image::cleared_in`); and
   given rows alone wezterm keeps the picture's pixel width, so both cells are
   always sent and a caller draws at `image::row_pixels()`. Rows are redrawn
   every frame, so `sync` diffs against the last frame and writes nothing when
@@ -69,6 +73,20 @@ were; trim them here.
   rows below it. The region is now `min(free rows, Image::rows)`, and the
   text starts under the box `pane_box` returned, which is shorter when the
   picture was wider than the pane.
+- **A canvas says what changed, and only the rest of the screen is blanked.**
+  `Screen::canvas` is for a pane another program draws, a Neovim in `github`. A pane
+  redraw is a full clear, which would take that program's pictures with it at every
+  cursor movement in the list, so `draw_frame` blanks around a canvas that is still in the
+  same place (`keep`). It is drawn whole only where the region really was blanked: a
+  resize, another pane or screen in its place, a detached child, a tab switch
+  (`Outcome::Replaced`). The loop sleeps on the canvas's descriptor and the keyboard
+  together (`wait`), so a program that draws when it likes needs no polling.
+
+  It does not weaken `width::clean`. Text is cleaned and cut to the region, and a picture
+  has to be one whole sixel, kitty or iTerm2 sequence that names no file
+  (`canvas::is_picture`). `probe` keeps the terminal's name and attributes so the program
+  behind a canvas can be told them; a question sent to the terminal while the loop runs is
+  answered as keystrokes.
 - **The two redraws are deliberate.** `app` redraws the row list per frame and
   the right-hand pane only when the *selection* changes, because a pane
   redraw is a full-screen clear and repaint. At 60fps that is megabytes a
@@ -106,6 +124,10 @@ were; trim them here.
   so. Otherwise a key pressed meaning "show me everything again" throws away
   the screen you were on.
 
+  **It looks in what is read.** Not in the colors, whose numbers are in every
+  colored row, and for a line that goes on in the next row (`Row::part_of`) in
+  the whole line.
+
   A filter in force is named in the footer when the field is closed. A list
   quietly hiding rows is the worst thing a filter can do.
 - **`nav` has exactly two tables, and the mode lives there.** While a field has
@@ -119,6 +141,28 @@ were; trim them here.
   ctrl-c leaves from inside a field, because a field you cannot get out of is
   the one way this traps someone. ctrl-u clears it (PageUp outside). Arrows
   still navigate, so "type a bit, arrow down, enter" works.
+- **The text box makes the drawing safe, never the text.** `Flow::Edit` opens on what is
+  there now, which can be a stranger's: a pull request's body. So `textbox::shown` draws
+  each control character as one visible cell, and what is saved is what was there. Cleaning
+  the text instead would change a body nobody edited. Everything in it is measured by
+  `clusters`, a character with what is drawn on top of it, so the cursor, the wrapping and
+  the border agree.
+
+  *What is masked is pasted as it is*, line breaks and tabs included, less the line break a
+  copied line ends in. A key flattened to one line was saved, and bullets do not show it.
+
+  *While it is open there are no pictures*, on rows, in the pane or on a canvas, because a
+  picture is drawn over text. A canvas is treated as not there, so closing the box draws it
+  whole. A key typed in the box redraws the box alone.
+
+  *While it is open the footer is blank*, and as tall as it was. The box's border names its
+  keys; the screen's would be typed into it.
+
+- **`Tick::Retarget` is for a screen that moves itself.** A menu that switches tabs closes
+  first, so there is no key left to answer `Flow::Retarget` to. `Tick::Changed` left the
+  cursor at the old tab's position: "Go to PR #208" landed on #214, and `enter` acted on it.
+  Either Retarget clears the filter and the sidebar cursor when the tab is another one.
+
 - **`Flow::Ask` is screen-driven, and smaller than expected.** Filtering means
   the same thing everywhere so the framework does it; a VALUE only the screen
   knows what to do with comes back via `Screen::answered`, and the screen

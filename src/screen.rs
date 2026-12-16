@@ -10,6 +10,7 @@
 //! "derive the visible rows from state" cannot desynchronise its display from
 //! its state, which is the bug class that made the old fzf screens stale.
 
+use crate::canvas::Canvas;
 use crate::nav::Action;
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,6 +49,8 @@ pub struct Row {
     pub selectable: bool,
     /// See `Row::pictured`.
     pub picture: Option<Arc<Vec<u8>>>,
+    /// See `Row::part_of`.
+    pub whole: Option<Arc<str>>,
 }
 
 impl Row {
@@ -71,7 +74,19 @@ impl Row {
             badges: Vec::new(),
             selectable: true,
             picture: None,
+            whole: None,
         }
+    }
+
+    /// This row is a piece of `whole`, which is what `/` looks in.
+    ///
+    /// For a line too long for the screen that goes on in the next row. A word
+    /// the cut went through is in neither piece, and one that was found brought
+    /// back the piece it was in and not the rest of the line. Give every piece
+    /// the same `whole` and they are found together.
+    pub fn part_of(mut self, whole: Arc<str>) -> Self {
+        self.whole = Some(whole);
+        self
     }
 
     /// A blank, unselectable row. Grouping four lanes visually beats saying
@@ -139,6 +154,10 @@ pub struct Tabs {
     pub label: Option<String>,
     pub names: Vec<String>,
     pub active: usize,
+    /// Number of trailing tabs pinned flush against the right edge of the
+    /// strip (for a tab like Settings that stays in the same spot across
+    /// levels regardless of how many sibling tabs sit on the left).
+    pub pinned: usize,
 }
 
 /// The right-hand pane. An image is a first-class member because the font
@@ -190,6 +209,13 @@ pub enum Tick {
     Wake(Duration),
     /// New state arrived. Wake and redraw the pane.
     Changed,
+    /// `Changed`, and the rows are other rows: ask `initial_sel` where the
+    /// cursor belongs, as `Flow::Retarget` does for a key.
+    ///
+    /// For a screen that moves itself with no key of its own to answer, such as
+    /// a tab switched to from a menu that has just closed. Without it the cursor
+    /// stayed at the old list's position, on a row nobody chose.
+    Retarget,
 }
 
 pub enum Flow {
@@ -221,6 +247,21 @@ pub enum Flow {
         label: String,
         /// Pre-filled, for a rename or an edit.
         initial: String,
+    },
+    /// Open a centered, bordered in-TUI textbox modal with full cursor
+    /// navigation (arrows, Home/End, Ctrl-Left/Right, Delete, Ctrl-W) and soft
+    /// word wrapping, then deliver the result to `Screen::answered`.
+    Edit {
+        title: String,
+        initial: String,
+        /// When true, Enter inserts a newline and Ctrl-S saves.
+        /// When false, Enter saves (for single-paragraph fields like repo
+        /// descriptions).
+        multiline: bool,
+        /// When true, characters are displayed as `•` bullets (for secrets).
+        masked: bool,
+        /// Optional character limit shown as a live counter (`n/max`).
+        max_len: Option<usize>,
     },
     /// Like `Dirty`, but the cursor's place is no longer meaningful — ask
     /// `initial_sel` again.
@@ -282,6 +323,19 @@ pub trait Screen {
     fn footer(&self) -> String;
     /// Build the right-hand pane for the current selection.
     fn pane(&mut self, sel: usize, cols: u16, rows: u16) -> Pane;
+    /// The rest of the pane, when another program draws it.
+    ///
+    /// Asked after `pane`, about the same row, so this answers for the row
+    /// `pane` was last asked about. With one, `pane`'s lines are a heading
+    /// above it and the canvas has everything under them. `None`, the default,
+    /// is a pane that is only its lines.
+    ///
+    /// A screen has ONE canvas: it may come and go, but a different one in the
+    /// same place would be asked only for what changed.
+    fn canvas(&mut self) -> Option<&mut dyn Canvas> {
+        None
+    }
+
     /// Screen-specific keys. Navigation is handled for you.
     fn on_action(&mut self, action: Action, sel: usize) -> Flow;
 
@@ -346,6 +400,19 @@ pub trait Screen {
     /// names a spacer, so a stale answer cannot put the cursor nowhere.
     fn initial_sel(&self) -> usize {
         0
+    }
+
+    /// The screen's type, as the compiler spells it: `github::prs::Prs`.
+    ///
+    /// For a test that holds only a `Box<dyn Screen>` and has to say which
+    /// screen that is: one that presses every key on every screen an app can
+    /// reach, and reports the ones it never got to. Not for drawing.
+    ///
+    /// Leave the default. It is built once for each implementor, so it names
+    /// the real type, where a caller asking `type_name` of the box would get
+    /// `dyn Screen`. `Host` forwards it, so a host answers for the tab showing.
+    fn name(&self) -> &'static str {
+        std::any::type_name::<Self>()
     }
 
     /// Which SIDEBAR row to put that cursor on, if the screen has a view.

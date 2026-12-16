@@ -31,12 +31,12 @@
 
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use tui_core::{Action, Flow, Host, Pane, Row, Screen, Split};
+use tui_core::{Action, Canvas, Flow, Host, Paint, Pane, Row, Screen, Split, Tabs, Tick};
 
 /// Set in the child: which screen to show.
 const SCREEN: &str = "TUI_CORE_PTY_SCREEN";
@@ -149,12 +149,44 @@ const CHECKS: &[(&str, Check)] = &[
         a_late_probe_reply_is_not_typed,
     ),
     (
+        "a_color_emoji_is_as_wide_as_the_terminal_drew_it",
+        a_color_emoji_is_as_wide_as_the_terminal_drew_it,
+    ),
+    (
         "one_keypress_shows_the_brackets_opening",
         one_keypress_shows_the_brackets_opening,
     ),
     (
         "an_idle_screen_writes_nothing",
         an_idle_screen_writes_nothing,
+    ),
+    (
+        "a_canvas_stays_on_the_screen_while_the_list_moves",
+        a_canvas_stays_on_the_screen_while_the_list_moves,
+    ),
+    (
+        "a_canvas_is_drawn_whole_after_something_covered_it",
+        a_canvas_is_drawn_whole_after_something_covered_it,
+    ),
+    (
+        "a_canvas_can_draw_without_a_key",
+        a_canvas_can_draw_without_a_key,
+    ),
+    (
+        "a_text_box_cannot_drive_the_terminal",
+        a_text_box_cannot_drive_the_terminal,
+    ),
+    (
+        "a_text_box_takes_a_paste_and_answers",
+        a_text_box_takes_a_paste_and_answers,
+    ),
+    (
+        "a_canvas_is_put_away_under_a_text_box",
+        a_canvas_is_put_away_under_a_text_box,
+    ),
+    (
+        "a_screen_that_moves_itself_moves_the_cursor",
+        a_screen_that_moves_itself_moves_the_cursor,
     ),
 ];
 
@@ -358,6 +390,89 @@ fn a_screen_cannot_drive_the_terminal() -> Result<(), String> {
     Ok(())
 }
 
+/// The text box draws what it was given to edit, which can be as hostile as
+/// anything else on a screen, and did not go through `width::clean`.
+fn a_text_box_cannot_drive_the_terminal() -> Result<(), String> {
+    let mut t = Term::open("hostile", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("label"))?;
+    t.send("e")?;
+    t.wait("the box", |t| t.shows("box title") && t.shows("body"))?;
+    t.quiet()?;
+    for sent in [&b"\x1b]52"[..], b"\x1b[5n"] {
+        if t.wrote(sent) {
+            return Err(format!(
+                "  {:?} reached the terminal",
+                String::from_utf8_lossy(sent)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The answer is the text as it was, controls and all, with what was pasted.
+fn a_text_box_takes_a_paste_and_answers() -> Result<(), String> {
+    let mut t = Term::open("hostile", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("label"))?;
+    t.send("e")?;
+    // The screen's own keys would be typed, so the footer stops naming them.
+    t.wait("the box, and no keys under it", |t| {
+        t.shows("box title") && t.footer().is_empty()
+    })?;
+    let typed = t.raw.len();
+    t.send("\x1b[200~ one\rtwo\x1b[201~")?;
+    t.wait("the paste", |t| t.shows("two"))?;
+    // It covers the same cells each frame, so a key is not a full redraw.
+    if contains(&t.raw[typed..], CLEAR) {
+        return Err("  typing in the box cleared the screen".into());
+    }
+    t.send("\x13")?; // ctrl-s
+    t.wait("the answer", |t| {
+        t.footer().contains("took 24 chars, 2 lines") && !t.shows("box title")
+    })
+}
+
+/// A picture is drawn over text, so a canvas under the box covered it; and what
+/// the box covered was not drawn again when it closed.
+fn a_canvas_is_put_away_under_a_text_box() -> Result<(), String> {
+    let mut t = Term::open("canvas", 24, 100)?;
+    t.wait("the canvas", |t| t.shows("drawn by itself"))?;
+    t.quiet()?;
+    let open = t.raw.len();
+    t.send("e")?;
+    t.wait("the box alone", |t| {
+        t.shows("over it") && !t.shows("canvas line")
+    })?;
+    t.send("typed")?;
+    t.wait("what was typed", |t| t.shows("typed"))?;
+    if contains(&t.raw[open..], PICTURE) {
+        return Err("  a picture was drawn over the box".into());
+    }
+    let closed = t.raw.len();
+    t.send("\x1b")?;
+    t.wait("the canvas whole again", |t| {
+        t.shows("canvas line 9.") && !t.shows("over it") && contains(&t.raw[closed..], PICTURE)
+    })
+}
+
+/// A tab switched to by the screen itself, from `tick`: the cursor stayed at
+/// the old list's position, so `enter` acted on a row nobody chose, and the old
+/// list's filter hid the new one's rows.
+fn a_screen_that_moves_itself_moves_the_cursor() -> Result<(), String> {
+    let mut t = Term::open("jumper", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("from-0"))?;
+    t.send("/from-1\r")?;
+    t.wait("the filter", |t| t.footer().contains("filtering on"))?;
+    t.send("x")?;
+    t.wait("the other tab, unfiltered", |t| {
+        t.shows("to-0") && !t.footer().contains("filtering on")
+    })?;
+    t.wait("the cursor where it was sent", |t| t.shows("[ to-2 ]"))?;
+    t.send("\r")?;
+    t.wait("that row to be the one acted on", |t| {
+        t.footer().contains("opened to-2")
+    })
+}
+
 /// A resize redrew the rows and nothing else: the divider stopped where the
 /// old screen ended.
 fn a_resize_redraws_the_frame() -> Result<(), String> {
@@ -459,6 +574,23 @@ fn the_band_is_on_the_row_under_the_cursor() -> Result<(), String> {
     })
 }
 
+/// A symbol with U+FE0F is as wide as THIS terminal drew it, and one cell in a
+/// terminal that did not say. The screen prints what `width` believes.
+fn a_color_emoji_is_as_wide_as_the_terminal_drew_it() -> Result<(), String> {
+    for (col, says) in [
+        (Some(3), "cells-2"),
+        (Some(2), "cells-1"),
+        (None, "cells-1"),
+    ] {
+        let mut t = Term::open("emoji", 24, 100)?;
+        t.shield = col;
+        t.wait(&format!("{says} with the cursor at {col:?}"), |t| {
+            t.shows(says)
+        })?;
+    }
+    Ok(())
+}
+
 /// Time spent waiting for a key was counted as animation time, so the first
 /// frame after a pause had already closed most of the way: a single keypress
 /// never drew the brackets at the full spread it had just been given.
@@ -500,6 +632,79 @@ fn an_idle_screen_writes_nothing() -> Result<(), String> {
     }
 }
 
+const CLEAR: &[u8] = b"\x1b[2J";
+
+/// A canvas holds pictures that cost a lot to send, and a clear takes them
+/// all. So neither a cursor moving in the list beside it, nor the keys going
+/// into it, nor a scroll inside it may clear the screen.
+fn a_canvas_stays_on_the_screen_while_the_list_moves() -> Result<(), String> {
+    let mut t = Term::open("canvas", 24, 100)?;
+    t.wait("the canvas under the pane's own line", |t| {
+        t.shows("the heading") && t.shows("canvas line 0") && t.wrote(PICTURE)
+    })?;
+    t.quiet()?;
+    let before = t.raw.len();
+    t.send("j")?;
+    t.wait("the cursor to move", |t| {
+        t.bracketed().as_deref() == Some("drawn-1")
+    })?;
+    t.send("l")?;
+    t.wait("the footer to say where the canvas is", |t| {
+        t.footer().contains("line 1 of 100")
+    })?;
+    t.send("j")?;
+    t.wait("the canvas to scroll", |t| {
+        t.footer().contains("line 2 of 100") && !t.shows("canvas line 0.")
+    })?;
+    t.quiet()?;
+    if !t.shows("the heading") || !t.shows("canvas line 1.") {
+        return Err(format!("  the pane lost something:\n{}", t.grid));
+    }
+    if contains(&t.raw[before..], CLEAR) {
+        return Err("  the screen was cleared under the canvas".into());
+    }
+    Ok(())
+}
+
+/// The other half: where the region really was blanked, everything on the
+/// canvas is drawn again, pictures included.
+fn a_canvas_is_drawn_whole_after_something_covered_it() -> Result<(), String> {
+    let mut t = Term::open("canvas", 24, 100)?;
+    t.wait("the canvas", |t| t.shows("canvas line 0."))?;
+    t.send("G")?; // the row whose pane is only lines
+    t.wait("the plain pane alone", |t| {
+        t.shows("only lines") && !t.shows("canvas line")
+    })?;
+    let covered = t.raw.len();
+    t.send("gg")?;
+    t.wait("the canvas again", |t| {
+        t.shows("canvas line 0.") && contains(&t.raw[covered..], PICTURE)
+    })?;
+    t.send("\r")?; // a screen on top
+    t.wait("the screen on top", |t| {
+        t.shows("on-top-0") && !t.shows("canvas line")
+    })?;
+    let covered = t.raw.len();
+    t.send("-")?;
+    t.wait("the canvas after a pop", |t| {
+        t.shows("canvas line 0.") && contains(&t.raw[covered..], PICTURE)
+    })?;
+    t.quiet()?;
+    let covered = t.raw.len();
+    t.resize(30, 100)?;
+    t.wait("the canvas after a resize", |t| {
+        contains(&t.raw[covered..], PICTURE)
+    })
+}
+
+/// The program behind a canvas draws when it likes. The loop is asleep with
+/// nothing to wait for but a key, and has to wake for this too.
+fn a_canvas_can_draw_without_a_key() -> Result<(), String> {
+    let mut t = Term::open("canvas", 24, 100)?;
+    t.wait("the canvas", |t| t.shows("canvas line 0."))?;
+    t.wait("what it drew by itself", |t| t.shows("drawn by itself"))
+}
+
 /// The 1-based columns at which a reticle bracket `[` was drawn.
 fn bracket_columns(raw: &[u8]) -> Vec<usize> {
     const DRAWN: &[u8] = b"H\x1b[38;5;211m[";
@@ -532,6 +737,9 @@ struct Term {
     raw: Vec<u8>,
     /// Whether to answer the probe, as a terminal does.
     answers: bool,
+    /// The column the cursor is on after the probe's emoji, for a terminal
+    /// that says.
+    shield: Option<u16>,
 }
 
 impl Term {
@@ -591,6 +799,7 @@ impl Term {
             grid: Grid::new(rows, cols),
             raw: Vec::new(),
             answers,
+            shield: None,
         })
     }
 
@@ -626,6 +835,9 @@ impl Term {
         // A pty reports the child's exit as an error rather than as an end.
         let n = self.master.read(&mut chunk).unwrap_or(0);
         let chunk = &chunk[..n];
+        if let (Some(col), true) = (self.shield, contains(chunk, b"\x1b[6n")) {
+            self.send(&format!("\x1b[1;{col}R"))?;
+        }
         if self.answers && contains(chunk, b"\x1b[c") {
             self.send("\x1b[?65;1c")?;
         }
@@ -898,7 +1110,10 @@ fn show(which: &str) {
             open: true,
             told: 0,
         }),
-        "hostile" => Box::new(Hostile),
+        "hostile" => Box::new(Hostile { took: None }),
+        "jumper" => Box::new(Jumper::default()),
+        "canvas" => Box::new(Drawn::new()),
+        "emoji" => Box::new(Emoji),
         "long" => Box::new(Plain::named(
             "a-label-that-is-much-longer-than-the-left-column-can-possibly-hold",
         )),
@@ -907,6 +1122,139 @@ fn show(which: &str) {
     if let Err(e) = tui_core::app::run(screen) {
         eprintln!("pty child: {e}");
         std::process::exit(1);
+    }
+}
+
+const PICTURE: &[u8] = b"\x1b]1337;File=inline=1:AAAA\x07";
+
+/// A pane something else draws into, for every row but the last.
+struct Drawn {
+    sel: usize,
+    page: Page,
+}
+
+/// A hundred lines and a picture, and one more line when a byte arrives.
+struct Page {
+    top: usize,
+    news: File,
+    late: bool,
+    fresh: bool,
+}
+
+impl Drawn {
+    fn new() -> Self {
+        let mut ends = [0; 2];
+        // SAFETY: room for the two descriptors `pipe` writes, each then owned
+        // by exactly one `File`.
+        let (news, mut writer) = unsafe {
+            assert_eq!(libc::pipe(ends.as_mut_ptr()), 0);
+            (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1]))
+        };
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            let _ = writer.write_all(b"!");
+            // Kept open: a closed pipe is always readable.
+            std::mem::forget(writer);
+        });
+        Self {
+            sel: 0,
+            page: Page {
+                top: 0,
+                news,
+                late: false,
+                fresh: false,
+            },
+        }
+    }
+}
+
+impl Canvas for Page {
+    fn paint(&mut self, whole: bool) -> Vec<Paint> {
+        let mut fds = libc::pollfd {
+            fd: self.news.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one initialised pollfd, count 1, no wait.
+        if unsafe { libc::poll(&mut fds, 1, 0) } > 0 {
+            let _ = self.news.read(&mut [0]);
+            (self.late, self.fresh) = (true, true);
+        }
+        if !whole && !std::mem::take(&mut self.fresh) {
+            return Vec::new();
+        }
+        let mut out: Vec<Paint> = (0..10)
+            .map(|row| Paint::Text {
+                row,
+                col: 0,
+                text: format!("canvas line {}.", self.top + row as usize),
+            })
+            .collect();
+        out.push(Paint::Picture {
+            row: 2,
+            col: 20,
+            bytes: PICTURE.to_vec(),
+        });
+        if self.late {
+            out.push(Paint::Text {
+                row: 12,
+                col: 0,
+                text: "drawn by itself".into(),
+            });
+        }
+        out
+    }
+    fn scroll(&mut self, action: Action) {
+        if action == Action::Down {
+            self.top += 1;
+            self.fresh = true;
+        }
+    }
+    fn place(&self) -> Option<(usize, usize)> {
+        Some((self.top + 1, 100))
+    }
+    fn fd(&self) -> Option<RawFd> {
+        Some(self.news.as_raw_fd())
+    }
+}
+
+impl Screen for Drawn {
+    fn title(&self) -> String {
+        "drawn".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        (0..4).map(|i| Row::leaf(format!("drawn-{i}"))).collect()
+    }
+    fn footer(&self) -> String {
+        "drawn keys".into()
+    }
+    fn pane(&mut self, sel: usize, _: u16, _: u16) -> Pane {
+        self.sel = sel;
+        Pane {
+            image: None,
+            lines: vec![if sel == 3 {
+                "only lines"
+            } else {
+                "the heading"
+            }
+            .into()],
+        }
+    }
+    fn canvas(&mut self) -> Option<&mut dyn Canvas> {
+        (self.sel != 3).then_some(&mut self.page as &mut dyn Canvas)
+    }
+    fn on_action(&mut self, action: Action, _: usize) -> Flow {
+        match action {
+            Action::Activate => Flow::Push(Box::new(Plain::named("on-top"))),
+            Action::Key('e') => Flow::Edit {
+                title: "over it".into(),
+                initial: String::new(),
+                multiline: false,
+                masked: false,
+                max_len: None,
+            },
+            _ => Flow::Continue,
+        }
     }
 }
 
@@ -970,7 +1318,9 @@ impl Screen for Side {
 
 /// Every string a screen can hand over, each with something in it that a
 /// terminal would act on.
-struct Hostile;
+struct Hostile {
+    took: Option<String>,
+}
 
 impl Screen for Hostile {
     fn title(&self) -> String {
@@ -982,12 +1332,112 @@ impl Screen for Hostile {
             .badged("badge\x1b[5n", 244)]
     }
     fn footer(&self) -> String {
-        "footer\x1b[5n".into()
+        match &self.took {
+            Some(t) => format!(
+                "took {} chars, {} lines",
+                t.chars().count(),
+                t.lines().count()
+            ),
+            None => "footer\x1b[5n".into(),
+        }
     }
     fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
         Pane {
             image: None,
             lines: vec!["\x1b[38;5;203mred\x1b[0m\rpane line\x1b]52;c;aGk=\x07".into()],
+        }
+    }
+    fn on_action(&mut self, action: Action, _: usize) -> Flow {
+        match action {
+            Action::Key('e') => Flow::Edit {
+                title: "box title\x1b[5n".into(),
+                initial: "body\x1b]52;c;aGk=\x07".into(),
+                multiline: true,
+                masked: false,
+                max_len: None,
+            },
+            _ => Flow::Continue,
+        }
+    }
+    fn answered(&mut self, text: Option<String>) -> Flow {
+        self.took = text;
+        Flow::Dirty
+    }
+}
+
+/// Two tabs, and a key after which `tick` is what switches them.
+#[derive(Default)]
+struct Jumper {
+    asked: bool,
+    there: bool,
+    opened: Option<usize>,
+}
+
+impl Screen for Jumper {
+    fn title(&self) -> String {
+        "jumper".into()
+    }
+    fn tabs(&self) -> Option<Tabs> {
+        Some(Tabs {
+            names: vec!["From".into(), "To".into()],
+            active: usize::from(self.there),
+            label: None,
+            pinned: 0,
+        })
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        let name = if self.there { "to" } else { "from" };
+        (0..4).map(|i| Row::leaf(format!("{name}-{i}"))).collect()
+    }
+    fn footer(&self) -> String {
+        self.opened
+            .map_or("jumper keys".into(), |i| format!("opened to-{i}"))
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane::default()
+    }
+    fn initial_sel(&self) -> usize {
+        if self.there {
+            2
+        } else {
+            0
+        }
+    }
+    fn tick(&mut self) -> Tick {
+        if std::mem::take(&mut self.asked) {
+            self.there = true;
+            return Tick::Retarget;
+        }
+        Tick::Idle
+    }
+    fn on_action(&mut self, action: Action, sel: usize) -> Flow {
+        match action {
+            Action::Key('x') => self.asked = true,
+            Action::Activate => self.opened = Some(sel),
+            _ => return Flow::Continue,
+        }
+        Flow::Dirty
+    }
+}
+
+/// A row that says how wide a color emoji is taken to be.
+struct Emoji;
+
+impl Screen for Emoji {
+    fn title(&self) -> String {
+        "emoji".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        let cells = tui_core::width::width("\u{1f6e1}\u{fe0f}");
+        vec![Row::leaf(format!("cells-{cells}"))]
+    }
+    fn footer(&self) -> String {
+        String::new()
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane {
+            image: None,
+            lines: Vec::new(),
         }
     }
     fn on_action(&mut self, _: Action, _: usize) -> Flow {

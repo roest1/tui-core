@@ -45,6 +45,9 @@ pub enum Action {
     NextTab,
     PrevTab,
     Help,
+    /// `-` — go back one screen (like oil.nvim going up a directory).
+    Back,
+    /// `ctrl-c` — exit the whole app cleanly from any depth or edit field.
     Quit,
     /// `/` — start narrowing this list.
     Find,
@@ -56,6 +59,19 @@ pub enum Action {
     /// scope because something is listening for text.
     Type(char),
     Backspace,
+    /// Forward-delete the character at the cursor (Delete / ctrl-d while typing).
+    Delete,
+    /// Delete the word before the cursor (ctrl-w while typing).
+    DeleteWord,
+    /// Move the text cursor left, right, home, end or by word while typing.
+    Left,
+    Right,
+    WordLeft,
+    WordRight,
+    Home,
+    End,
+    /// Submit a multiline text editor (ctrl-s while typing).
+    Save,
     /// Clear the whole field — ctrl-u, which is `PageUp` when not typing.
     Clear,
     /// Enter, while typing: take it.
@@ -100,6 +116,15 @@ impl Keymap {
                 // get out of is the one way this could trap someone.
                 (KeyCode::Char('c'), true) => Some(Action::Quit),
                 (KeyCode::Char('u'), true) => Some(Action::Clear),
+                (KeyCode::Char('w'), true) => Some(Action::DeleteWord),
+                (KeyCode::Char('a'), true) | (KeyCode::Home, _) => Some(Action::Home),
+                (KeyCode::Char('e'), true) | (KeyCode::End, _) => Some(Action::End),
+                (KeyCode::Char('d'), true) | (KeyCode::Delete, _) => Some(Action::Delete),
+                (KeyCode::Char('s'), true) => Some(Action::Save),
+                (KeyCode::Left, true) => Some(Action::WordLeft),
+                (KeyCode::Right, true) => Some(Action::WordRight),
+                (KeyCode::Left, false) => Some(Action::Left),
+                (KeyCode::Right, false) => Some(Action::Right),
                 (KeyCode::Char(c), false) => Some(Action::Type(c)),
                 (KeyCode::Backspace, _) => Some(Action::Backspace),
                 (KeyCode::Enter, _) => Some(Action::Accept),
@@ -137,7 +162,8 @@ impl Keymap {
             (KeyCode::Enter, _) => Action::Activate,
             (KeyCode::Char('/'), false) => Action::Find,
             (KeyCode::Char('?'), false) => Action::Help,
-            (KeyCode::Char('q'), false) | (KeyCode::Esc, _) => Action::Quit,
+            (KeyCode::Char('-'), false) => Action::Back,
+            (KeyCode::Esc, _) => Action::Cancel,
             (KeyCode::Char(c), false) => Action::Key(c),
             _ => return None,
         };
@@ -240,5 +266,18 @@ mod tests {
         assert_eq!(k.resolve(ctrl('u')), Some(Action::PageUp));
         k.typing(true);
         assert_eq!(k.resolve(ctrl('u')), Some(Action::Clear));
+    }
+
+    /// `-` goes back (like oil.nvim) in normal mode and types `-` in a field;
+    /// `ctrl-c` quits from everywhere; `q` does neither.
+    #[test]
+    fn dash_goes_back_and_ctrl_c_quits() {
+        let mut k = Keymap::default();
+        assert_eq!(k.resolve(key('-')), Some(Action::Back));
+        assert_eq!(k.resolve(ctrl('c')), Some(Action::Quit));
+        assert_eq!(k.resolve(key('q')), Some(Action::Key('q')));
+        k.typing(true);
+        assert_eq!(k.resolve(key('-')), Some(Action::Type('-')));
+        assert_eq!(k.resolve(ctrl('c')), Some(Action::Quit));
     }
 }

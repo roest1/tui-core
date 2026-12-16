@@ -11,6 +11,7 @@
 //! and no binary, which is the machine `make it` exists for.
 
 pub mod app;
+pub mod canvas;
 pub mod filter;
 pub mod host;
 pub mod image;
@@ -19,6 +20,7 @@ pub mod probe;
 pub mod reticle;
 pub mod screen;
 pub mod term;
+mod textbox;
 pub mod width;
 
 use std::sync::{LazyLock, OnceLock};
@@ -43,6 +45,7 @@ pub(crate) fn set_term_info(info: probe::TermInfo) {
     let _ = TERM_INFO.set(info);
 }
 
+pub use canvas::{Canvas, Paint};
 pub use host::Host;
 pub use nav::Action;
 pub use screen::{Flow, Image, Pane, Row, Screen, Split, Tabs, Tick};

@@ -27,6 +27,7 @@
 //! mechanism `Flow::Retarget` exists to trigger. `app` never learns what a tab
 //! is.
 
+use crate::canvas::Canvas;
 use crate::nav::Action;
 use crate::screen::{Flow, Pane, Row, Screen, Split, Tabs, Tick};
 
@@ -40,6 +41,8 @@ pub struct Host {
     /// its first row must come back to its first row, not to wherever it
     /// would have opened.
     marks: Vec<Option<usize>>,
+    /// Number of trailing tabs pinned to the far right edge of the tab strip.
+    pinned: usize,
 }
 
 impl Host {
@@ -53,7 +56,20 @@ impl Host {
             screens,
             active: 0,
             marks,
+            pinned: 0,
         }
+    }
+
+    /// Pin the last tab flush against the right edge of the strip.
+    ///
+    /// Keeps a contextual tab like Settings in the same physical spot across
+    /// screens with different numbers of tabs, while still participating in
+    /// `h`/`l` navigation on the strip.
+    pub fn pin_last(mut self) -> Self {
+        if self.screens.len() >= 2 {
+            self.pinned = 1;
+        }
+        self
     }
 
     /// Open on a particular tab rather than the first.
@@ -120,6 +136,7 @@ impl Screen for Host {
             label: self.label.clone(),
             names: self.names.clone(),
             active: self.active,
+            pinned: self.pinned,
         })
     }
 
@@ -185,11 +202,20 @@ impl Screen for Host {
         self.current().pane(sel, cols, rows)
     }
 
+    fn canvas(&mut self) -> Option<&mut dyn Canvas> {
+        self.current().canvas()
+    }
+
     fn tick(&mut self) -> Tick {
         // Only the ACTIVE tab ticks. A background tab polling a workflow run
         // you are not looking at is exactly the cost the two-clock design went
         // to trouble to avoid.
-        self.current().tick()
+        let tick = self.current().tick();
+        // The same as `answer_of_tab`, for a tab that moved itself.
+        if matches!(tick, Tick::Retarget) {
+            self.marks[self.active] = None;
+        }
+        tick
     }
 
     fn focus(&mut self, sel: usize) {
@@ -206,6 +232,10 @@ impl Screen for Host {
 
     fn initial_side_sel(&self) -> Option<usize> {
         self.active().initial_side_sel()
+    }
+
+    fn name(&self) -> &'static str {
+        self.active().name()
     }
 
     fn on_action(&mut self, action: Action, sel: usize) -> Flow {
@@ -265,6 +295,41 @@ mod tests {
         h.on_action(Action::NextTab, 0);
         assert_eq!(h.rows().len(), 5);
         assert!(h.footer().starts_with("o keys"));
+    }
+
+    /// A tab can move its own cursor with no key to answer, and the place the
+    /// host remembers for it is where the cursor was before that.
+    #[test]
+    fn a_tab_that_retargets_from_tick_is_asked_where_to_go() {
+        struct Moves;
+        impl Screen for Moves {
+            fn title(&self) -> String {
+                String::new()
+            }
+            fn rows(&mut self) -> Vec<Row> {
+                (0..9).map(|i| Row::leaf(i.to_string())).collect()
+            }
+            fn footer(&self) -> String {
+                String::new()
+            }
+            fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+                Pane::default()
+            }
+            fn initial_sel(&self) -> usize {
+                7
+            }
+            fn tick(&mut self) -> Tick {
+                Tick::Retarget
+            }
+            fn on_action(&mut self, _: Action, _: usize) -> Flow {
+                Flow::Continue
+            }
+        }
+        let mut h = Host::new(None, vec![("M".into(), Box::new(Moves) as Box<dyn Screen>)]);
+        h.focus(2);
+        assert_eq!(h.initial_sel(), 2);
+        assert!(matches!(h.tick(), Tick::Retarget));
+        assert_eq!(h.initial_sel(), 7);
     }
 
     /// The strip is a ring. Stopping at the ends makes the last tab the
@@ -399,8 +464,18 @@ mod tests {
     /// set that is: every method with a default body.
     #[test]
     fn everything_comes_from_the_active_tab() {
-        struct Wide;
+        struct Blank;
+        impl Canvas for Blank {
+            fn paint(&mut self, _: bool) -> Vec<crate::Paint> {
+                Vec::new()
+            }
+            fn scroll(&mut self, _: Action) {}
+        }
+        struct Wide(Blank);
         impl Screen for Wide {
+            fn canvas(&mut self) -> Option<&mut dyn Canvas> {
+                Some(&mut self.0)
+            }
             fn title(&self) -> String {
                 "wide".into()
             }
@@ -445,7 +520,7 @@ mod tests {
             None,
             vec![
                 ("Narrow".into(), Box::new(Fake("n", 2)) as Box<dyn Screen>),
-                ("Wide".into(), Box::new(Wide)),
+                ("Wide".into(), Box::new(Wide(Blank))),
             ],
         );
         // The plain tab answers with the defaults.
@@ -455,6 +530,8 @@ mod tests {
         assert!(matches!(h.answered(Some("x".into())), Flow::Continue));
         assert!(matches!(h.tick(), Tick::Idle));
         assert_eq!(h.initial_side_sel(), None);
+        assert!(h.canvas().is_none());
+        assert!(h.name().ends_with("Fake"), "{}", h.name());
 
         h.on_action(Action::NextTab, 0);
 
@@ -473,6 +550,8 @@ mod tests {
             "a tab not yet visited answers for itself"
         );
         assert_eq!(h.initial_side_sel(), Some(1));
+        assert!(h.canvas().is_some());
+        assert!(h.name().ends_with("Wide"), "{}", h.name());
     }
 
     #[test]
@@ -480,5 +559,16 @@ mod tests {
         let h = host();
         let i = h.index_of("Keys").expect("named tab");
         assert_eq!(h.opening_on(i).tabs().unwrap().active, 2);
+    }
+
+    #[test]
+    fn pin_last_pins_trailing_tab_and_keeps_ring_navigation() {
+        let mut h = host().pin_last();
+        assert_eq!(h.tabs().unwrap().pinned, 1);
+        // `h` from tab 0 still wraps straight to the right-pinned tab.
+        h.on_action(Action::PrevTab, 0);
+        assert_eq!(h.tabs().unwrap().active, 2);
+        h.on_action(Action::NextTab, 0);
+        assert_eq!(h.tabs().unwrap().active, 0);
     }
 }

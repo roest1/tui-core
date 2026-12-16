@@ -12,6 +12,7 @@
 
 pub mod app;
 pub mod canvas;
+mod columns;
 pub mod filter;
 pub mod host;
 pub mod image;

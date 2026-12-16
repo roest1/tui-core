@@ -51,6 +51,15 @@ pub enum Action {
     Quit,
     /// `/` — start narrowing this list.
     Find,
+    /// `<` — put the left column away.
+    ///
+    /// Plain characters, where a resize is often a ctrl chord: a terminal or a
+    /// multiplexer with panes of its own keeps ctrl-h and ctrl-l for itself,
+    /// and most terminals send ctrl-shift-h as ctrl-h. They are vim's own keys
+    /// for a window's width, less the ctrl-w.
+    Narrower,
+    /// `>` — bring it back.
+    Wider,
     /// A character typed while a text field has the keyboard.
     ///
     /// The mode is HERE rather than in `app` for the reason this file exists:
@@ -163,6 +172,8 @@ impl Keymap {
             (KeyCode::Char('/'), false) => Action::Find,
             (KeyCode::Char('?'), false) => Action::Help,
             (KeyCode::Char('-'), false) => Action::Back,
+            (KeyCode::Char('<'), false) => Action::Narrower,
+            (KeyCode::Char('>'), false) => Action::Wider,
             (KeyCode::Esc, _) => Action::Cancel,
             (KeyCode::Char(c), false) => Action::Key(c),
             _ => return None,

@@ -21,6 +21,7 @@ A screen implements `tui_core::Screen` and runs with `tui_core::app::run(Box::ne
 | `screen` | what a screen provides: rows, a pane, a layout, keys |
 | `host` | a screen made of several screens, one per tab |
 | `nav` | the keymap, the same in every screen |
+| `columns` | how the window is divided: the left column fits its rows, `<` and `>` put it away and bring it back, and a narrow window shows one column at a time |
 | `filter` | what `/` narrows a list to |
 | `reticle` | the animated brackets around the selection |
 | `width` | how many cells a string occupies |

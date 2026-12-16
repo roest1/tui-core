@@ -10,8 +10,9 @@
 //!              highlight jumping.
 //!   CONVERGE   on arrival they tighten inward, from four cells out to one.
 //!
-//! THE NAME NEVER MOVES. Rows are indented far enough that the brackets sit
-//! outside the label at full spread, so only the frame travels. A reticle that
+//! THE NAME NEVER MOVES. The closing bracket has room past the label at full
+//! spread, and the opening one starts from the edge of the region when that is
+//! nearer, so only the frame travels. A reticle that
 //! shoved its target sideways would be a hover style with extra steps.
 //!
 //! What Rust buys over the bash original is honesty about time. `lib/tui.sh`

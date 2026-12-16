@@ -51,6 +51,8 @@ pub struct Row {
     pub picture: Option<Arc<Vec<u8>>>,
     /// See `Row::part_of`.
     pub whole: Option<Arc<str>>,
+    /// See `Row::spare`.
+    pub spare: &'static [&'static [usize]],
 }
 
 impl Row {
@@ -75,6 +77,7 @@ impl Row {
             selectable: true,
             picture: None,
             whole: None,
+            spare: &[],
         }
     }
 
@@ -100,6 +103,19 @@ impl Row {
     /// Add one marker, to the right of any already added.
     pub fn badged(mut self, text: impl Into<String>, color: u8) -> Self {
         self.badges.push((text.into(), color));
+        self
+    }
+
+    /// The badges a table can do without, the first to go first. Each entry is
+    /// one column of it: the badges, by their place in `badges`, that go
+    /// together.
+    ///
+    /// In a window too narrow for all of them and the label, `app` leaves out
+    /// as many as it takes, on every row alike. Without this the badges are
+    /// kept and the label is cut, which is right for one status word and left a
+    /// table of branches with no names in it.
+    pub fn spare(mut self, columns: &'static [&'static [usize]]) -> Self {
+        self.spare = columns;
         self
     }
 

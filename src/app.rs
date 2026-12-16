@@ -19,7 +19,7 @@
 //! When nothing is moving, `poll` waits indefinitely and the process costs
 //! nothing. A TUI that spins at 60fps to show a static list is a laptop fan.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, IsTerminal, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::Path;
@@ -30,6 +30,8 @@ use crossterm::event::{self, Event, KeyEventKind};
 use crossterm::{cursor, queue, style, terminal};
 
 use crate::canvas::Region;
+pub use crate::columns::list_label_cells;
+use crate::columns::{badges_width, crowded, dropped, is_dropped, Columns, Room};
 use crate::nav::{Action, Keymap};
 use crate::reticle::Reticle;
 use crate::screen::{Flow, Pane, Row, Screen, Split, Tabs, Tick};
@@ -40,15 +42,6 @@ const FRAME: Duration = Duration::from_millis(16);
 /// The most of a paste a field will take. A field is one line holding one
 /// identifier; this only stops a pasted novel being typed in a letter a frame.
 const PASTE_MAX: usize = 256;
-/// Left column width. Wide enough for a long family name, its badge and the
-/// brackets at full spread; the pane gets the rest. Adaptive, because a fixed
-/// 52 on an 80-column terminal leaves a pane too narrow to hold a sentence,
-/// and a fixed one that fits an 80-column terminal truncates every value on a
-/// wide one.
-fn left_width(cols: u16) -> u16 {
-    52.min(cols.saturating_sub(30)).max(24)
-}
-
 /// 256-colour indices worth resolving up front: the ones this repo's PS1
 /// actually uses (75 for user@host, 110 for the path), plus the greens and
 /// reds a specimen tends to want.
@@ -121,6 +114,8 @@ struct Frame {
     opened: bool,
     /// The tab on show when this was last drawn, for `retarget`.
     tab: Option<usize>,
+    /// What `<` and `>` have done, tab by tab. A screen without tabs is `None`.
+    rooms: HashMap<Option<usize>, Room>,
 }
 
 impl Frame {
@@ -140,7 +135,12 @@ impl Frame {
             textbox: None,
             opened: false,
             tab: None,
+            rooms: HashMap::new(),
         }
+    }
+
+    fn room(&mut self) -> &mut Room {
+        self.rooms.entry(self.tab).or_default()
     }
 
     /// Every row was replaced: put the cursor where the screen says.
@@ -427,6 +427,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
     let mut pane_room = 0usize;
     // Where a canvas is on the terminal, drawn and whole, if one is.
     let mut canvas_at: Option<Region> = None;
+    // How the window was divided when it was last drawn.
+    let mut drawn_as: Option<Columns> = None;
 
     loop {
         let depth = stack.len();
@@ -458,7 +460,6 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         let cur = under_cursor(&rows, &vis, frame.sel);
         let (cols, screen_rows) = Terminal::size()?;
         let split = frame.screen.split();
-        let full = matches!(split, Split::Full);
         let sided = matches!(split, Split::Sidebar);
         // Only `ListPane` has a pane. A `Sidebar` screen's right-hand region
         // is its list, so there is nothing for `l` to move into from there.
@@ -482,11 +483,32 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         // nothing.
         frame.reticle.aim(frame.sel);
         frame.side_reticle.aim(frame.side_sel);
-        // `Full` gives the whole width to the list; there is no divider to
-        // leave room for and no pane to leave room beside.
-        let left = if full { cols } else { left_width(cols) };
         let tabs = frame.screen.tabs();
         frame.tab = tabs.as_ref().map(|t| t.active);
+        // A region with the keys is on the screen, however it came by them: `h`,
+        // `/`, or `j` from the strip. So a column that was put away comes back
+        // here and not at each of the places that can move the focus.
+        let on_left = match split {
+            Split::Sidebar => frame.focus == Focus::Sidebar,
+            _ => frame.focus == Focus::List,
+        };
+        if on_left {
+            frame.room().hidden = false;
+        }
+        let fit = frame.room().fit(if sided { &side } else { &rows }, cols);
+        let crowded = crowded(&split, cols, fit);
+        let columns = Columns::of(
+            &split,
+            cols,
+            fit,
+            frame.room().hidden,
+            on_left,
+            frame.focus == Focus::Pane,
+        );
+        // Every region has moved, and so has the divider.
+        if drawn_as.replace(columns) != Some(columns) {
+            pane_dirty = true;
+        }
         // Before the footer is written, because it says where the canvas is
         // scrolled to, and that moves with what has just arrived.
         let mut paints = Vec::new();
@@ -521,7 +543,13 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             None => {
                 let region = match frame.focus {
                     Focus::Sidebar => {
-                        "j/k move \u{b7} enter pick \u{b7} l to the list \u{b7} k at the top for the tabs".into()
+                        "j/k move \u{b7} enter pick \u{b7} l to the list \u{b7} k for the tabs"
+                            .into()
+                    }
+                    // The pane is not on the screen to be seen, so it has to be
+                    // said that there is one.
+                    Focus::List if paned && !columns.right() => {
+                        format!("l opens what is beside this\n{}", frame.screen.footer())
                     }
                     Focus::List => frame.screen.footer(),
                     Focus::Tabs => {
@@ -531,7 +559,11 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     // pane height, which comes from the layout, which needs this
                     // string's line count. Circular for no gain.
                     Focus::Pane => {
-                        let keys = "j/k scroll \u{b7} ctrl-d/u page \u{b7} h back to the list";
+                        let keys = if columns.left() {
+                            "j/k scroll \u{b7} ctrl-d/u page \u{b7} h back to the list \u{b7} enter full width"
+                        } else {
+                            "j/k scroll \u{b7} ctrl-d/u page \u{b7} h back to the list"
+                        };
                         match (canvas_at, canvas_place) {
                             (None, _) => {
                                 format!("{keys} \u{b7} line {} of {pane_lines}", frame.pane_top + 1)
@@ -568,18 +600,39 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         let geo = layout(screen_rows, tabs.is_some(), footer_lines(&foot));
         let list_h = geo.list_h;
 
+        // What `<` and `>` would do now. Not from the pane while both are there,
+        // where `enter` is the same thing and already named; nor in a window
+        // with room for one column, where `h` and `l` are.
+        let resize = if crowded || !(sided || paned) {
+            None
+        } else if columns == Columns::Right {
+            Some("> expand")
+        } else {
+            (frame.focus != Focus::Pane).then_some("< collapse")
+        };
+
         // Keep each cursor on screen.
         frame.top = scrolled(frame.top, frame.sel, list_h);
         frame.side_top = scrolled(frame.side_top, frame.side_sel, list_h);
+
+        let divider = match columns {
+            Columns::Both(at) => Some(at),
+            _ => None,
+        };
+        // Where the pane starts. A cell in from the edge when there is no
+        // divider for it to be beside.
+        let pane_x = divider.unwrap_or(0) + 1;
 
         if pane_dirty {
             let ph = screen_rows.saturating_sub(geo.header_h + geo.footer_h);
             // Built BEFORE the frame is cleared only when there is one -- a
             // `Full` or `Sidebar` screen is never asked for a pane at all, so
             // it does not have to implement one it would never draw.
-            let pane = paned.then(|| {
+            //
+            // Nor while the list has the window to itself.
+            let pane = (paned && columns.right()).then(|| {
                 cur.map_or_else(Pane::default, |row| {
-                    frame.screen.pane(row, cols.saturating_sub(left + 1), ph)
+                    frame.screen.pane(row, cols.saturating_sub(pane_x), ph)
                 })
             });
             // A canvas takes what the pane's own lines leave. None under the
@@ -589,9 +642,9 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 frame.screen.canvas()?;
                 let top = u16::try_from(pane.lines.len()).ok()?;
                 (top < ph).then(|| Region {
-                    x: left + 1,
+                    x: pane_x,
                     y: geo.header_h + top,
-                    width: cols.saturating_sub(left + 1),
+                    width: cols.saturating_sub(pane_x),
                     height: ph - top,
                 })
             });
@@ -608,7 +661,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     focus: frame.focus,
                     cols,
                     rows: screen_rows,
-                    left: if full { None } else { Some(left) },
+                    left: divider,
                     geo: &geo,
                 },
             )?;
@@ -625,9 +678,9 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 draw_pane(
                     &mut buf,
                     &pane,
-                    left + 1,
+                    pane_x,
                     geo.header_h,
-                    cols.saturating_sub(left + 1),
+                    cols.saturating_sub(pane_x),
                     region.map_or(ph, |r| r.y - geo.header_h),
                     frame.pane_top,
                 )?;
@@ -640,7 +693,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             }
             pane_dirty = false;
         }
-        if sided {
+        if sided && columns.left() {
             // Left: the filters. Right: the list. Both are real lists with
             // their own cursor, and only the focused one wears the brackets --
             // two sets on screen would be two answers to "where am I".
@@ -655,39 +708,46 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     reticle: (frame.focus == Focus::Sidebar).then_some(&frame.side_reticle),
                     pictures: !boxed,
                 },
-                left,
+                divider.unwrap_or(cols),
                 geo.header_h,
                 list_h,
             )?;
         }
         // The list itself: the left column, or the right of a sidebar, or the
-        // whole width.
-        let (x0, right) = if sided { (left + 1, cols) } else { (0, left) };
-        draw_rows(
-            &mut buf,
-            &rows,
-            &vis,
-            &View {
-                x0,
-                top: frame.top,
-                sel: frame.sel,
-                // Only the focused region wears the brackets.
-                reticle: (frame.focus == Focus::List).then_some(&frame.reticle),
-                pictures: !boxed,
-            },
-            right,
-            geo.header_h,
-            list_h,
-        )?;
+        // whole width. Or not at all, when the region beside it has that.
+        let listed = if sided {
+            columns
+                .right()
+                .then_some((divider.map_or(0, |at| at + 1), cols))
+        } else {
+            columns.left().then_some((0, divider.unwrap_or(cols)))
+        };
+        if let Some((x0, right)) = listed {
+            draw_rows(
+                &mut buf,
+                &rows,
+                &vis,
+                &View {
+                    x0,
+                    top: frame.top,
+                    sel: frame.sel,
+                    // Only the focused region wears the brackets.
+                    reticle: (frame.focus == Focus::List).then_some(&frame.reticle),
+                    pictures: !boxed,
+                },
+                right,
+                geo.header_h,
+                list_h,
+            )?;
+        }
         let typing = frame.edit.is_some() || boxed;
         draw_footer(
             &mut buf,
             &foot,
             cols,
             screen_rows,
-            depth,
             geo.footer_h,
-            typing,
+            (!typing).then(|| framework_keys(resize, depth)),
         )?;
         if let Some(at) = canvas_at.filter(|_| !paints.is_empty()) {
             // Text goes down before the pictures over it, so the terminal is
@@ -897,6 +957,35 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 match action {
                     // `ctrl-c` exits the entire app cleanly from any depth.
                     Action::Quit => return Ok(()),
+                    // A pane with the window to itself looks like a screen on
+                    // top of the list, so the keys that leave a screen go back
+                    // to the list and not past it.
+                    Action::Back | Action::Cancel
+                        if frame.focus == Focus::Pane
+                            && !columns.left()
+                            && (action == Action::Back || frame.filter.is_empty()) =>
+                    {
+                        frame.focus = Focus::List;
+                    }
+                    // ── < and >: the left column, put away and back. A screen
+                    // with one region has nothing to divide ──
+                    Action::Narrower | Action::Wider if !sided && !paned => {}
+                    Action::Wider => {
+                        frame.room().hidden = false;
+                        // With room for one, the column there is, is the one
+                        // with the keys.
+                        if crowded {
+                            frame.focus = if sided { Focus::Sidebar } else { Focus::List };
+                        }
+                    }
+                    // Put away, its keys go to the region that is left. With no
+                    // row there is no pane to go to, so it stays.
+                    Action::Narrower => {
+                        if sided || cur.is_some() {
+                            frame.room().hide();
+                            frame.focus = if sided { Focus::List } else { Focus::Pane };
+                        }
+                    }
                     // `-` goes up one screen (like oil.nvim); no-op at root.
                     Action::Back => {
                         if depth > 1 {
@@ -1038,6 +1127,17 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                         // Not about a row, so it is sent even when none shows.
                         let flow = frame.screen.on_action(to, cur.unwrap_or(0));
                         outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                    }
+                    // Enter in the pane is about the pane: it gets the window,
+                    // and gives it back. It used to go to the row in the list,
+                    // so on a README it opened the menu that edits the
+                    // repository's description.
+                    Action::Activate if frame.focus == Focus::Pane => {
+                        if columns.left() {
+                            frame.room().hide();
+                        } else if frame.room().hidden {
+                            frame.room().hidden = false;
+                        }
                     }
                     // Enter on the strip commits the tab and drops into it,
                     // which is what a smart TV does and what the hand expects.
@@ -1325,7 +1425,8 @@ fn format_tab(name: &str, active: bool, focused: bool) -> (String, usize) {
 ///
 /// Truncated from the RIGHT when it does not fit, so the leftmost tabs -- the
 /// ones a screen puts first because they matter most -- survive a narrow
-/// terminal. Trailing tabs marked `pinned` sit flush against the right edge
+/// terminal. The exception is the tab you are on, which is always there: the
+/// ones before it go instead. Trailing tabs marked `pinned` sit flush against the right edge
 /// (with a 1-cell margin, symmetric with the left) so a contextual tab like
 /// Settings stays in the same spot across screens.
 fn tab_strip(tabs: &Tabs, cols: u16, focused: bool) -> String {
@@ -1364,7 +1465,32 @@ fn tab_strip(tabs: &Tabs, cols: u16, focused: bool) -> String {
         width += crate::width::width(&label);
     }
     let iter_names = if pin_right { left_names } else { &tabs.names };
-    for (i, name) in iter_names.iter().enumerate() {
+    // Where the strip starts: at the first tab, unless the one you are on would
+    // be cut off. A narrow window then showed no tab as picked at all.
+    let cells: Vec<usize> = iter_names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| 2 + format_tab(name, i == tabs.active, focused).1)
+        .collect();
+    let mut first = 0;
+    if tabs.active < cells.len() {
+        // The `…` that stands for the tabs before costs its two gaps' worth.
+        while first < tabs.active
+            && width
+                + if first > 0 { 3 } else { 0 }
+                + cells[first..=tabs.active].iter().sum::<usize>()
+                + 1
+                > left_limit
+        {
+            first += 1;
+        }
+    }
+    if first > 0 {
+        out.push_str("  ");
+        out.push_str(&fg(240, '\u{2026}'));
+        width += 3;
+    }
+    for (i, name) in iter_names.iter().enumerate().skip(first) {
         // Width is counted from the PLAIN text, because the SGR codes are
         // zero-width on screen and characters in the string -- the same
         // arithmetic `lib/sgr.sh` and the row renderer both have to do.
@@ -1445,6 +1571,7 @@ fn draw_rows(
     let band = band(info.fg, info.bg, reticle.is_some());
     // One row's pieces, held back so the band can be put behind all of them.
     let mut line: Vec<u8> = Vec::new();
+    let gone = dropped(rows, left.saturating_sub(x0));
 
     for i in 0..height {
         let y = y0 + i as u16;
@@ -1471,7 +1598,7 @@ fn draw_rows(
         // derives from this, so the region offset lives in exactly one place.
         // It did not, for one commit, and the main list of a sidebar screen
         // drew over the sidebar.
-        let indent = x0 + 2 + row.depth * 2 + SPREAD_ROOM;
+        let indent = x0 + indent(row);
 
         // Every marker plus one space of air between each and one before the
         // divider. Reserved FIRST, so the label is truncated to what is left
@@ -1479,17 +1606,11 @@ fn draw_rows(
         let badges: Vec<_> = row
             .badges
             .iter()
-            .map(|(text, colour)| (crate::width::clean(text), colour))
+            .enumerate()
+            .filter(|(i, _)| !is_dropped(row, *i, gone))
+            .map(|(_, (text, colour))| (crate::width::clean(text), colour))
             .collect();
-        let badge_w: u16 = if badges.is_empty() {
-            0
-        } else {
-            badges
-                .iter()
-                .map(|(t, _)| crate::width::width(t) as u16 + 1)
-                .sum::<u16>()
-                + 1
-        };
+        let badge_w = badges_width(row, gone);
         // With no badge, one cell is still kept back: it is where the closing
         // bracket goes on a label long enough to be truncated. Without it
         // such a row could never wear the brackets at all.
@@ -1573,7 +1694,7 @@ fn draw_rows(
 
         if let Some(r) = reticle.filter(|r| r.row() == top + i && row.selectable) {
             let spread = r.spread();
-            let open = indent.saturating_sub(spread + 1);
+            let open = indent.saturating_sub(spread + 1).max(x0);
             // Held at the last free cell rather than dropped when the spread
             // would carry it past the edge or onto a badge.
             let close = (indent + name_cols as u16 + spread).min(left.saturating_sub(kept));
@@ -1601,7 +1722,19 @@ fn draw_rows(
     Ok(())
 }
 
-const SPREAD_ROOM: u16 = 5;
+pub(crate) const SPREAD_ROOM: u16 = 5;
+
+/// The cells before a label: the opening bracket, a space on each side of it.
+///
+/// It was seven, so that the bracket could start as far out as the closing one
+/// does. That was four empty columns on every screen, all the time, for a tenth
+/// of a second of motion; now it starts at the edge.
+const MARGIN: u16 = 3;
+
+/// Where a row's label starts, from the left edge of its region.
+pub(crate) fn indent(row: &Row) -> u16 {
+    MARGIN + row.depth * 2
+}
 
 /// The background behind the row under the cursor: the terminal's own
 /// background, part of the way to its foreground, so it reads as lifted in a
@@ -1661,7 +1794,7 @@ fn on_band(line: &[u8], band: &str) -> Vec<u8> {
 /// and the one that is never written. A row is cut at this, so a screen whose
 /// rows are prose wraps them to it.
 pub fn full_label_cells(cols: u16) -> u16 {
-    cols.saturating_sub(2 + SPREAD_ROOM + 2)
+    cols.saturating_sub(MARGIN + 2)
 }
 
 /// `text` in one of the 256 colours, reset after.
@@ -1866,27 +1999,16 @@ fn draw_footer(
     footer: &str,
     cols: u16,
     rows: u16,
-    depth: usize,
     footer_h: u16,
-    editing: bool,
+    back: Option<String>,
 ) -> io::Result<()> {
-    // The screen says what its own keys do; the stack says what `-` and
-    // `ctrl-c` do, which the screen cannot know. It goes on the LAST line, so
-    // it is in the same place whether the footer is one line or three. While a
-    // filter or text field has focus, `-` types `-` rather than going back, so
-    // omit the navigation hint.
-    let back = (!editing).then_some(if depth > 1 {
-        "- back \u{b7} ctrl-c quit"
-    } else {
-        "ctrl-c quit"
-    });
     let lines: Vec<&str> = footer.lines().collect();
     let top = rows.saturating_sub(footer_h);
     for i in 0..footer_h {
         let y = top + i;
         let mut text = lines.get(i as usize).copied().unwrap_or("").to_string();
         if i + 1 == footer_h {
-            if let Some(back) = back {
+            if let Some(back) = &back {
                 if text.is_empty() {
                     text = back.to_string();
                 } else {
@@ -1906,6 +2028,22 @@ fn draw_footer(
     Ok(())
 }
 
+/// The keys that are the framework's: the screen says what its own do, and
+/// cannot know what these would.
+///
+/// They go on the footer's LAST line, so they are in the same place whether it
+/// is one line or three. While a filter or text field has focus, `-` types `-`
+/// rather than going back, so none of them is named then.
+fn framework_keys(resize: Option<&str>, depth: usize) -> String {
+    let back = (depth > 1).then_some("- back");
+    let keys: Vec<&str> = resize
+        .into_iter()
+        .chain(back)
+        .chain(["ctrl-c quit"])
+        .collect();
+    keys.join(" \u{b7} ")
+}
+
 /// Shorten to fit, measured in CELLS.
 ///
 /// Delegates to `width::truncate`, which knows an emoji is two cells and an
@@ -1923,9 +2061,8 @@ pub(crate) fn truncate(s: &str, width: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        band, draw_rows, first_selectable, footer_lines, full_label_cells, jump, layout,
-        left_width, on_band, poll_timeout, scrolled, seek, settled, under_cursor, Duration, View,
-        FRAME,
+        band, draw_rows, first_selectable, footer_lines, full_label_cells, jump, layout, on_band,
+        poll_timeout, scrolled, seek, settled, under_cursor, Duration, View, FRAME,
     };
     use crate::nav::Action;
     use crate::screen::Row;
@@ -2138,45 +2275,29 @@ mod tests {
         assert_eq!(first_selectable(&rows, &all, 1, 1), 2);
     }
 
-    /// The left column has to leave a usable pane on a small terminal and stop
-    /// growing on a large one.
-    #[test]
-    fn left_column_stays_sane() {
-        assert!(left_width(80) <= 50);
-        assert_eq!(left_width(200), 52);
-        assert!(left_width(40) >= 24);
-    }
-
     /// While `/` filter or a text field is open, `-` types `-` rather than
     /// going back — so the footer must omit the back/quit hint while editing.
     #[test]
     fn editing_footer_omits_q_quit_and_q_back() {
         let mut out = Vec::new();
-        super::draw_footer(
-            &mut out,
-            "filter: em\u{2588}  enter keep",
-            80,
-            24,
-            1,
-            1,
-            true,
-        )
-        .unwrap();
+        super::draw_footer(&mut out, "filter: em\u{2588}  enter keep", 80, 24, 1, None).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("filter: em"));
         assert!(!s.contains("ctrl-c quit"), "unexpected quit hint: {s:?}");
         assert!(!s.contains("- back"), "unexpected back hint: {s:?}");
 
         let mut out = Vec::new();
-        super::draw_footer(&mut out, "enter open", 80, 24, 1, 1, false).unwrap();
+        let keys = |depth| Some(super::framework_keys(Some("< collapse"), depth));
+        super::draw_footer(&mut out, "enter open", 80, 24, 1, keys(1)).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("ctrl-c quit"), "missing quit hint: {s:?}");
         assert!(!s.contains("- back"), "root should not say back: {s:?}");
 
         let mut out = Vec::new();
-        super::draw_footer(&mut out, "enter open", 80, 24, 2, 1, false).unwrap();
+        super::draw_footer(&mut out, "enter open", 80, 24, 1, keys(2)).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("- back"), "missing back hint: {s:?}");
+        assert!(s.contains("< collapse"), "missing resize hint: {s:?}");
         assert!(s.contains("ctrl-c quit"), "missing quit hint: {s:?}");
     }
 
@@ -2200,6 +2321,25 @@ mod tests {
         let wide = super::tab_strip(&tabs, 100, false);
         assert_eq!(crate::width::width(&wide), 99, "1-cell right margin");
         assert!(wide.ends_with("Settings\x1b[0m"), "{wide:?}");
+
+        // Whichever tab is active is on the strip, at any width with room for
+        // it beside the pinned one.
+        for active in 0..tabs.names.len() {
+            let tabs = crate::screen::Tabs {
+                label: tabs.label.clone(),
+                names: tabs.names.clone(),
+                active,
+                pinned: 1,
+            };
+            for cols in 42..=100 {
+                let strip = super::tab_strip(&tabs, cols, false);
+                assert!(
+                    strip.contains(&format!(" {} ", tabs.names[active])),
+                    "{active} at {cols}: {strip:?}"
+                );
+                assert!(crate::width::width(&strip) <= cols as usize, "{strip:?}");
+            }
+        }
 
         // Narrow: left side truncates with `…`, pinned Settings still fits.
         let narrow = super::tab_strip(&tabs, 48, false);

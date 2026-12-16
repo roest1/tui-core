@@ -188,6 +188,27 @@ const CHECKS: &[(&str, Check)] = &[
         "a_screen_that_moves_itself_moves_the_cursor",
         a_screen_that_moves_itself_moves_the_cursor,
     ),
+    (
+        "a_narrow_window_shows_one_column_at_a_time",
+        a_narrow_window_shows_one_column_at_a_time,
+    ),
+    (
+        "leaving_a_full_pane_goes_to_the_list",
+        leaving_a_full_pane_goes_to_the_list,
+    ),
+    (
+        "enter_gives_the_pane_the_window",
+        enter_gives_the_pane_the_window,
+    ),
+    (
+        "the_left_column_is_there_or_not",
+        the_left_column_is_there_or_not,
+    ),
+    ("filters_put_away_stay_away", filters_put_away_stay_away),
+    (
+        "a_narrow_window_keeps_the_filters_one_key_away",
+        a_narrow_window_keeps_the_filters_one_key_away,
+    ),
 ];
 
 // ─── The checks ──────────────────────────────────────────────────────────
@@ -484,6 +505,156 @@ fn a_resize_redraws_the_frame() -> Result<(), String> {
     })
 }
 
+/// Two columns do not fit in 60, and both were drawn anyway with every line of
+/// either cut. The one with the keys has the window, and a window made wide
+/// again has both.
+fn a_narrow_window_shows_one_column_at_a_time() -> Result<(), String> {
+    let mut t = Term::open("plain", 24, 60)?;
+    t.wait("the list alone, and the way to the pane", |t| {
+        t.shows("plain-0") && !t.shows("pane 0") && t.shows("l opens what is beside")
+    })?;
+    t.send("j")?;
+    t.send("l")?;
+    t.wait("the pane of that row alone", |t| {
+        t.shows("pane 1 line 0") && !t.shows("plain-1")
+    })?;
+    t.send("h")?;
+    t.wait("the list again", |t| {
+        t.shows("plain-1") && !t.shows("pane 1")
+    })?;
+    t.send("<")?;
+    t.wait("the list put away is the pane", |t| {
+        t.shows("pane 1 line 0") && !t.shows("plain-1")
+    })?;
+    t.send(">")?;
+    t.wait("and the list brought back", |t| {
+        t.shows("plain-1") && !t.shows("pane 1")
+    })?;
+    t.resize(24, 100)?;
+    t.wait("both in a wide window", |t| {
+        t.shows("plain-1") && t.shows("pane 1 line 0")
+    })
+}
+
+/// A pane with the window to itself looks like a screen on top, and `-` and
+/// `esc` leave one of those. Here they would have left the screen under it.
+fn leaving_a_full_pane_goes_to_the_list() -> Result<(), String> {
+    for (key, cols) in [("-", 60), ("\x1b", 60), ("-", 100), ("\x1b", 100)] {
+        let mut t = Term::open("side", 24, cols)?;
+        t.wait("the first frame", |t| t.shows("alpha-0"))?;
+        t.send("\r")?; // a screen with a pane, on top of one without
+        t.wait("the screen on top", |t| t.shows("opened alpha-0-0"))?;
+        t.send("l")?;
+        t.send("\r")?;
+        t.wait("the pane alone", |t| {
+            t.shows("pane 0 line 0") && !t.shows("opened alpha-0-1")
+        })?;
+        t.send(key)?;
+        t.wait("its list", |t| t.shows("opened alpha-0-1"))?;
+        t.send(key)?;
+        t.wait("and only then the screen under it", |t| {
+            t.shows("alpha-1") && !t.shows("opened")
+        })?;
+    }
+    Ok(())
+}
+
+/// Enter in the pane went to the row in the list. Here that pushes a screen;
+/// in `github` it opened the menu that edits the description of the repository
+/// whose README was being read.
+fn enter_gives_the_pane_the_window() -> Result<(), String> {
+    let mut t = Term::open("canvas", 24, 100)?;
+    t.wait("the canvas", |t| t.shows("canvas line 0."))?;
+    t.send("l")?;
+    t.wait("the way to do it", |t| {
+        t.footer().contains("enter full width")
+    })?;
+    t.quiet()?;
+    let before = t.raw.len();
+    t.send("\r")?;
+    t.wait("the canvas at the left edge, whole", |t| {
+        t.line(2).starts_with(" canvas line 0.")
+            && !t.shows("drawn-0")
+            && contains(&t.raw[before..], PICTURE)
+    })?;
+    t.send("j")?;
+    t.wait("the keys still in it", |t| {
+        t.footer().contains("line 2 of 100")
+    })?;
+    t.send("\r")?;
+    t.wait("the list beside it again", |t| {
+        t.shows("drawn-0") && t.shows("canvas line 1.") && t.footer().contains("line 2 of 100")
+    })?;
+    t.send("\r")?;
+    t.wait("the window", |t| !t.shows("drawn-0"))?;
+    t.send("h")?;
+    t.wait("h to bring the list back, and the keys to it", |t| {
+        t.bracketed().as_deref() == Some("drawn-0") && !t.shows("on-top")
+    })
+}
+
+/// There and as wide as its rows, or not there. The footer names the key that
+/// does the other one.
+fn the_left_column_is_there_or_not() -> Result<(), String> {
+    let divider = |t: &Term| t.line(5).chars().position(|c| c == '\u{2502}');
+    let mut t = Term::open("plain", 24, 140)?;
+    t.wait("as wide as its rows", |t| {
+        divider(t) == Some(24) && t.footer().contains("< collapse")
+    })?;
+    t.send("<")?;
+    t.wait("no list, and the keys in the pane", |t| {
+        divider(t).is_none()
+            && !t.shows("plain-0")
+            && t.footer().contains("j/k scroll")
+            && t.footer().contains("> expand")
+    })?;
+    t.send(">")?;
+    t.wait("the list, beside the pane with the keys", |t| {
+        divider(t) == Some(24) && t.footer().contains("enter full width")
+    })?;
+    t.send("<")?;
+    t.send("/")?; // it filters the list, so the list has to be there
+    t.wait("the list being filtered", |t| {
+        t.shows("plain-0") && t.footer().contains("filter:")
+    })
+}
+
+/// The filters put away, the list keeps the keys and the window until `h`.
+fn filters_put_away_stay_away() -> Result<(), String> {
+    let mut t = Term::open("side", 24, 100)?;
+    t.wait("both columns", |t| {
+        t.shows("pick-alpha") && t.shows("alpha-0")
+    })?;
+    t.send("<")?;
+    t.wait("the list alone", |t| !t.shows("pick-alpha"))?;
+    t.send("j")?;
+    t.wait("the keys in it", |t| {
+        t.bracketed().as_deref() == Some("alpha-1") && !t.shows("pick-alpha")
+    })?;
+    t.send("h")?;
+    t.wait("the filters, with the keys", |t| {
+        t.bracketed().as_deref() == Some("pick-alpha") && t.shows("alpha-1")
+    })
+}
+
+/// A list keeps its titles, and the filters are a key away.
+fn a_narrow_window_keeps_the_filters_one_key_away() -> Result<(), String> {
+    let mut t = Term::open("side", 24, 70)?;
+    t.wait("the list alone", |t| {
+        t.shows("alpha-0") && !t.shows("pick-alpha")
+    })?;
+    t.send("h")?;
+    t.wait("the filters alone", |t| {
+        t.shows("pick-alpha") && !t.shows("alpha-0")
+    })?;
+    t.send("j")?;
+    t.send("\r")?;
+    t.send("l")?;
+    t.wait("the list the pick left", |t| {
+        t.shows("bravo-0") && !t.shows("pick-alpha")
+    })
+}
+
 /// ctrl-c while a detached child has the terminal signals the whole
 /// foreground group, this program included, and its default answer was to die.
 fn ctrl_c_stops_the_child_and_not_the_tui() -> Result<(), String> {
@@ -604,12 +775,13 @@ fn one_keypress_shows_the_brackets_opening() -> Result<(), String> {
         t.bracketed().as_deref() == Some("plain-1")
     })?;
     t.quiet()?;
-    // The opening bracket is drawn at column `indent - spread`, counting from
-    // one as the escape does, and a depth-0 label is indented 7.
-    const INDENT: usize = 7;
+    // The closing bracket, because the opening one has no room to show it. It is
+    // drawn `spread` past the label, which here is seven cells after a margin of
+    // three, and the escape counts columns from one.
+    const END: usize = 3 + "plain-1".len() + 1;
     let widest = bracket_columns(&t.raw[from..])
         .into_iter()
-        .map(|col| INDENT.saturating_sub(col))
+        .map(|col| col.saturating_sub(END))
         .max();
     match widest {
         Some(4) => Ok(()),
@@ -705,9 +877,9 @@ fn a_canvas_can_draw_without_a_key() -> Result<(), String> {
     t.wait("what it drew by itself", |t| t.shows("drawn by itself"))
 }
 
-/// The 1-based columns at which a reticle bracket `[` was drawn.
+/// The 1-based columns at which a closing bracket of the reticle was drawn.
 fn bracket_columns(raw: &[u8]) -> Vec<usize> {
-    const DRAWN: &[u8] = b"H\x1b[38;5;211m[";
+    const DRAWN: &[u8] = b"H\x1b[38;5;211m]";
     let mut cols = Vec::new();
     for at in 0..raw.len().saturating_sub(DRAWN.len()) {
         if !raw[at..].starts_with(DRAWN) {

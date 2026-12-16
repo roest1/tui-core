@@ -8,7 +8,7 @@ were; trim them here.
 ## Layout
 
 - `src/` — the framework. `term` (raw mode, alt screen, restore-on-panic),
-  `nav` (the keymap), `reticle` (the animated brackets), `screen` (what a
+  `nav` (the keymap), `columns` (how the width is divided, and what `<` and `>` do to it), `reticle` (the animated brackets), `screen` (what a
   screen provides), `host` (a screen that is several screens — the tab strip's
   other half), `textbox` (the bordered editor `Flow::Edit` opens), `width` (how many CELLS a string occupies), `app` (the loop),
   `image` (pictures, by kitty's graphics protocol, in the pane and on rows), `canvas` (a
@@ -270,6 +270,44 @@ were; trim them here.
   asked, and a `Menu` is PUSHED rather than hosted — so `Flow::Ask` worked
   everywhere it had been used, right up to the first hosted screen that asked
   for itself.
+- **Two columns only where two fit; otherwise the one with the keys.** Under 80 columns a
+  list and its pane take turns, and `l` and `h`, which already went between them, are how.
+  A sidebar gives way sooner, when the list would have under 60: the titles are what the
+  screen is for, and at 80 they were `#2…`. `columns::Columns::of` decides it all, and is
+  compared with the last frame's answer, so nothing that can move the divider has to
+  remember to redraw.
+
+  *A region with the keys is on the screen.* A column put away with `<` comes back when the
+  focus lands in it, by `h`, `/` or `j` from the strip, at one place in the loop.
+
+  *`enter` in the pane is the pane's*, on every screen: it takes the window and gives it
+  back. It went to the row in the list, which in `github` opened the menu that edits a
+  repository's description from its README. `-` and `esc` from a pane with the window go to
+  the list, not past it.
+
+  *`<` and `>`, not a ctrl chord.* Riley asked for ctrl-shift-h and l (2026-12-16). WezTerm
+  with panes keeps ctrl-h and ctrl-l, ctrl-shift-l is its debug overlay, and ctrl-shift-h
+  arrives as ctrl-h.
+
+  *The left column is there, fitted to its rows, or not there.* At most two fifths of the
+  window and 52, and it does not shrink by itself (`Room::fit`), or every group closed would
+  move the divider. There was a third, wider step for a day: Riley tried it and no list
+  ever needed it (2026-12-16). A screen that would rather wrap its rows than have them cut
+  asks `app::list_label_cells`.
+
+  *The footer names the key*, `< collapse` or `> expand`, on its last line with `- back`. It
+  was left out at first, and a key nobody is told about is not there.
+
+- **A label starts three cells in: the bracket and a space on each side.** It was seven, so
+  the opening bracket could spread as far as the closing one, and Riley saw what that was
+  on screen: an empty strip down every list (2026-12-16). It starts from the edge now, and
+  the closing bracket carries the motion.
+
+- **A table gives up columns before names, and all its rows the same ones.** `Row::spare`
+  says which, in order. Worked out from every row, not only those on the screen, or
+  scrolling would move the columns.
+- **The active tab is always on the strip.** Cut from the right, a narrow window showed no
+  tab as picked; now the ones before it go.
 - **`Screen::split()` picks the layout, per screen.** `ListPane` (the default),
   `Full`, or `Sidebar`. The shapes genuinely differ: a workflow run is a short list with a
   long story beside it, where a branch list is a TABLE — seven facts per row

@@ -205,6 +205,16 @@ const CHECKS: &[(&str, Check)] = &[
         the_left_column_is_there_or_not,
     ),
     ("filters_put_away_stay_away", filters_put_away_stay_away),
+    ("a_frame_is_shown_whole", a_frame_is_shown_whole),
+    (
+        "rows_pass_a_cursor_that_stays_put",
+        rows_pass_a_cursor_that_stays_put,
+    ),
+    ("a_cursor_can_go_with_its_row", a_cursor_can_go_with_its_row),
+    (
+        "a_pane_being_read_stays_on_its_row",
+        a_pane_being_read_stays_on_its_row,
+    ),
     (
         "a_narrow_window_keeps_the_filters_one_key_away",
         a_narrow_window_keeps_the_filters_one_key_away,
@@ -492,6 +502,113 @@ fn a_screen_that_moves_itself_moves_the_cursor() -> Result<(), String> {
     t.wait("that row to be the one acted on", |t| {
         t.footer().contains("opened to-2")
     })
+}
+
+/// Over ssh a frame arrives in pieces, and the piece that cleared the screen
+/// was shown before the one that filled it: a blink at every refresh.
+fn a_frame_is_shown_whole() -> Result<(), String> {
+    let mut t = Term::open("race", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("car-00"))?;
+    t.send("jjm")?;
+    t.wait("the new order", |t| t.line(1).contains("car-30"))?;
+    t.quiet()?;
+    let raw = String::from_utf8_lossy(&t.raw).into_owned();
+    let mut held = false;
+    for part in raw.split_inclusive(['h', 'l', 'J']) {
+        if part.ends_with("\x1b[?2026h") {
+            held = true;
+        } else if part.ends_with("\x1b[?2026l") {
+            held = false;
+        } else if part.ends_with("\x1b[2J") && !held {
+            return Err("  the screen was cleared where it could be seen".into());
+        }
+    }
+    Ok(())
+}
+
+/// car-30 goes from far below to the top. The cursor stays on the third line
+/// and the screen is told what is under it now. No frame on the way there has
+/// a row missing, or one twice.
+fn rows_pass_a_cursor_that_stays_put() -> Result<(), String> {
+    let mut t = Term::open("race", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("car-00"))?;
+    t.send("jj")?;
+    t.wait("the third row", |t| t.shows("[ car-02 ]"))?;
+    t.quiet()?;
+    t.raw.clear();
+    t.send("m")?;
+    t.wait("what is there now", |t| {
+        t.line(3).contains("[ car-01 ]") && t.footer().contains("on car-01")
+    })?;
+    t.quiet()?;
+    if !t.line(1).contains("car-30") || t.banded().len() != 1 {
+        return Err(format!("  not where it ends:\n{}", t.grid));
+    }
+    let raw = String::from_utf8_lossy(&t.raw).into_owned();
+    let mut seen = Grid::new(24, 100);
+    let mut steps = Vec::new();
+    for frame in raw.split_inclusive("\x1b[?2026l") {
+        seen.feed(frame.as_bytes());
+        // Before the first clear the grid has none of what was there.
+        if !seen.line(5).contains("car-") {
+            continue;
+        }
+        let cars: Vec<String> = (1..22)
+            .filter_map(|r| Some(seen.line(r).split_once("car-")?.1.get(..2)?.to_string()))
+            .collect();
+        let mut once = cars.clone();
+        once.sort();
+        once.dedup();
+        if cars.len() != 21 || once.len() != cars.len() {
+            return Err(format!("  a frame with a row missing or twice:\n{seen}"));
+        }
+        if let Some(at) = cars.iter().position(|c| c == "30") {
+            steps.push(at);
+        }
+    }
+    steps.dedup();
+    if steps.len() < 3 || !steps.is_sorted_by(|a, b| a > b) {
+        return Err(format!("  it was not seen on its way up: {steps:?}"));
+    }
+    Ok(())
+}
+
+/// `f` sends the row under the cursor down ten places and the cursor with it.
+/// The list was scrolled, and opening it again would have put it at the top.
+fn a_cursor_can_go_with_its_row() -> Result<(), String> {
+    let mut t = Term::open("race", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("car-00"))?;
+    t.send("Gkkkkkkkkkkkkkkk")?;
+    t.wait("a row further down", |t| t.shows("[ car-24 ]"))?;
+    t.quiet()?;
+    let first = t.line(1);
+    t.send("f")?;
+    t.wait("the cursor to go with it", |t| {
+        t.line(16).contains("[ car-24 ]") && t.footer().contains("on car-24")
+    })?;
+    t.quiet()?;
+    if t.line(1) != first {
+        return Err(format!("  the list scrolled:\n{}", t.grid));
+    }
+    Ok(())
+}
+
+/// With the keys in the pane, what it says is being read. The list puts
+/// another row where the cursor was, and the pane stays with the one it had.
+fn a_pane_being_read_stays_on_its_row() -> Result<(), String> {
+    let mut t = Term::open("race", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("car-00"))?;
+    t.send("jjl")?;
+    t.wait("the pane to have the keys", |t| {
+        t.footer().contains("line 1")
+    })?;
+    t.send("jm")?;
+    t.wait("the new order", |t| t.line(1).contains("car-30"))?;
+    t.quiet()?;
+    if !t.shows("about car-02") || !t.footer().contains("line 2") {
+        return Err(format!("  it is about another row:\n{}", t.grid));
+    }
+    Ok(())
 }
 
 /// A resize redrew the rows and nothing else: the divider stopped where the
@@ -1284,6 +1401,7 @@ fn show(which: &str) {
         }),
         "hostile" => Box::new(Hostile { took: None }),
         "jumper" => Box::new(Jumper::default()),
+        "race" => Box::new(Race::new()),
         "canvas" => Box::new(Drawn::new()),
         "emoji" => Box::new(Emoji),
         "long" => Box::new(Plain::named(
@@ -1586,6 +1704,71 @@ impl Screen for Jumper {
         match action {
             Action::Key('x') => self.asked = true,
             Action::Activate => self.opened = Some(sel),
+            _ => return Flow::Continue,
+        }
+        Flow::Dirty
+    }
+}
+
+/// Forty rows that change places by themselves once a key has asked for it.
+struct Race {
+    cars: Vec<u64>,
+    on: u64,
+    next: Option<char>,
+}
+
+impl Race {
+    fn new() -> Self {
+        Self {
+            cars: (0..40).collect(),
+            on: 0,
+            next: None,
+        }
+    }
+}
+
+impl Screen for Race {
+    fn title(&self) -> String {
+        "race".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        let row = |&c: &u64| Row::leaf(format!("car-{c:02}")).moves_as(c);
+        self.cars.iter().map(row).collect()
+    }
+    fn footer(&self) -> String {
+        format!("on car-{:02}", self.on)
+    }
+    fn pane(&mut self, sel: usize, _: u16, _: u16) -> Pane {
+        let mut lines = vec![String::new(); 60];
+        lines[3] = format!("about car-{:02}", self.cars[sel]);
+        Pane { image: None, lines }
+    }
+    fn focus(&mut self, sel: usize) {
+        self.on = self.cars[sel];
+    }
+    fn initial_sel(&self) -> usize {
+        let at = self.cars.iter().position(|&c| c == self.on);
+        at.unwrap_or(0)
+    }
+    fn tick(&mut self) -> Tick {
+        match self.next.take() {
+            Some('m') => {
+                let car = self.cars.remove(30);
+                self.cars.insert(0, car);
+                Tick::Changed
+            }
+            Some(_) => {
+                let at = self.initial_sel();
+                let car = self.cars.remove(at);
+                self.cars.insert(at + 10, car);
+                Tick::Retarget
+            }
+            None => Tick::Idle,
+        }
+    }
+    fn on_action(&mut self, action: Action, _: usize) -> Flow {
+        match action {
+            Action::Key(c @ ('m' | 'f')) => self.next = Some(c),
             _ => return Flow::Continue,
         }
         Flow::Dirty

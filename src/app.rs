@@ -32,6 +32,7 @@ use crossterm::{cursor, queue, style, terminal};
 use crate::canvas::Region;
 pub use crate::columns::list_label_cells;
 use crate::columns::{badges_width, crowded, dropped, is_dropped, Columns, Room};
+use crate::glide::{Glide, Lift, Places};
 use crate::nav::{Action, Keymap};
 use crate::reticle::Reticle;
 use crate::screen::{Flow, Pane, Row, Screen, Split, Tabs, Tick};
@@ -116,6 +117,10 @@ struct Frame {
     tab: Option<usize>,
     /// What `<` and `>` have done, tab by tab. A screen without tabs is `None`.
     rooms: HashMap<Option<usize>, Room>,
+    /// The list on its way from one order to the next.
+    glide: Option<Glide>,
+    /// Whether the cursor went with its row to where that is now.
+    carried: bool,
 }
 
 impl Frame {
@@ -136,6 +141,8 @@ impl Frame {
             opened: false,
             tab: None,
             rooms: HashMap::new(),
+            glide: None,
+            carried: false,
         }
     }
 
@@ -159,6 +166,33 @@ impl Frame {
             self.side_reticle = Reticle::new(0);
         }
         self.open(rows);
+    }
+
+    /// The rows were read again by the screen's own clock, with nobody having
+    /// pressed anything. `before` and `sel` are the list and the cursor as they
+    /// were.
+    fn relisted(&mut self, rows: &[Row], before: &Places, sel: usize) {
+        let Some(had) = before.get(sel).copied().flatten() else {
+            return;
+        };
+        let vis = crate::filter::visible(rows, &self.filter);
+        let now = places(rows, &vis);
+        // Someone reading the pane is reading about ONE row, wherever the list
+        // has put it.
+        if self.focus == Focus::Pane {
+            if let Some(at) = now.iter().position(|&id| id == Some(had)) {
+                self.sel = at;
+                self.reticle = Reticle::new(at);
+            }
+        }
+        self.carried = now.get(self.sel).copied().flatten() == Some(had);
+        if !self.carried {
+            self.pane_top = 0;
+        }
+        if let Some(at) = under_cursor(rows, &vis, self.sel) {
+            self.screen.focus(at);
+        }
+        self.glide = Glide::between(before, now);
     }
 
     /// Put the cursor where the screen asks to open, with nothing animating.
@@ -429,6 +463,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
     let mut canvas_at: Option<Region> = None;
     // How the window was divided when it was last drawn.
     let mut drawn_as: Option<Columns> = None;
+    // What each row of a list was last drawn as.
+    let mut painted = Painted::new();
 
     loop {
         let depth = stack.len();
@@ -652,6 +688,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             // frame is drawn around it. Clearing it would mean sending every
             // picture on it again each time the cursor moved in the list.
             let keep = region.filter(|_| region == canvas_at);
+            painted.clear();
             draw_frame(
                 &mut buf,
                 frame.screen.as_mut(),
@@ -693,6 +730,11 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             }
             pane_dirty = false;
         }
+        // The box is drawn over the rows, and what it covered has to be there
+        // when it shrinks.
+        if boxed {
+            painted.clear();
+        }
         if sided && columns.left() {
             // Left: the filters. Right: the list. Both are real lists with
             // their own cursor, and only the focused one wears the brackets --
@@ -703,14 +745,17 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 &svis,
                 &View {
                     x0: 0,
+                    left: divider.unwrap_or(cols),
                     top: frame.side_top,
                     sel: frame.side_sel,
                     reticle: (frame.focus == Focus::Sidebar).then_some(&frame.side_reticle),
+                    lifts: &[],
+                    marks: frame.side_reticle.row(),
                     pictures: !boxed,
                 },
-                divider.unwrap_or(cols),
                 geo.header_h,
                 list_h,
+                &mut painted,
             )?;
         }
         // The list itself: the left column, or the right of a sidebar, or the
@@ -722,22 +767,42 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         } else {
             columns.left().then_some((0, divider.unwrap_or(cols)))
         };
+        // A list on its way to another order is drawn as it stands right now,
+        // and everything else about it is already the new one.
+        let order = match &frame.glide {
+            Some(g) if g.is_of(&places(&rows, &vis)) => g.order(),
+            _ => Vec::new(),
+        };
+        let moving: Vec<usize> = order.iter().map(|&(i, _)| vis[i]).collect();
+        let lifts: Vec<Option<Lift>> = order.iter().map(|&(_, l)| l).collect();
+        // A cursor that goes with its row is where the row has got to. One that
+        // stays put has the rows pass under it.
+        let sel = order
+            .iter()
+            .position(|&(i, _)| frame.carried && i == frame.sel)
+            .unwrap_or(frame.sel);
         if let Some((x0, right)) = listed {
             draw_rows(
                 &mut buf,
                 &rows,
-                &vis,
+                if moving.is_empty() { &vis } else { &moving },
                 &View {
                     x0,
+                    left: right,
                     top: frame.top,
-                    sel: frame.sel,
+                    sel,
                     // Only the focused region wears the brackets.
                     reticle: (frame.focus == Focus::List).then_some(&frame.reticle),
+                    lifts: &lifts,
+                    marks: match frame.reticle.row() {
+                        at if at == frame.sel => sel,
+                        at => at,
+                    },
                     pictures: !boxed,
                 },
-                right,
                 geo.header_h,
                 list_h,
+                &mut painted,
             )?;
         }
         let typing = frame.edit.is_some() || boxed;
@@ -750,19 +815,16 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             (!typing).then(|| framework_keys(resize, depth)),
         )?;
         if let Some(at) = canvas_at.filter(|_| !paints.is_empty()) {
-            // Text goes down before the pictures over it, so the terminal is
-            // asked to show neither until both are there.
-            buf.splice(0..0, *b"\x1b[?2026h");
             crate::canvas::draw(&mut buf, &paints, at)?;
-            buf.extend_from_slice(b"\x1b[?2026l");
         }
         if let Some(tb) = frame.textbox.as_mut() {
-            // The rows go down first and the box over them, every frame, so the
-            // terminal is asked to show neither until both are there.
-            buf.splice(0..0, *b"\x1b[?2026h");
             tb.draw(&mut buf, cols, screen_rows)?;
-            buf.extend_from_slice(b"\x1b[?2026l");
         }
+        // The terminal is asked to show none of a frame until it has all of it.
+        // One write is not enough: over ssh it arrives in pieces, and a screen
+        // that was cleared in one and drawn in the next blinks.
+        buf.splice(0..0, *b"\x1b[?2026h");
+        buf.extend_from_slice(b"\x1b[?2026l");
         out.write_all(&buf)?;
         out.flush()?;
         buf.clear();
@@ -775,15 +837,28 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             Tick::Changed => {
                 busy = true;
                 pane_dirty = true;
+                let before = places(&rows, &vis);
                 rows = frame.screen.rows();
+                frame.relisted(&rows, &before, frame.sel);
+                // Reading them took time that nothing moved in.
+                last = Instant::now();
                 continue;
             }
             Tick::Retarget => {
                 busy = true;
                 pane_dirty = true;
                 canvas_at = None;
+                let before = places(&rows, &vis);
+                let (tab, sel) = (frame.tab, frame.sel);
+                let (top, pane_top) = (frame.top, frame.pane_top);
                 rows = frame.screen.rows();
                 frame.retarget(&rows);
+                // The same list in another order is not a list just opened.
+                if frame.tab == tab && before.get(sel).copied().flatten().is_some() {
+                    (frame.top, frame.pane_top) = (top, pane_top);
+                    frame.relisted(&rows, &before, sel);
+                }
+                last = Instant::now();
                 continue;
             }
         }
@@ -794,7 +869,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         // total: every single-key action firing while you tried to type.
         keys.typing(typing);
 
-        let animating = frame.reticle.moving() || frame.side_reticle.moving();
+        let animating =
+            frame.reticle.moving() || frame.side_reticle.moving() || frame.glide.is_some();
         let timeout = poll_timeout(animating || busy, wake);
         busy = false;
 
@@ -1196,6 +1272,9 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             let dt = now.duration_since(last);
             frame.reticle.step(dt);
             frame.side_reticle.step(dt);
+            if frame.glide.as_mut().is_some_and(|g| !g.step(dt)) {
+                frame.glide = None;
+            }
         }
         last = now;
 
@@ -1529,6 +1608,8 @@ fn tab_strip(tabs: &Tabs, cols: u16, focused: bool) -> String {
 struct View<'a> {
     /// First column of this region.
     x0: u16,
+    /// The column after its last.
+    left: u16,
     top: usize,
     sel: usize,
     /// `None` when another region has focus -- the list keeps its band, dimmer,
@@ -1536,6 +1617,20 @@ struct View<'a> {
     reticle: Option<&'a Reticle>,
     /// False under a text box, which a picture would be drawn over.
     pictures: bool,
+    /// How the row at each position is drawn, when some are changing places.
+    lifts: &'a [Option<Lift>],
+    /// The position the brackets are on.
+    marks: usize,
+}
+
+/// The bytes last written for each row of each region, by its first cell. A row
+/// that has not changed is not sent again: the brackets closing on one row sent
+/// every other one sixty times a second. Cleared whenever the screen is.
+type Painted = HashMap<(u16, u16), Vec<u8>>;
+
+/// What is listed at each position of the visible list.
+fn places(rows: &[Row], vis: &[usize]) -> Places {
+    vis.iter().map(|&r| rows[r].id).collect()
 }
 
 /// One row: reticle room, then marker, label, detail — and the badges pinned
@@ -1549,16 +1644,19 @@ fn draw_rows(
     rows: &[Row],
     vis: &[usize],
     view: &View,
-    left: u16,
     y0: u16,
     height: usize,
+    painted: &mut Painted,
 ) -> io::Result<()> {
     let View {
         x0,
+        left,
         top,
         sel,
         reticle,
         pictures,
+        lifts,
+        marks,
     } = *view;
     // `x0` is where this region starts and `left` where it ends, so one
     // function draws the narrow column, the full width, or the right-hand list
@@ -1577,18 +1675,22 @@ fn draw_rows(
         let y = y0 + i as u16;
         let row = vis.get(top + i).map(|&r| &rows[r]);
         let picked = top + i == sel && row.is_some_and(|r| r.selectable);
-        queue!(out, cursor::MoveTo(x0, y))?;
-        if picked {
-            queue!(out, style::Print(format!("{band}{blank}\x1b[0m")))?;
-        } else {
-            queue!(out, style::Print(&blank))?;
+        let lift = lifts.get(top + i).copied().flatten();
+        let band = match lift {
+            _ if picked => Some(band.clone()),
+            Some(Lift::Over(share)) => Some(tint(info.fg, info.bg, 14 * share / 100)),
+            _ => None,
+        };
+        let mut whole: Vec<u8> = Vec::new();
+        queue!(whole, cursor::MoveTo(x0, y))?;
+        match &band {
+            Some(band) => queue!(whole, style::Print(format!("{band}{blank}\x1b[0m")))?,
+            None => queue!(whole, style::Print(&blank))?,
         }
-        let Some(row) = row else {
+        let Some(row) = row.filter(|r| r.selectable || !r.label.is_empty()) else {
+            send(out, painted, (x0, y), whole)?;
             continue;
         };
-        if !row.selectable && row.label.is_empty() {
-            continue;
-        }
 
         // The label's column never depends on the reticle -- only the brackets
         // move. See the note in reticle.rs.
@@ -1692,7 +1794,7 @@ fn draw_rows(
             queue!(line, cursor::MoveTo(bx, y), style::Print(fg(color, badge)))?;
         }
 
-        if let Some(r) = reticle.filter(|r| r.row() == top + i && row.selectable) {
+        if let Some(r) = reticle.filter(|_| marks == top + i && row.selectable) {
             let spread = r.spread();
             let open = indent.saturating_sub(spread + 1).max(x0);
             // Held at the last free cell rather than dropped when the spread
@@ -1709,12 +1811,13 @@ fn draw_rows(
             }
         }
 
-        if picked {
-            out.write_all(&on_band(&line, &band))?;
-        } else {
-            out.write_all(&line)?;
+        match &band {
+            Some(band) => whole.extend(on_band(&line, band)),
+            None if lift == Some(Lift::Under) => whole.extend(sunk(&line)),
+            None => whole.extend_from_slice(&line),
         }
         line.clear();
+        send(out, painted, (x0, y), whole)?;
     }
     if crate::image::supported() {
         out.write_all(&crate::image::sync(x0, left, &want))?;
@@ -1743,10 +1846,53 @@ pub(crate) fn indent(row: &Row) -> u16 {
 /// The bright one is the colour theme-tui's contact sheet puts behind the font
 /// that is picked (`theme::selection`), because the two share a screen.
 fn band(fg: [u8; 3], bg: [u8; 3], focused: bool) -> String {
-    let pct: u32 = if focused { 18 } else { 9 };
+    tint(fg, bg, if focused { 18 } else { 9 })
+}
+
+/// The background, `pct` of the way to the foreground.
+fn tint(fg: [u8; 3], bg: [u8; 3], pct: u32) -> String {
     let [r, g, b] =
         std::array::from_fn(|i| (u32::from(fg[i]) * pct + u32::from(bg[i]) * (100 - pct)) / 100);
     format!("\x1b[48;2;{r};{g};{b}m")
+}
+
+/// Write a row, unless it is what is there.
+fn send(
+    out: &mut impl Write,
+    painted: &mut Painted,
+    at: (u16, u16),
+    row: Vec<u8>,
+) -> io::Result<()> {
+    if painted.get(&at) != Some(&row) {
+        out.write_all(&row)?;
+        painted.insert(at, row);
+    }
+    Ok(())
+}
+
+/// `line` in one dim grey, for a row others are passing over. Every colour and
+/// every weight in it becomes that one; where it is drawn stays.
+fn sunk(line: &[u8]) -> Vec<u8> {
+    const GREY: &[u8] = b"\x1b[0;38;5;239m";
+    let mut out = Vec::from(GREY);
+    let mut rest = line;
+    while let Some(at) = rest.windows(2).position(|w| w == b"\x1b[") {
+        let params = &rest[at + 2..];
+        let Some(len) = params.iter().position(|b| (0x40..=0x7e).contains(b)) else {
+            break;
+        };
+        let (seen, after) = rest.split_at(at + 2 + len + 1);
+        if params[len] == b'm' {
+            out.extend_from_slice(&rest[..at]);
+            out.extend_from_slice(GREY);
+        } else {
+            out.extend_from_slice(seen);
+        }
+        rest = after;
+    }
+    out.extend_from_slice(rest);
+    out.extend_from_slice(b"\x1b[0m");
+    out
 }
 
 /// `line` drawn on `band`, and everything reset after.
@@ -2108,13 +2254,22 @@ mod tests {
             let label = "x".repeat(full_label_cells(80) as usize + over);
             let view = View {
                 x0: 0,
+                left: 80,
                 top: 0,
                 sel: 1,
                 reticle: None,
                 pictures: false,
+                lifts: &[],
+                marks: 0,
             };
             let mut out = Vec::new();
-            draw_rows(&mut out, &[Row::leaf(label)], &[0], &view, 80, 0, 1).unwrap();
+            let mut painted = super::Painted::new();
+            let rows = [Row::leaf(label)];
+            draw_rows(&mut out, &rows, &[0], &view, 0, 1, &mut painted).unwrap();
+            // Nothing about it changed, so it is not sent again.
+            let mut again = Vec::new();
+            draw_rows(&mut again, &rows, &[0], &view, 0, 1, &mut painted).unwrap();
+            assert!(again.is_empty());
             assert_eq!(String::from_utf8(out).unwrap().contains('\u{2026}'), cut);
         }
     }

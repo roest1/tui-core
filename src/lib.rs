@@ -14,6 +14,7 @@ pub mod app;
 pub mod canvas;
 mod columns;
 pub mod filter;
+mod glide;
 pub mod host;
 pub mod image;
 pub mod nav;

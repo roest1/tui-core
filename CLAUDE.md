@@ -11,7 +11,7 @@ were; trim them here.
   `nav` (the keymap), `columns` (how the width is divided, and what `<` and `>` do to it), `reticle` (the animated brackets), `screen` (what a
   screen provides), `host` (a screen that is several screens — the tab strip's
   other half), `textbox` (the bordered editor `Flow::Edit` opens), `width` (how many CELLS a string occupies), `app` (the loop),
-  `image` (pictures, by kitty's graphics protocol, in the pane and on rows), `canvas` (a
+  `glide` (rows changing places), `image` (pictures, by kitty's graphics protocol, in the pane and on rows), `canvas` (a
   pane another program draws into), `filter` (what
   `/` narrows a list to), `probe` (asks the terminal for its cell size, its colors,
   whether it speaks kitty's graphics protocol, and whether a symbol with U+FE0F, such as 🛡️,
@@ -87,6 +87,18 @@ were; trim them here.
   (`canvas::is_picture`). `probe` keeps the terminal's name and attributes so the program
   behind a canvas can be told them; a question sent to the terminal while the loop runs is
   answered as keystrokes.
+- **Every frame is held until it is whole** (`?2026`, at the end of the draw in `app`). One
+  write is not one arrival: over ssh a frame comes in pieces, and the piece that cleared the
+  screen was shown before the one that filled it. Nothing may write its own `?2026l` inside
+  one, which would end it early.
+- **A row is sent when it differs from what is there** (`Painted`). The brackets closing on
+  one row sent all the others sixty times a second, over 300 KB/s of them. Whatever clears
+  the screen or draws over the list clears `Painted` too.
+- **Rows with an id are seen changing places** (`Row::moves_as`, `glide`), and only when
+  `tick` brought the new order: after a key, the list is what the key asked for. Every step
+  is the whole list in some order, because rows on a terminal cannot overlap. The cursor is
+  the screen's: `Tick::Changed` leaves it on its line, `Tick::Retarget` sends it along. With
+  the keys in the pane it goes with its row either way.
 - **The two redraws are deliberate.** `app` redraws the row list per frame and
   the right-hand pane only when the *selection* changes, because a pane
   redraw is a full-screen clear and repaint. At 60fps that is megabytes a

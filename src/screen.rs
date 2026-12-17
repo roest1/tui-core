@@ -53,6 +53,8 @@ pub struct Row {
     pub whole: Option<Arc<str>>,
     /// See `Row::spare`.
     pub spare: &'static [&'static [usize]],
+    /// See `Row::moves_as`.
+    pub id: Option<u64>,
 }
 
 impl Row {
@@ -78,6 +80,7 @@ impl Row {
             picture: None,
             whole: None,
             spare: &[],
+            id: None,
         }
     }
 
@@ -116,6 +119,17 @@ impl Row {
     /// table of branches with no names in it.
     pub fn spare(mut self, columns: &'static [&'static [usize]]) -> Self {
         self.spare = columns;
+        self
+    }
+
+    /// What this row is, whatever it says and wherever it is listed.
+    ///
+    /// With it, a `tick` that answers `Changed` or `Retarget` with the rows in
+    /// another order is shown as rows passing each other, and a `Retarget`
+    /// leaves the list scrolled where it was. Give each row of a list that
+    /// sorts itself its own, and the others none.
+    pub fn moves_as(mut self, id: u64) -> Self {
+        self.id = Some(id);
         self
     }
 

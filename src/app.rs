@@ -1174,7 +1174,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     }
                     vis = crate::filter::visible(&rows, &frame.filter);
                     // Land on the match, not on the heading above it.
-                    frame.sel = crate::filter::first_leaf(&rows, &vis);
+                    frame.sel = crate::filter::first_found(&rows, &vis, &frame.filter);
                 } else {
                     // Arrows move through the filtered list without leaving
                     // the field: type a bit, arrow down, enter.

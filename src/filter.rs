@@ -68,6 +68,20 @@ pub fn first_leaf(rows: &[Row], vis: &[usize]) -> usize {
         .unwrap_or(0)
 }
 
+/// Where the cursor goes as something is typed: the first row that has it
+/// itself, and not one that is listed because its group does. In a program
+/// found by its name that was the shell it was started from, and the next key
+/// would have been about the shell.
+pub(crate) fn first_found(rows: &[Row], vis: &[usize], typed: &str) -> usize {
+    let terms = read(typed, &keys(rows));
+    let found = |&i: &usize| {
+        let text = says(&rows[i]);
+        !rows[i].group && terms.iter().all(|t| t.met(&rows[i], &text))
+    };
+    let at = vis.iter().position(found);
+    at.unwrap_or_else(|| first_leaf(rows, vis))
+}
+
 /// Lowercased a character at a time, so both sides of the comparison fold the
 /// same way whatever surrounds a letter.
 fn fold(s: &str) -> String {
@@ -441,6 +455,26 @@ mod tests {
             leaf("feat/github-tui", "the root screen"),
             Row::spacer(),
         ]
+    }
+
+    #[test]
+    fn the_cursor_goes_to_what_was_found_itself() {
+        let mut group = Row::leaf("train.py");
+        (group.group, group.expanded) = (true, true);
+        let under = |name: &str| {
+            let mut row = Row::leaf(name).field("pid", "1");
+            row.depth = 1;
+            row
+        };
+        let rows = [group, under("bash"), under("train.py")];
+        let at = |typed: &str| {
+            let vis = visible(&rows, typed);
+            vis[first_found(&rows, &vis, typed)]
+        };
+        assert_eq!(visible(&rows, "train"), [0, 1, 2]);
+        assert_eq!(at("train"), 2);
+        // Found by what it is in and what it is, so by neither alone.
+        assert_eq!(at("train bash"), 1);
     }
 
     #[test]

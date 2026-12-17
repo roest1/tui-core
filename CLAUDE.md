@@ -144,6 +144,10 @@ were; trim them here.
   are in another order, and the wrong one would be left open. It opens and closes them itself
   (`Screen::searched`), and the cursor is found again by `Row::moves_as`.
 
+  **The cursor lands on a row that matches by itself** (`first_found`). A group found by its
+  name brings all its rows, and the first of them was the shell a program was started from,
+  one key away from being ended.
+
   **A screen can be told what is left** (`Screen::narrowed`), and has to ask if it acts on
   more than one row. "Tick all" over a list narrowed to one ticked all five.
 

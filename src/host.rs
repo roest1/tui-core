@@ -167,6 +167,10 @@ impl Screen for Host {
         self.current().folds()
     }
 
+    fn searched(&mut self, on: bool, keep: Option<usize>) -> bool {
+        self.current().searched(on, keep)
+    }
+
     fn narrowed(&mut self, left: Option<&[usize]>) -> bool {
         self.current().narrowed(left)
     }
@@ -505,6 +509,9 @@ mod tests {
             fn folds(&mut self) -> Vec<&mut bool> {
                 vec![&mut self.1]
             }
+            fn searched(&mut self, on: bool, _: Option<usize>) -> bool {
+                on
+            }
             fn narrowed(&mut self, left: Option<&[usize]>) -> bool {
                 left.is_some()
             }
@@ -547,6 +554,7 @@ mod tests {
         assert!(h.canvas().is_none());
         assert!(h.folds().is_empty());
         assert!(!h.narrowed(Some(&[])));
+        assert!(!h.searched(true, None));
         assert!(h.name().ends_with("Fake"), "{}", h.name());
 
         h.on_action(Action::NextTab, 0);
@@ -569,6 +577,7 @@ mod tests {
         assert!(h.canvas().is_some());
         assert_eq!(h.folds().len(), 1);
         assert!(h.narrowed(Some(&[])));
+        assert!(h.searched(true, None));
         assert!(h.name().ends_with("Wide"), "{}", h.name());
     }
 

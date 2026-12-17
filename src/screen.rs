@@ -415,6 +415,19 @@ pub trait Screen {
         Vec::new()
     }
 
+    /// `folds`, for a list that sorts itself: its groups are not in the same
+    /// order when the filter goes as when it came, so `app` cannot put them
+    /// back by counting.
+    ///
+    /// With `on`, show every group open until told otherwise, and answer true.
+    /// Without it, show them as they were, but for the ones `keep` is in: that
+    /// row was looked for and found. Its rows are read again after either, and
+    /// need a `Row::moves_as` for the cursor to find its way back. Default:
+    /// false, and `folds` is asked.
+    fn searched(&mut self, _on: bool, _keep: Option<usize>) -> bool {
+        false
+    }
+
     /// Told which of its rows `/` has left, or `None` for all of them.
     ///
     /// For a screen that acts on more than the row under the cursor: `all` is

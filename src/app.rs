@@ -212,6 +212,12 @@ impl Frame {
         if self.folded.contains_key(&self.tab) {
             return;
         }
+        if self.screen.searched(true, None) {
+            // No flags of ours to put back.
+            self.folded.insert(self.tab, Vec::new());
+            *rows = self.screen.rows();
+            return;
+        }
         let folds = self.screen.folds();
         if folds.is_empty() {
             return;
@@ -231,6 +237,13 @@ impl Frame {
         let Some(mut was) = self.folded.remove(&self.tab) else {
             return keep;
         };
+        if was.is_empty() {
+            let id = keep.and_then(|row| rows.get(row)?.id);
+            self.screen.searched(false, keep);
+            *rows = self.screen.rows();
+            let found = id.and_then(|id| rows.iter().position(|r| r.id == Some(id)));
+            return found.or(keep);
+        }
         let place = keep.map(|row| Place::of(rows, row));
         if let Some(open) = place
             .as_ref()

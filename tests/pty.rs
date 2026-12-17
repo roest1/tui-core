@@ -224,6 +224,10 @@ const CHECKS: &[(&str, Check)] = &[
     ("filters_put_away_stay_away", filters_put_away_stay_away),
     ("a_frame_is_shown_whole", a_frame_is_shown_whole),
     (
+        "a_search_survives_a_list_that_sorts_itself",
+        a_search_survives_a_list_that_sorts_itself,
+    ),
+    (
         "rows_pass_a_cursor_that_stays_put",
         rows_pass_a_cursor_that_stays_put,
     ),
@@ -641,6 +645,30 @@ fn a_frame_is_shown_whole() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Two closed teams. What is looked for is in the second, which is the first by
+/// the time the filter goes: it is that one that stays open, and not whichever
+/// is second then. Given up in the field, everything is closed again.
+fn a_search_survives_a_list_that_sorts_itself() -> Result<(), String> {
+    let mut t = Term::open("teams", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("\u{25b8} blue"))?;
+    t.send("/blue-2")?;
+    t.wait("what was in a closed team", |t| {
+        t.shows("[ blue-2 ]") && !t.shows("red")
+    })?;
+    t.send("\x1b")?;
+    t.wait("both teams closed again", |t| {
+        t.shows("\u{25b8} red") && t.shows("\u{25b8} blue") && !t.shows("blue-2")
+    })?;
+    t.send("/blue-2\r")?;
+    t.wait("the filter kept", |t| t.footer().contains("filtering on"))?;
+    t.send("m")?;
+    t.wait("the teams to change places", |t| t.shows("swapped"))?;
+    t.send("\x1b")?;
+    t.wait("the cursor still on it", |t| {
+        t.shows("[ blue-2 ]") && t.shows("\u{25be} blue") && t.shows("\u{25b8} red")
+    })
 }
 
 /// car-30 goes from far below to the top. The cursor stays on the third line
@@ -1530,6 +1558,7 @@ fn show(which: &str) {
         "hostile" => Box::new(Hostile { took: None }),
         "jumper" => Box::new(Jumper::default()),
         "race" => Box::new(Race::new()),
+        "teams" => Box::new(Teams::default()),
         "canvas" => Box::new(Drawn::new()),
         "emoji" => Box::new(Emoji),
         "long" => Box::new(Plain::named(
@@ -1900,6 +1929,75 @@ impl Screen for Race {
             _ => return Flow::Continue,
         }
         Flow::Dirty
+    }
+}
+
+/// Two groups of three that change places when asked to.
+#[derive(Default)]
+struct Teams {
+    swapped: bool,
+    asked: bool,
+    searched: bool,
+    open: [bool; 2],
+    shown: Vec<(usize, u64)>,
+    on: (usize, u64),
+}
+
+impl Screen for Teams {
+    fn title(&self) -> String {
+        if self.swapped { "swapped" } else { "teams" }.into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        self.shown.clear();
+        for team in if self.swapped { [1, 0] } else { [0, 1] } {
+            let name = ["red", "blue"][team];
+            let open = self.searched || self.open[team];
+            let mut head = Row::leaf(name).moves_as(team as u64 * 10);
+            (head.group, head.expanded) = (true, open);
+            rows.push(head);
+            self.shown.push((team, 0));
+            for car in (1..4).filter(|_| open) {
+                let mut row = Row::leaf(format!("{name}-{car}")).moves_as(team as u64 * 10 + car);
+                row.depth = 1;
+                rows.push(row);
+                self.shown.push((team, car));
+            }
+        }
+        rows
+    }
+    fn footer(&self) -> String {
+        "teams".into()
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane::default()
+    }
+    fn focus(&mut self, sel: usize) {
+        self.on = self.shown[sel];
+    }
+    fn initial_sel(&self) -> usize {
+        self.shown.iter().position(|&s| s == self.on).unwrap_or(0)
+    }
+    fn searched(&mut self, on: bool, keep: Option<usize>) -> bool {
+        self.searched = on;
+        if let Some(row) = keep {
+            self.open[self.shown[row].0] = true;
+        }
+        true
+    }
+    fn tick(&mut self) -> Tick {
+        if std::mem::take(&mut self.asked) {
+            self.swapped = true;
+            return Tick::Retarget;
+        }
+        Tick::Idle
+    }
+    fn on_action(&mut self, action: Action, _: usize) -> Flow {
+        if action == Action::Key('m') {
+            self.asked = true;
+            return Flow::Dirty;
+        }
+        Flow::Continue
     }
 }
 

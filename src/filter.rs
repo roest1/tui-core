@@ -18,13 +18,24 @@
 //! Without ranking, a subsequence match is worse than useless on short lists --
 //! `rb` matching `README` via r…b is noise you cannot sort out of the way.
 //!
+//! ## `author:mika`
+//!
+//! A row can say what it is in named fields (`Row::field`), and a list whose
+//! rows do is asked the way GitHub's own search box is: `author:mika tide`.
+//! Every word has to match, in any order; a comma inside a field is OR
+//! (`label:bug,docs`); a `-` in front turns one round (`-is:draft`); quotes hold
+//! a space (`label:"good first issue"`). A name no row has a field of is text
+//! like any other, so there is no query that is an error.
+//!
+//! A list with no fields is looked through for exactly what was typed. Those are
+//! the diffs and the logs, where `-1`, `"` and `x: u32` are what is being looked
+//! for.
+//!
 //! ## Why it lives in the framework
 //!
 //! Because then every screen already has it. `app` filters the rows a screen
-//! returned; the screen is never told. That is the same trade `Tick::Wake` and
-//! directional focus made, and it is why Actions, Branches, Orgs and the
-//! account screens gained filtering in the commit that added this without one
-//! line changing in any of them.
+//! returned; what the screen may add is its fields, which groups it can open
+//! (`Screen::folds`), and what it makes of being told (`Screen::narrowed`).
 //!
 //! ## Trees
 //!
@@ -57,13 +68,6 @@ pub fn first_leaf(rows: &[Row], vis: &[usize]) -> usize {
         .unwrap_or(0)
 }
 
-/// Does this row match? Label and detail together, since a PR's author and a
-/// branch's subject are both things you would type. As they are read, without
-/// their colors: `38` and `m` are in every colored row there is.
-pub fn matches(row: &Row, needle: &str) -> bool {
-    matches_folded(row, &fold(needle))
-}
-
 /// Lowercased a character at a time, so both sides of the comparison fold the
 /// same way whatever surrounds a letter.
 fn fold(s: &str) -> String {
@@ -75,57 +79,199 @@ fn fold(s: &str) -> String {
     s.chars().flat_map(char::to_lowercase).collect()
 }
 
-/// The rows a group owns: those after it at a greater depth, up to the next
-/// row at its own depth or less.
-fn owned(rows: &[Row], i: usize) -> impl Iterator<Item = usize> + '_ {
-    (i + 1..rows.len()).take_while(move |&j| rows[j].depth > rows[i].depth)
+/// The names of the fields these rows have, as they come.
+fn keys(rows: &[Row]) -> Vec<&'static str> {
+    let mut keys = Vec::new();
+    for (key, _) in rows.iter().flat_map(|r| &r.fields) {
+        if !keys.contains(key) {
+            keys.push(*key);
+        }
+    }
+    keys
 }
 
-/// `matches`, for a needle that is ALREADY folded -- so a whole list is
-/// compared against one folding of what was typed rather than one per row.
-fn matches_folded(row: &Row, needle: &str) -> bool {
-    if needle.is_empty() {
-        return true;
+/// One thing a row has to say, or with `not`, has not to.
+struct Term {
+    not: bool,
+    /// The field to look in. `None` is anywhere.
+    key: Option<&'static str>,
+    /// Any of these will do. Folded.
+    any: Vec<String>,
+}
+
+impl Term {
+    fn met(&self, row: &Row, text: &str) -> bool {
+        let found = match self.key {
+            None => self.any.iter().any(|a| text.contains(a)),
+            Some(key) => row.fields.iter().any(|(k, value)| {
+                let value = fold(value);
+                *k == key && self.any.iter().any(|a| value.contains(a))
+            }),
+        };
+        found != self.not
     }
-    let label = row.whole.as_deref().unwrap_or(&row.label);
-    let detail = row.detail.as_deref().unwrap_or_default();
-    fold(&unstyled(&format!("{label} {detail}"))).contains(needle)
+}
+
+/// What was typed, read once for the whole list.
+fn read(typed: &str, keys: &[&'static str]) -> Vec<Term> {
+    if keys.is_empty() {
+        return vec![Term {
+            not: false,
+            key: None,
+            any: vec![fold(typed)],
+        }];
+    }
+    let mut terms = Vec::new();
+    for word in words(typed, keys) {
+        let (not, body) = minus(&word);
+        let (key, any) = match keyed(body, keys) {
+            Some((key, value)) => (
+                Some(key),
+                value.split(|&c| c == (',', false)).map(plain).collect(),
+            ),
+            None => (None, vec![plain(body).trim_end_matches(',').to_string()]),
+        };
+        // `author:` with nothing after it yet asks for nothing yet, so the list
+        // is not emptied on the way to the name.
+        let any: Vec<String> = any.into_iter().filter(|a| !a.is_empty()).collect();
+        if !any.is_empty() {
+            terms.push(Term { not, key, any });
+        }
+    }
+    terms
+}
+
+/// A character, and whether it was inside quotes, where nothing is special.
+type Typed = (char, bool);
+
+/// `typed` at its spaces, the quotes gone. A comma with a field after it is
+/// another word as well: `author:mika,label:bug` says two things.
+fn words(typed: &str, keys: &[&'static str]) -> Vec<Vec<Typed>> {
+    let mut quoted = false;
+    let mut chars: Vec<Typed> = Vec::new();
+    for c in typed.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            c => chars.push((c, quoted)),
+        }
+    }
+    let mut out = Vec::new();
+    for word in chars.split(|&(c, quoted)| c.is_whitespace() && !quoted) {
+        let mut from = 0;
+        for at in 0..word.len() {
+            if word[at] == (',', false) && keyed(minus(&word[at + 1..]).1, keys).is_some() {
+                out.push(word[from..at].to_vec());
+                from = at + 1;
+            }
+        }
+        out.push(word[from..].to_vec());
+    }
+    out
+}
+
+fn plain(word: &[Typed]) -> String {
+    fold(&word.iter().map(|(c, _)| c).collect::<String>())
+}
+
+fn minus(word: &[Typed]) -> (bool, &[Typed]) {
+    match word {
+        [('-', false), rest @ ..] if !rest.is_empty() => (true, rest),
+        _ => (false, word),
+    }
+}
+
+/// `author:mika` as its field and what it is asked to be.
+fn keyed<'a>(word: &'a [Typed], keys: &[&'static str]) -> Option<(&'static str, &'a [Typed])> {
+    let colon = word.iter().position(|&c| c == (':', false))?;
+    let name = plain(&word[..colon]);
+    let key = keys.iter().find(|k| **k == name)?;
+    Some((key, &word[colon + 1..]))
+}
+
+/// Everything a row says, folded: its label, its detail, its badges, and what
+/// its fields hold. As it is read, without its colors: `38` and `m` are in
+/// every colored row there is.
+///
+/// A field is on a line of its own, so no two run together into a match. One
+/// that starts with `@` is another name for something, found by its field only.
+fn says(row: &Row) -> String {
+    let mut text = String::from(row.whole.as_deref().unwrap_or(&row.label));
+    for part in row.detail.iter().chain(row.badges.iter().map(|(b, _)| b)) {
+        text.push(' ');
+        text.push_str(part);
+    }
+    for (_, value) in row.fields.iter().filter(|(_, v)| !v.starts_with('@')) {
+        text.push('\n');
+        text.push_str(value);
+    }
+    fold(&unstyled(&text))
+}
+
+/// The rows a group owns: those after it at a greater depth, up to the next
+/// row at its own depth or less.
+fn owned(rows: &[Row], i: usize) -> std::ops::Range<usize> {
+    let n = rows[i + 1..]
+        .iter()
+        .take_while(|r| r.depth > rows[i].depth)
+        .count();
+    i + 1..i + 1 + n
 }
 
 /// Indices of the rows to draw, in the order the screen gave them.
 ///
 /// With an empty filter this is every row, which is what keeps the unfiltered
 /// path identical to not having a filter at all.
-pub fn visible(rows: &[Row], needle: &str) -> Vec<usize> {
-    if needle.is_empty() {
+pub fn visible(rows: &[Row], typed: &str) -> Vec<usize> {
+    if typed.is_empty() {
         return (0..rows.len()).collect();
     }
-    let needle = fold(needle);
+    let terms = read(typed, &keys(rows));
+    let met = |row: &Row, text: &str| terms.iter().all(|t| t.met(row, text));
+    // The names of the groups a row is in count as the row's own: typing the
+    // name of a group asks for what is in it, and `public tide` for the one
+    // there. Without it a heading came back alone, open and empty, and `enter`
+    // on it closed it.
+    let mut under: Vec<(u16, String)> = Vec::new();
     // The line the last row was a piece of, and whether it matched. Looked at
     // once and not once a piece: this runs on every frame, and a minified file
     // is one line in thousands of them.
     let mut line: Option<(&Arc<str>, bool)> = None;
-    let mut keep: Vec<bool> = rows
-        .iter()
-        .map(|r| {
-            let Some(whole) = r.whole.as_ref().filter(|_| r.detail.is_none()) else {
-                return r.selectable && matches_folded(r, &needle);
-            };
-            let found = match line {
-                Some((last, found)) if Arc::ptr_eq(last, whole) => found,
-                _ => matches_folded(r, &needle),
-            };
-            line = Some((whole, found));
-            r.selectable && found
-        })
-        .collect();
-    // A group whose own NAME matched brings everything under it, because that
-    // is what typing the name of a group means. Without this the heading came
-    // back alone, open and empty, and `enter` on it closed it.
+    let mut keep: Vec<bool> = Vec::with_capacity(rows.len());
+    for r in rows {
+        under.retain(|(depth, _)| *depth < r.depth);
+        if r.group {
+            let name = fold(&unstyled(&r.label));
+            under.push((r.depth, name));
+            let names: Vec<&str> = under.iter().map(|(_, n)| n.as_str()).collect();
+            // Asked for by name, and not merely left over by a `-`.
+            let asked = terms.iter().any(|t| t.key.is_none() && !t.not);
+            keep.push(r.selectable && asked && met(r, &names.join("\n")));
+            continue;
+        }
+        let whole = r.whole.as_ref().filter(|_| r.detail.is_none());
+        let found = match (line, whole) {
+            (Some((last, found)), Some(whole)) if Arc::ptr_eq(last, whole) => found,
+            _ => {
+                let mut text = says(r);
+                for (_, name) in &under {
+                    text.push('\n');
+                    text.push_str(name);
+                }
+                met(r, &text)
+            }
+        };
+        line = whole.map(|whole| (whole, found));
+        keep.push(r.selectable && found);
+    }
+    // What a heading says BESIDE its name counts for what is under it too, but
+    // only where nothing there matched without: a folder's heading names
+    // everybody with a repository in it, and looking for one of them is not
+    // asking for the rest.
     for i in 0..rows.len() {
-        if rows[i].group && keep[i] {
-            for j in owned(rows, i) {
-                keep[j] = true;
+        if rows[i].group && !keep[i] && !owned(rows, i).any(|j| keep[j]) {
+            let head = says(&rows[i]);
+            for j in owned(rows, i).filter(|&j| rows[j].selectable) {
+                keep[j] = met(&rows[j], &format!("{}\n{head}", says(&rows[j])));
             }
         }
     }
@@ -152,6 +298,122 @@ pub fn visible(rows: &[Row], needle: &str) -> Vec<usize> {
     (0..rows.len())
         .filter(|&i| keep[i] && (rows[i].selectable || rows[i].group))
         .collect()
+}
+
+/// How many of the list's rows are left, and of how many. Headings are not
+/// counted, and a list with no fields has no count: it is lines of text.
+pub(crate) fn counted(rows: &[Row], vis: &[usize]) -> Option<(usize, usize)> {
+    let leaf = |r: &Row| r.selectable && !r.group;
+    rows.iter().any(|r| !r.fields.is_empty()).then(|| {
+        (
+            vis.iter().filter(|&&i| leaf(&rows[i])).count(),
+            rows.iter().filter(|r| leaf(r)).count(),
+        )
+    })
+}
+
+/// What the last word could go on to be: all of what was typed with it filled
+/// in, and the part to show. The names of the fields, or what one of them holds.
+pub(crate) fn completions(rows: &[Row], typed: &str) -> Vec<(String, String)> {
+    let keys = keys(rows);
+    // Where the last word starts, and the last thing in it after a comma.
+    let (mut word, mut part, mut quoted) = (0, 0, false);
+    for (i, c) in typed.char_indices() {
+        if c == '"' {
+            quoted = !quoted;
+        } else if !quoted && c.is_whitespace() {
+            word = i + c.len_utf8();
+            part = word;
+        } else if !quoted && c == ',' {
+            part = i + 1;
+        }
+    }
+    let last = |from: usize| words(&typed[from..], &keys).pop().unwrap_or_default();
+    let (whole, piece) = (last(word), last(part));
+    // `label:bug`, or the `do` of `label:bug,do`.
+    let asked = match keyed(minus(&piece).1, &keys) {
+        Some((key, value)) => {
+            let colon = typed[part..].find(':').unwrap_or(0);
+            Some((key, plain(value), part + colon + 1))
+        }
+        None => keyed(minus(&whole).1, &keys).map(|(key, _)| (key, plain(&piece), part)),
+    };
+    let Some((key, sought, from)) = asked else {
+        let name = typed[word..].strip_prefix('-').unwrap_or(&typed[word..]);
+        let before = &typed[..typed.len() - name.len()];
+        let name = fold(name);
+        return keys
+            .iter()
+            .filter(|k| k.starts_with(&name))
+            .map(|k| (format!("{before}{k}:"), format!("{k}:")))
+            .collect();
+    };
+    let mut values: Vec<&str> = Vec::new();
+    for (_, v) in rows.iter().flat_map(|r| &r.fields).filter(|f| f.0 == key) {
+        let folded = fold(v);
+        if folded.contains(&sought) && folded != sought && !values.contains(&v.as_str()) {
+            values.push(v);
+        }
+    }
+    values.sort_by_key(|v| !fold(v).starts_with(&sought));
+    values
+        .into_iter()
+        .map(|v| {
+            let spaced = v.contains(|c: char| c.is_whitespace() || c == ',');
+            let quote = if spaced { "\"" } else { "" };
+            let filled = format!("{}{quote}{v}{quote}", &typed[..from]);
+            (filled, v.to_string())
+        })
+        .collect()
+}
+
+/// Where a row is in a list whose groups open and close: by the group it is in
+/// or after, which stays where it is among the groups.
+pub(crate) struct Place {
+    group: Option<usize>,
+    inside: bool,
+    by: usize,
+}
+
+impl Place {
+    pub(crate) fn of(rows: &[Row], row: usize) -> Self {
+        let heads = (0..rows.len().min(row + 1)).filter(|&i| rows[i].group);
+        let Some(head) = heads.clone().next_back() else {
+            return Self {
+                group: None,
+                inside: false,
+                by: row,
+            };
+        };
+        let held = owned(rows, head).len();
+        let by = row - head;
+        Self {
+            group: Some(heads.count() - 1),
+            inside: by <= held,
+            by: if by <= held { by } else { by - held },
+        }
+    }
+
+    /// The group that has to be open for the row to be listed.
+    pub(crate) fn needs(&self) -> Option<usize> {
+        self.group.filter(|_| self.inside && self.by > 0)
+    }
+
+    pub(crate) fn row(&self, rows: &[Row]) -> usize {
+        let at = match self.group {
+            None => self.by,
+            Some(g) => {
+                let head = (0..rows.len()).filter(|&i| rows[i].group).nth(g);
+                let Some(head) = head else { return 0 };
+                let held = owned(rows, head).len();
+                match self.inside {
+                    true => head + self.by.min(held),
+                    false => head + held + self.by,
+                }
+            }
+        };
+        at.min(rows.len().saturating_sub(1))
+    }
 }
 
 #[cfg(test)]
@@ -362,5 +624,181 @@ mod tests {
     fn a_needle_longer_than_the_row_is_simply_no_match() {
         let rows = vec![Row::leaf("ab")];
         assert!(visible(&rows, "abcdef").is_empty());
+    }
+
+    fn pr(n: u32, title: &str, fields: &[(&'static str, &str)]) -> Row {
+        let mut row = Row::leaf(format!("#{n} {title}")).badged("\u{274c} fail", 1);
+        for (key, value) in fields {
+            row = row.field(key, *value);
+        }
+        row
+    }
+
+    fn prs() -> Vec<Row> {
+        vec![
+            pr(
+                1,
+                "Keep the beam level, always",
+                &[("author", "sam-dev"), ("author", "@me"), ("label", "bug")],
+            ),
+            pr(
+                2,
+                "Read tide tables",
+                &[("author", "mika-ito"), ("label", "good first issue")],
+            ),
+            pr(
+                3,
+                "Level the tide gauge",
+                &[("author", "mika-ito"), ("label", "docs"), ("is", "draft")],
+            ),
+        ]
+    }
+
+    fn found(typed: &str) -> Vec<usize> {
+        visible(&prs(), typed).iter().map(|i| i + 1).collect()
+    }
+
+    /// GitHub's own rules, since those are the ones people know.
+    #[test]
+    fn a_field_is_asked_for_by_name() {
+        for (typed, rows) in [
+            ("author:mika", &[2, 3][..]),
+            ("AUTHOR:Mika", &[2, 3]),
+            // Every word, in any order.
+            ("author:mika tide", &[2, 3]),
+            ("gauge author:mika level", &[3]),
+            ("level tide", &[3]),
+            // A comma is or, and a minus turns it round.
+            ("label:bug,docs", &[1, 3]),
+            ("-label:bug,docs", &[2]),
+            ("author:mika -is:draft", &[2]),
+            ("-tide", &[1]),
+            // Quotes hold a space.
+            ("label:\"first issue\"", &[2]),
+            ("\"beam level\"", &[1]),
+            ("\"level beam\"", &[]),
+            // Commas between two questions, for whoever types them.
+            ("author:mika,label:docs", &[3]),
+            ("author:mika, label:docs", &[3]),
+            ("tide, gauge", &[3]),
+            // Half typed is not yet asking for anything.
+            ("author:", &[1, 2, 3]),
+            ("author:mika label:", &[2, 3]),
+            // Not a field, so text. Nothing says it, and that is the answer.
+            ("autor:mika", &[]),
+            ("author:@me", &[1]),
+        ] {
+            assert_eq!(found(typed), rows, "{typed}");
+        }
+    }
+
+    /// A bare word finds what a field holds, and what a badge says, but `me` is
+    /// not in everything of yours.
+    #[test]
+    fn a_word_looks_in_all_a_row_says() {
+        assert_eq!(found("docs"), [3]);
+        assert_eq!(found("fail"), [1, 2, 3]);
+        assert!(found("me").is_empty());
+        // Two fields side by side do not make a word.
+        assert!(found("\"mika-ito docs\"").is_empty());
+    }
+
+    /// A list with no fields is lines of text, and code is full of what a query
+    /// is made of.
+    #[test]
+    fn a_list_without_fields_is_looked_in_for_what_was_typed() {
+        let rows = vec![
+            Row::leaf("-fn foo(x: u32, author: &str)"),
+            Row::leaf("let s = \"a b\";"),
+        ];
+        for (typed, at) in [("-fn", 0), ("x: u32,", 0), ("author: &", 0), ("\"a b\"", 1)] {
+            assert_eq!(visible(&rows, typed), vec![at], "{typed}");
+        }
+        assert!(visible(&rows, "foo fn").is_empty());
+        assert!(completions(&rows, "").is_empty());
+        assert_eq!(counted(&rows, &[0]), None);
+    }
+
+    /// The folder's heading says who has something in it. Looking for one of
+    /// them brought back everybody's.
+    #[test]
+    fn a_heading_brings_its_rows_only_when_none_matched() {
+        let mut head = Row::leaf("public").detail("sam-dev, BurntSushi \u{b7} 3 repos");
+        head.group = true;
+        head.expanded = true;
+        let repo = |name: &str, detail: &str, is: &str| {
+            let mut r = Row::leaf(name).detail(detail).field("is", is);
+            r.depth = 1;
+            r
+        };
+        let rows = vec![
+            head,
+            repo("lighthouse", "", "mine"),
+            repo("ripgrep", "BurntSushi/ripgrep", "theirs"),
+            repo("tide-clock", "", "mine"),
+        ];
+        assert_eq!(visible(&rows, "burnt"), [0, 2]);
+        assert_eq!(visible(&rows, "3 repos"), [0, 1, 2, 3]);
+        assert_eq!(visible(&rows, "public"), [0, 1, 2, 3]);
+        // The name of the folder and of something in it.
+        assert_eq!(visible(&rows, "public tide"), [0, 3]);
+        // What was turned away does not come back with the heading.
+        assert_eq!(visible(&rows, "repos -is:mine"), [0, 2]);
+        assert!(visible(&rows, "-is:mine,theirs").is_empty());
+    }
+
+    #[test]
+    fn the_last_word_is_completed() {
+        let rows = prs();
+        let whole = |typed: &str| -> Vec<String> {
+            completions(&rows, typed)
+                .into_iter()
+                .map(|(all, _)| all)
+                .collect()
+        };
+        assert_eq!(whole(""), ["author:", "label:", "is:"]);
+        assert_eq!(whole("tide l"), ["tide label:"]);
+        assert_eq!(whole("-l"), ["-label:"]);
+        assert_eq!(whole("-"), ["-author:", "-label:", "-is:"]);
+        assert_eq!(whole("author:mi"), ["author:mika-ito"]);
+        assert!(whole("author:mika-ito").is_empty(), "nothing left to add");
+        assert_eq!(
+            whole("author:mika-ito label:"),
+            [
+                "author:mika-ito label:bug",
+                "author:mika-ito label:\"good first issue\"",
+                "author:mika-ito label:docs"
+            ]
+        );
+        assert_eq!(whole("label:bug,do"), ["label:bug,docs"]);
+        assert_eq!(whole("label:\"good f"), ["label:\"good first issue\""]);
+        assert_eq!(whole("author:mika,is:"), ["author:mika,is:draft"]);
+        // What starts that way before what only has it inside.
+        assert_eq!(whole("label:i"), ["label:\"good first issue\""]);
+        assert!(whole("tide").is_empty());
+    }
+
+    /// Groups opened and closed around a row leave it the same row.
+    #[test]
+    fn a_row_is_found_again_when_other_groups_close() {
+        let open = tree();
+        let mut shut = vec![open[0].clone(), open[2].clone()];
+        shut[0].expanded = false;
+        shut.extend(open[3..].iter().cloned());
+        shut.push(Row::leaf("after"));
+        let mut open = open;
+        open.push(Row::leaf("after"));
+        for (was, is) in [(0, 0), (3, 2), (5, 4), (7, 6)] {
+            let place = Place::of(&open, was);
+            assert_eq!(place.row(&shut), is, "{was}");
+            assert_eq!(open[was].label, shut[is].label);
+        }
+        assert_eq!(Place::of(&open, 5).needs(), Some(1));
+        assert_eq!(
+            Place::of(&open, 3).needs(),
+            None,
+            "a heading is always there"
+        );
+        assert_eq!(Place::of(&open, 1).row(&shut), 0, "its group was closed");
     }
 }

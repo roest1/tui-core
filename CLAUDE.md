@@ -107,7 +107,7 @@ were; trim them here.
 - **The reticle must settle.** If `Reticle::moving()` never goes false, `app`
   polls on a 16ms timeout forever and the process spins at 60fps showing a
   static list. There is a test for exactly this.
-- **`/` narrows the list, and no screen knows.** `app` filters the rows a
+- **`/` narrows the list, and a screen that says nothing still has it.** `app` filters the rows a
   screen returned and hands it `vis[sel]` — its OWN index — at the one boundary
   where the translation happens. So Actions, Branches, Orgs, Keys and the
   account screens all gained filtering in the commit that added it, without a
@@ -121,12 +121,31 @@ were; trim them here.
   "which matched best" over "what is going on here". Without ranking, a
   subsequence match is also worse than useless on short lists.
 
-  Three things this had to get right, each found by using it:
+  **It is GitHub's syntax, and only where rows have fields.** `Row::field("author", …)`
+  makes a list one that can be asked `author:mika -is:draft tide`: a space is AND, a comma
+  in a value is OR, `-` is not, quotes hold a space. Those rules and no others, because
+  people know them already. With no field on any row what was typed is looked for as it
+  stands: a diff is full of `-1`, `"` and `x: u32`. There is no syntax error. A name nobody
+  has is text, and half a word (`author:`) asks for nothing yet, so the list does not go
+  empty on the way to the name. `tab` goes through what fits, and the line under the field
+  names it before anything is typed.
 
-  **A collapsed group survives any filter.** Its children are not in `rows` at
-  all, so dropping it asserts there is no match inside when the filter cannot
-  know. Collapsing a group while filtering emptied the screen with nothing on
-  it to say why.
+  What this had to get right, each found by using it:
+
+  **It opens the groups, and puts them back.** github-tui opens on a list of closed folders
+  and `/` did nothing there, whatever was typed: a closed group lists nothing to look in.
+  So a screen hands over its open flags (`Screen::folds`) and `app` opens them all for as
+  long as there is something to look for. `esc` in the field puts the screen back as it
+  was; `esc` after `enter` leaves open the group the cursor is in. The flags are kept per
+  tab, because a tab can be left with a filter on. A group that is closed all the same
+  stays listed, since dropping it would say there is no match in it.
+
+  **A screen can be told what is left** (`Screen::narrowed`), and has to ask if it acts on
+  more than one row. "Tick all" over a list narrowed to one ticked all five.
+
+  **A heading's name brings its rows; the rest of the heading only when none of them
+  matched.** Repos names every owner beside a folder, so looking for one of them brought
+  everybody's.
 
   **The cursor lands on a LEAF.** Landing on the heading above the match meant
   the next `enter` collapsed that group instead of opening what you searched
@@ -140,7 +159,8 @@ were; trim them here.
   colored row, and for a line that goes on in the next row (`Row::part_of`) in
   the whole line.
 
-  A filter in force is named in the footer when the field is closed. A list
+  With no filter on, the footer's last line names `/`, on every screen: a key nobody is
+  told about is not there. A filter in force is named in the footer when the field is closed. A list
   quietly hiding rows is the worst thing a filter can do.
 - **`nav` has exactly two tables, and the mode lives there.** While a field has
   the keyboard a bare character is TEXT; otherwise it is `Action::Key(c)`.

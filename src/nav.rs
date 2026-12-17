@@ -79,6 +79,9 @@ pub enum Action {
     WordRight,
     Home,
     End,
+    /// `Tab`, while typing: fill in the word, and again for the next one it
+    /// could be. What it does on vim's own command line.
+    Complete,
     /// Submit a multiline text editor (ctrl-s while typing).
     Save,
     /// Clear the whole field — ctrl-u, which is `PageUp` when not typing.
@@ -135,6 +138,7 @@ impl Keymap {
                 (KeyCode::Left, false) => Some(Action::Left),
                 (KeyCode::Right, false) => Some(Action::Right),
                 (KeyCode::Char(c), false) => Some(Action::Type(c)),
+                (KeyCode::Tab, _) => Some(Action::Complete),
                 (KeyCode::Backspace, _) => Some(Action::Backspace),
                 (KeyCode::Enter, _) => Some(Action::Accept),
                 (KeyCode::Esc, _) => Some(Action::Cancel),
@@ -192,6 +196,15 @@ mod tests {
     }
     fn ctrl(c: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    #[test]
+    fn tab_is_a_key_only_while_typing() {
+        let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+        let mut k = Keymap::default();
+        assert_eq!(k.resolve(tab), None);
+        k.typing(true);
+        assert_eq!(k.resolve(tab), Some(Action::Complete));
     }
 
     /// The whole point of the mode. Out of it, `o` opens a browser; in it, `o`

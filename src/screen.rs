@@ -55,6 +55,8 @@ pub struct Row {
     pub spare: &'static [&'static [usize]],
     /// See `Row::moves_as`.
     pub id: Option<u64>,
+    /// See `Row::field`.
+    pub fields: Vec<(&'static str, String)>,
 }
 
 impl Row {
@@ -81,7 +83,25 @@ impl Row {
             whole: None,
             spare: &[],
             id: None,
+            fields: Vec::new(),
         }
+    }
+
+    /// Something this row is, by name, for `/` to be asked for: `author:mika`.
+    ///
+    /// Not drawn, so it is where what there is no room for can still be found.
+    /// The same name again is another value of it, as a pull request has labels.
+    /// Name them as github.com does, in lower case, and give every row of a list
+    /// the ones it has, because they are what `tab` offers.
+    ///
+    /// A value that starts with `@` is another name for one (`@me`): found by
+    /// its field and not by a bare word.
+    ///
+    /// One field on one row makes what is typed a query (see `filter`). A list
+    /// of lines, a diff or a log, has none and is searched for the very text.
+    pub fn field(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        self.fields.push((name, value.into()));
+        self
     }
 
     /// This row is a piece of `whole`, which is what `/` looks in.
@@ -383,6 +403,25 @@ pub trait Screen {
     /// title is drawn plain.
     fn tabs(&self) -> Option<Tabs> {
         None
+    }
+
+    /// Whether each group is open, in the order `rows` draws them.
+    ///
+    /// While `/` has something to look for `app` opens them all, and afterwards
+    /// puts them back as they were: a closed group lists nothing, so nothing in
+    /// it could be found. Default: none, and a closed group is shown as one that
+    /// may have more in it.
+    fn folds(&mut self) -> Vec<&mut bool> {
+        Vec::new()
+    }
+
+    /// Told which of its rows `/` has left, or `None` for all of them.
+    ///
+    /// For a screen that acts on more than the row under the cursor: `all` is
+    /// all that can be seen. Answer true when the rows now SAY something else,
+    /// and they are read again. They have to be the same rows.
+    fn narrowed(&mut self, _left: Option<&[usize]>) -> bool {
+        false
     }
 
     /// How to divide the body. Default: list left, pane right.

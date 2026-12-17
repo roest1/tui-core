@@ -32,6 +32,7 @@ use crossterm::{cursor, queue, style, terminal};
 use crate::canvas::Region;
 pub use crate::columns::list_label_cells;
 use crate::columns::{badges_width, crowded, dropped, is_dropped, Columns, Room};
+use crate::filter::Place;
 use crate::glide::{Glide, Lift, Places};
 use crate::nav::{Action, Keymap};
 use crate::reticle::Reticle;
@@ -106,6 +107,9 @@ struct Frame {
     /// Persistent per screen, like the focus and the cursor, so coming back to
     /// a filtered list finds it as you left it.
     filter: String,
+    /// The groups as they were before the filter opened them all, tab by tab.
+    /// A tab left with a filter on gets its own back when it is returned to.
+    folded: HashMap<Option<usize>, Vec<bool>>,
     /// The text field, when one has the keyboard.
     edit: Option<Edit>,
     /// The centered bordered text editor modal, when one has the keyboard.
@@ -136,6 +140,7 @@ impl Frame {
             side_top: 0,
             side_reticle: Reticle::new(0),
             filter: String::new(),
+            folded: HashMap::new(),
             edit: None,
             textbox: None,
             opened: false,
@@ -156,7 +161,7 @@ impl Frame {
     /// was LEFT. Carried across, a filter typed on one tab emptied the next.
     /// Here and not where a tab is picked, because a screen can switch its own:
     /// `p` on a branch is the pull requests tab.
-    fn retarget(&mut self, rows: &[Row]) {
+    fn retarget(&mut self, rows: &mut Vec<Row>) {
         let tab = self.screen.tabs().map(|t| t.active);
         if tab != self.tab {
             self.tab = tab;
@@ -164,6 +169,11 @@ impl Frame {
             self.side_sel = 0;
             self.side_top = 0;
             self.side_reticle = Reticle::new(0);
+            if self.folded.contains_key(&tab) {
+                let at = self.screen.initial_sel();
+                let at = self.refold(rows, Some(at)).unwrap_or(0);
+                self.screen.focus(at);
+            }
         }
         self.open(rows);
     }
@@ -193,6 +203,74 @@ impl Frame {
             self.screen.focus(at);
         }
         self.glide = Glide::between(before, now);
+    }
+
+    /// Open every group, for as long as the filter has something to look for.
+    /// One closed lists nothing, so `/` on a screen of closed groups, which is
+    /// how the repositories open, found nothing and hid nothing.
+    fn unfold(&mut self, rows: &mut Vec<Row>) {
+        if self.folded.contains_key(&self.tab) {
+            return;
+        }
+        let folds = self.screen.folds();
+        if folds.is_empty() {
+            return;
+        }
+        let was = folds
+            .into_iter()
+            .map(|open| std::mem::replace(open, true))
+            .collect();
+        self.folded.insert(self.tab, was);
+        *rows = self.screen.rows();
+    }
+
+    /// Put the groups back as they were, but for the one `keep` is in: closing
+    /// that would take away the row that was looked for and found. Answers where
+    /// `keep` is now.
+    fn refold(&mut self, rows: &mut Vec<Row>, keep: Option<usize>) -> Option<usize> {
+        let Some(mut was) = self.folded.remove(&self.tab) else {
+            return keep;
+        };
+        let place = keep.map(|row| Place::of(rows, row));
+        if let Some(open) = place
+            .as_ref()
+            .and_then(Place::needs)
+            .and_then(|g| was.get_mut(g))
+        {
+            *open = true;
+        }
+        let folds = self.screen.folds();
+        // Other groups than there were, when the list was read again meanwhile:
+        // which is which is no longer known, so they stay open.
+        if folds.len() == was.len() {
+            for (open, was) in folds.into_iter().zip(was) {
+                *open = was;
+            }
+        }
+        *rows = self.screen.rows();
+        place.map(|p| p.row(rows))
+    }
+
+    /// The field has nothing in it any more: the list as it was when `/` was
+    /// pressed. Answers the row the cursor was on then.
+    fn widen(&mut self, rows: &mut Vec<Row>) -> usize {
+        let Some(Edit {
+            what: Asking::Filter { was, unfolded },
+            ..
+        }) = self.edit
+        else {
+            return 0;
+        };
+        let keep = self.refold(rows, unfolded.then_some(was));
+        let was = keep.unwrap_or(was);
+        if let Some(edit) = &mut self.edit {
+            // Its groups are as they were now, whatever is typed next.
+            edit.what = Asking::Filter {
+                was,
+                unfolded: false,
+            };
+        }
+        was
     }
 
     /// Put the cursor where the screen asks to open, with nothing animating.
@@ -225,6 +303,68 @@ impl Frame {
 struct Edit {
     what: Asking,
     text: String,
+    /// What `tab` is going through, and which of them is in the field. Until
+    /// another key is pressed.
+    tabbed: Option<(Vec<(String, String)>, usize)>,
+}
+
+impl Edit {
+    fn new(what: Asking, text: String) -> Self {
+        Self {
+            what,
+            text,
+            tabbed: None,
+        }
+    }
+
+    /// Fill in the last word, or the next thing it could have been.
+    fn complete(&mut self, rows: &[Row]) {
+        let (all, at) = match self.tabbed.take() {
+            Some((all, at)) => {
+                let next = (at + 1) % all.len();
+                (all, next)
+            }
+            None => (crate::filter::completions(rows, &self.text), 0),
+        };
+        if let Some((text, _)) = all.get(at) {
+            self.text.clone_from(text);
+        }
+        // With only one there is nothing to go through, and the next `tab` is
+        // about what comes after it.
+        if all.len() > 1 {
+            self.tabbed = Some((all, at));
+        }
+    }
+
+    /// The footer while a filter is typed. On a list with fields, a second line
+    /// for what `tab` fills in: nobody looks for a name they were never shown.
+    fn prompt(&self, rows: &[Row], vis: &[usize]) -> String {
+        let typed = format!("filter: {}\u{2588}", self.text);
+        let keys = "\u{2191}\u{2193} move \u{b7} enter keep \u{b7} esc clear";
+        let Some((left, of)) = crate::filter::counted(rows, vis) else {
+            return match vis {
+                [] => format!("{typed}  (nothing matches)"),
+                _ => format!("{typed}  {keys}"),
+            };
+        };
+        let (all, at) = match &self.tabbed {
+            Some((all, at)) => (all.clone(), Some(*at)),
+            None => (crate::filter::completions(rows, &self.text), None),
+        };
+        let names: Vec<String> = all
+            .iter()
+            .enumerate()
+            .map(|(i, (_, name))| match Some(i) == at {
+                true => format!("\x1b[1;38;5;255m{name}\x1b[0m\x1b[38;5;244m"),
+                false => name.clone(),
+            })
+            .collect();
+        let tab = match names.is_empty() {
+            true => "space for another \u{b7} a,b either \u{b7} -word without".into(),
+            false => format!("tab  {}", names.join("  ")),
+        };
+        format!("{typed}  {left} of {of} \u{b7} {keys}\n{tab}")
+    }
 }
 
 enum Asking {
@@ -236,6 +376,9 @@ enum Asking {
         /// rather than a position, because the position means something else
         /// the moment the filter changes.
         was: usize,
+        /// Whether a filter was already on, so that `was` is a row of the list
+        /// with every group open.
+        unfolded: bool,
     },
     /// A value the SCREEN asked for, with its prompt.
     Screen(String),
@@ -406,10 +549,7 @@ fn apply(
             return Ok(Outcome::Replaced);
         }
         Flow::Ask { label, initial } => {
-            frame.edit = Some(Edit {
-                what: Asking::Screen(label),
-                text: initial,
-            });
+            frame.edit = Some(Edit::new(Asking::Screen(label), initial));
         }
         Flow::Edit {
             title,
@@ -475,6 +615,11 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         // filter exists and why every screen already written gained filtering
         // without a line changing in it.
         let mut vis = crate::filter::visible(&rows, &frame.filter);
+        let left = (!frame.filter.is_empty()).then_some(vis.as_slice());
+        if frame.screen.narrowed(left) {
+            rows = frame.screen.rows();
+            vis = crate::filter::visible(&rows, &frame.filter);
+        }
         // Wherever these rows came from -- a key, a refresh that landed, a
         // group that closed -- the cursor rests on one that can be selected.
         // A screen that answered `Flow::Dirty` after closing a group used to
@@ -565,17 +710,15 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             // on every screen to serve the one moment something is being
             // typed, and the footer is already where this program answers
             // "what do the keys do now".
-            Some(e) => {
-                let (label, hint) = match &e.what {
-                    Asking::Filter { .. } if vis.is_empty() => ("filter", "  (nothing matches)"),
-                    Asking::Filter { .. } => (
-                        "filter",
-                        "  \u{2191}\u{2193} move \u{b7} enter keep \u{b7} esc clear",
-                    ),
-                    Asking::Screen(l) => (l.as_str(), "  enter accept \u{b7} esc cancel"),
-                };
-                format!("{label}: {}\u{2588}{hint}", e.text)
-            }
+            Some(e) => match &e.what {
+                Asking::Filter { .. } => e.prompt(&rows, &vis),
+                Asking::Screen(label) => {
+                    format!(
+                        "{label}: {}\u{2588}  enter accept \u{b7} esc cancel",
+                        e.text
+                    )
+                }
+            },
             None => {
                 let region = match frame.focus {
                     Focus::Sidebar => {
@@ -812,7 +955,11 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             cols,
             screen_rows,
             geo.footer_h,
-            (!typing).then(|| framework_keys(resize, depth)),
+            if typing {
+                Vec::new()
+            } else {
+                framework_keys(frame.filter.is_empty(), resize, depth)
+            },
         )?;
         if let Some(at) = canvas_at.filter(|_| !paints.is_empty()) {
             crate::canvas::draw(&mut buf, &paints, at)?;
@@ -852,7 +999,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 let (tab, sel) = (frame.tab, frame.sel);
                 let (top, pane_top) = (frame.top, frame.pane_top);
                 rows = frame.screen.rows();
-                frame.retarget(&rows);
+                frame.retarget(&mut rows);
                 // The same list in another order is not a list just opened.
                 if frame.tab == tab && before.get(sel).copied().flatten().is_some() {
                     (frame.top, frame.pane_top) = (top, pane_top);
@@ -975,8 +1122,22 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 }
             } else if let Some(edit) = frame.edit.as_mut() {
                 let mut done: Option<Option<String>> = None;
+                let filtering = matches!(edit.what, Asking::Filter { .. });
+                if action != Action::Complete {
+                    edit.tabbed = None;
+                }
                 match action {
                     Action::Type(c) => edit.text.push(c),
+                    Action::Complete if filtering => edit.complete(&rows),
+                    Action::DeleteWord => {
+                        let kept = edit.text.trim_end();
+                        let word = kept.rfind(char::is_whitespace);
+                        // Whitespace can be more than one byte long.
+                        let end = word.map_or(0, |i| {
+                            i + kept[i..].chars().next().map_or(0, char::len_utf8)
+                        });
+                        edit.text.truncate(end);
+                    }
                     Action::Backspace => {
                         edit.text.pop();
                     }
@@ -990,10 +1151,14 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 // under you as you type -- which is what made fzf feel
                 // like filtering rather than like a query box. A screen's
                 // question does not exist until it is accepted.
-                let narrowed =
-                    matches!(edit.what, Asking::Filter { .. }) && edit.text != frame.filter;
+                let narrowed = filtering && edit.text != frame.filter;
                 if narrowed {
                     frame.filter.clone_from(&edit.text);
+                    if frame.filter.is_empty() {
+                        frame.widen(&mut rows);
+                    } else {
+                        frame.unfold(&mut rows);
+                    }
                     vis = crate::filter::visible(&rows, &frame.filter);
                     // Land on the match, not on the heading above it.
                     frame.sel = crate::filter::first_leaf(&rows, &vis);
@@ -1007,22 +1172,19 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     }
                 }
                 if let Some(answer) = done {
-                    match frame.edit.take().map(|e| e.what) {
-                        // Abandoned: the list comes back whole and the cursor
-                        // returns to the row it was on. With nothing hidden a
-                        // row's index IS its position.
-                        Some(Asking::Filter { was }) if answer.is_none() => {
-                            frame.filter.clear();
-                            frame.sel = was;
-                        }
-                        Some(Asking::Screen(_)) => {
-                            let flow = frame.screen.answered(answer);
-                            outcome = apply(flow, frame, &mut rows, term, &mut out)?;
-                            // Whatever it answered, the screen was just told
-                            // something that may have changed its rows.
-                            rows = frame.screen.rows();
-                        }
-                        _ => {}
+                    // Abandoned: the list comes back whole and the cursor
+                    // returns to the row it was on. With nothing hidden a row's
+                    // index IS its position.
+                    if filtering && answer.is_none() {
+                        frame.filter.clear();
+                        frame.sel = frame.widen(&mut rows);
+                    }
+                    if let Some(Asking::Screen(_)) = frame.edit.take().map(|e| e.what) {
+                        let flow = frame.screen.answered(answer);
+                        outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                        // Whatever it answered, the screen was just told
+                        // something that may have changed its rows.
+                        rows = frame.screen.rows();
                     }
                     vis = crate::filter::visible(&rows, &frame.filter);
                 }
@@ -1075,7 +1237,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                             frame.filter.clear();
                             // The cursor stays on the ROW it was on: with
                             // nothing hidden, that row's index is its position.
-                            frame.sel = cur.unwrap_or(0);
+                            frame.sel = frame.refold(&mut rows, cur).unwrap_or(0);
                             frame.reticle = Reticle::new(frame.sel);
                             pane_dirty = true;
                         } else if depth > 1 {
@@ -1153,12 +1315,11 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     // existed -- and from every region, which is why it sits
                     // above the arms that hand a key to the sidebar.
                     Action::Find => {
-                        frame.edit = Some(Edit {
-                            what: Asking::Filter {
-                                was: cur.unwrap_or(0),
-                            },
-                            text: frame.filter.clone(),
-                        });
+                        let what = Asking::Filter {
+                            was: cur.unwrap_or(0),
+                            unfolded: !frame.filter.is_empty(),
+                        };
+                        frame.edit = Some(Edit::new(what, frame.filter.clone()));
                         frame.focus = Focus::List;
                         pane_dirty = true;
                     }
@@ -2146,7 +2307,7 @@ fn draw_footer(
     cols: u16,
     rows: u16,
     footer_h: u16,
-    back: Option<String>,
+    keys: Vec<&str>,
 ) -> io::Result<()> {
     let lines: Vec<&str> = footer.lines().collect();
     let top = rows.saturating_sub(footer_h);
@@ -2154,13 +2315,15 @@ fn draw_footer(
         let y = top + i;
         let mut text = lines.get(i as usize).copied().unwrap_or("").to_string();
         if i + 1 == footer_h {
-            if let Some(back) = &back {
-                if text.is_empty() {
-                    text = back.to_string();
-                } else {
-                    text.push_str(" \u{b7} ");
-                    text.push_str(back);
+            // Whole or not at all: half of `ctrl-c` is not a key. The last is
+            // the first to go, being the one that is tried unasked.
+            for key in &keys {
+                let dot = if text.is_empty() { "" } else { " \u{b7} " };
+                let longer = format!("{text}{dot}{key}");
+                if crate::width::width(&longer) > cols.saturating_sub(2) as usize {
+                    break;
                 }
+                text = longer;
             }
         }
         queue!(
@@ -2180,14 +2343,16 @@ fn draw_footer(
 /// They go on the footer's LAST line, so they are in the same place whether it
 /// is one line or three. While a filter or text field has focus, `-` types `-`
 /// rather than going back, so none of them is named then.
-fn framework_keys(resize: Option<&str>, depth: usize) -> String {
+///
+/// `/` is named until a filter is on, when the footer says how to change it.
+fn framework_keys(whole: bool, resize: Option<&str>, depth: usize) -> Vec<&str> {
+    let find = whole.then_some("/ filter");
     let back = (depth > 1).then_some("- back");
-    let keys: Vec<&str> = resize
-        .into_iter()
+    find.into_iter()
+        .chain(resize)
         .chain(back)
         .chain(["ctrl-c quit"])
-        .collect();
-    keys.join(" \u{b7} ")
+        .collect()
 }
 
 /// Shorten to fit, measured in CELLS.
@@ -2435,25 +2600,42 @@ mod tests {
     #[test]
     fn editing_footer_omits_q_quit_and_q_back() {
         let mut out = Vec::new();
-        super::draw_footer(&mut out, "filter: em\u{2588}  enter keep", 80, 24, 1, None).unwrap();
+        super::draw_footer(
+            &mut out,
+            "filter: em\u{2588}  enter keep",
+            80,
+            24,
+            1,
+            Vec::new(),
+        )
+        .unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("filter: em"));
         assert!(!s.contains("ctrl-c quit"), "unexpected quit hint: {s:?}");
         assert!(!s.contains("- back"), "unexpected back hint: {s:?}");
 
         let mut out = Vec::new();
-        let keys = |depth| Some(super::framework_keys(Some("< collapse"), depth));
+        let keys = |depth| super::framework_keys(depth > 1, Some("< collapse"), depth);
         super::draw_footer(&mut out, "enter open", 80, 24, 1, keys(1)).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("ctrl-c quit"), "missing quit hint: {s:?}");
         assert!(!s.contains("- back"), "root should not say back: {s:?}");
+        assert!(!s.contains("/ filter"), "a filter is on already: {s:?}");
 
         let mut out = Vec::new();
         super::draw_footer(&mut out, "enter open", 80, 24, 1, keys(2)).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("- back"), "missing back hint: {s:?}");
+        assert!(s.contains("/ filter"), "missing filter hint: {s:?}");
         assert!(s.contains("< collapse"), "missing resize hint: {s:?}");
         assert!(s.contains("ctrl-c quit"), "missing quit hint: {s:?}");
+
+        // One that does not fit is left out, and not cut in two.
+        let mut out = Vec::new();
+        super::draw_footer(&mut out, "enter open", 48, 24, 1, keys(2)).unwrap();
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.contains("- back") && !s.contains("ctrl"), "{s:?}");
+        assert!(!s.contains('\u{2026}'), "{s:?}");
     }
 
     /// A right-pinned tab lands flush against the right edge (1-cell margin)

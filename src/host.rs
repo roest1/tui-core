@@ -163,6 +163,14 @@ impl Screen for Host {
         self.current().sidebar()
     }
 
+    fn folds(&mut self) -> Vec<&mut bool> {
+        self.current().folds()
+    }
+
+    fn narrowed(&mut self, left: Option<&[usize]>) -> bool {
+        self.current().narrowed(left)
+    }
+
     fn on_sidebar(&mut self, action: Action, sel: usize) -> Flow {
         let flow = self.current().on_sidebar(action, sel);
         self.answer_of_tab(flow)
@@ -471,7 +479,7 @@ mod tests {
             }
             fn scroll(&mut self, _: Action) {}
         }
-        struct Wide(Blank);
+        struct Wide(Blank, bool);
         impl Screen for Wide {
             fn canvas(&mut self) -> Option<&mut dyn Canvas> {
                 Some(&mut self.0)
@@ -493,6 +501,12 @@ mod tests {
             }
             fn split(&self) -> Split {
                 Split::Full
+            }
+            fn folds(&mut self) -> Vec<&mut bool> {
+                vec![&mut self.1]
+            }
+            fn narrowed(&mut self, left: Option<&[usize]>) -> bool {
+                left.is_some()
             }
             fn sidebar(&mut self) -> Vec<Row> {
                 vec![Row::leaf("filter")]
@@ -520,7 +534,7 @@ mod tests {
             None,
             vec![
                 ("Narrow".into(), Box::new(Fake("n", 2)) as Box<dyn Screen>),
-                ("Wide".into(), Box::new(Wide(Blank))),
+                ("Wide".into(), Box::new(Wide(Blank, false))),
             ],
         );
         // The plain tab answers with the defaults.
@@ -531,6 +545,8 @@ mod tests {
         assert!(matches!(h.tick(), Tick::Idle));
         assert_eq!(h.initial_side_sel(), None);
         assert!(h.canvas().is_none());
+        assert!(h.folds().is_empty());
+        assert!(!h.narrowed(Some(&[])));
         assert!(h.name().ends_with("Fake"), "{}", h.name());
 
         h.on_action(Action::NextTab, 0);
@@ -551,6 +567,8 @@ mod tests {
         );
         assert_eq!(h.initial_side_sel(), Some(1));
         assert!(h.canvas().is_some());
+        assert_eq!(h.folds().len(), 1);
+        assert!(h.narrowed(Some(&[])));
         assert!(h.name().ends_with("Wide"), "{}", h.name());
     }
 

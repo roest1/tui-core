@@ -112,6 +112,23 @@ const CHECKS: &[(&str, Check)] = &[
         a_filter_hiding_every_row_sends_no_keys,
     ),
     (
+        "a_filter_looks_in_closed_groups",
+        a_filter_looks_in_closed_groups,
+    ),
+    (
+        "groups_are_put_back_after_a_filter",
+        groups_are_put_back_after_a_filter,
+    ),
+    (
+        "a_tab_left_with_a_filter_on_gets_its_groups_back",
+        a_tab_left_with_a_filter_on_gets_its_groups_back,
+    ),
+    ("tab_fills_in_the_word", tab_fills_in_the_word),
+    (
+        "a_screen_is_told_what_a_filter_left",
+        a_screen_is_told_what_a_filter_left,
+    ),
+    (
         "a_scrolled_pane_does_not_follow_the_cursor",
         a_scrolled_pane_does_not_follow_the_cursor,
     ),
@@ -348,6 +365,106 @@ fn a_filter_hiding_every_row_sends_no_keys() -> Result<(), String> {
     t.wait("the filter field, and no question", |t| {
         t.footer().contains("filter: zzzz")
     })
+}
+
+/// With every group closed `/` found nothing and hid nothing: the screen went on
+/// showing the two headings whatever was typed.
+fn a_filter_looks_in_closed_groups() -> Result<(), String> {
+    let mut t = Term::open("folders", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("private"))?;
+    t.send("/tide")?;
+    t.wait("the one row, in its group, with the cursor on it", |t| {
+        t.bracketed().as_deref() == Some("tide-clock") && !t.shows("private") && t.shows("1 of 4")
+    })?;
+    // Abandoned, it is the screen it was before.
+    t.send("\x1b")?;
+    t.wait("both groups closed again", |t| {
+        t.shows("private") && !t.shows("tide-clock") && !t.shows("ledger")
+    })
+}
+
+/// A filter that found something leaves the cursor on it, so its group stays
+/// open when the filter goes, and only its group.
+fn groups_are_put_back_after_a_filter() -> Result<(), String> {
+    let mut t = Term::open("folders", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("private"))?;
+    t.send("/tide\r")?;
+    t.wait("the filter to be kept", |t| {
+        t.shows("filtering on \"tide\"")
+    })?;
+    t.send("\x1b")?;
+    t.wait("the rest of its group, and the cursor still on it", |t| {
+        t.bracketed().as_deref() == Some("tide-clock")
+            && t.shows("lighthouse")
+            && t.shows("private")
+            && !t.shows("ledger")
+            && t.shows("told 3")
+    })?;
+    // Again, and emptied by hand this time. The row to go back to is one of the
+    // list as it is now.
+    t.send("/ledger\r")?;
+    t.wait("the other group's row", |t| {
+        t.bracketed().as_deref() == Some("ledger")
+    })?;
+    t.send("/\x15")?; // ctrl-u
+    t.wait("everything that was open before", |t| {
+        t.shows("filter: \u{2588}") && t.shows("lighthouse")
+    })?;
+    t.send("\x1b")?;
+    t.wait("the cursor where it was", |t| {
+        t.bracketed().as_deref() == Some("ledger") && t.shows("lighthouse")
+    })
+}
+
+/// The groups opened for a filter were another tab's by the time it was gone.
+fn a_tab_left_with_a_filter_on_gets_its_groups_back() -> Result<(), String> {
+    let mut t = Term::open("folder-tabs", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("private"))?;
+    t.send("/tide\r")?;
+    t.wait("the filter to be kept", |t| t.shows("filtering on"))?;
+    t.send("kk")?; // onto the heading, and off it
+    t.wait("focus on the strip", |t| t.shows("pick a tab"))?;
+    t.send("l")?;
+    t.wait("the other tab", |t| t.shows("two-0"))?;
+    t.send("h")?;
+    t.wait("this one as it was", |t| {
+        t.shows("private") && t.shows("public") && !t.shows("tide-clock")
+    })
+}
+
+/// `tab` goes through what the word could be, as it does on vim's command line,
+/// and the names are on the screen before anything is typed.
+fn tab_fills_in_the_word() -> Result<(), String> {
+    let mut t = Term::open("folders", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("private"))?;
+    t.send("/")?;
+    t.send("tide")?;
+    t.send("\x17")?; // ctrl-w
+    t.wait("the word to be gone", |t| t.shows("filter: \u{2588}"))?;
+    t.send("o\t")?;
+    t.wait("the field's name, and what it holds", |t| {
+        t.shows("filter: owner:\u{2588}") && t.shows("tab  sam-dev  BurntSushi")
+    })?;
+    t.send("\t")?;
+    t.wait("the first of them", |t| {
+        t.shows("owner:sam-dev\u{2588}") && t.shows("3 of 4")
+    })?;
+    t.send("\t")?;
+    t.wait("the second", |t| {
+        t.shows("owner:BurntSushi\u{2588}") && t.shows("1 of 4")
+    })?;
+    t.send("\t")?;
+    t.wait("round again", |t| t.shows("owner:sam-dev\u{2588}"))
+}
+
+/// `a` on a list of pull requests ticked the ones `/` had hidden as well.
+fn a_screen_is_told_what_a_filter_left() -> Result<(), String> {
+    let mut t = Term::open("folders", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("sees all"))?;
+    t.send("/owner:sam tide\r")?;
+    t.wait("its group and it", |t| t.shows("sees 2"))?;
+    t.send("\x1b")?;
+    t.wait("everything", |t| t.shows("sees all"))
 }
 
 /// A scroll offset belongs to the row it was scrolled on. It used to carry
@@ -1399,6 +1516,17 @@ fn show(which: &str) {
             open: true,
             told: 0,
         }),
+        "folders" => Box::new(Folders::default()),
+        "folder-tabs" => Box::new(Host::new(
+            None,
+            vec![
+                (
+                    "One".into(),
+                    Box::new(Folders::default()) as Box<dyn Screen>,
+                ),
+                ("Two".into(), Box::new(Plain::named("two"))),
+            ],
+        )),
         "hostile" => Box::new(Hostile { took: None }),
         "jumper" => Box::new(Jumper::default()),
         "race" => Box::new(Race::new()),
@@ -1841,6 +1969,66 @@ impl Screen for Tree {
             self.open = false;
             return Flow::Dirty;
         }
+        Flow::Continue
+    }
+}
+
+/// Two groups, closed, of rows with a field.
+#[derive(Default)]
+struct Folders {
+    open: [bool; 2],
+    told: usize,
+    left: Option<usize>,
+}
+
+impl Screen for Folders {
+    fn title(&self) -> String {
+        "folders".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        let groups: [(&str, &[(&str, &str)]); 2] = [
+            ("private", &[("ledger", "sam-dev")]),
+            (
+                "public",
+                &[
+                    ("lighthouse", "sam-dev"),
+                    ("tide-clock", "sam-dev"),
+                    ("ripgrep", "BurntSushi"),
+                ],
+            ),
+        ];
+        let mut rows = Vec::new();
+        for ((name, repos), open) in groups.into_iter().zip(self.open) {
+            let mut head = Row::leaf(name);
+            head.group = true;
+            head.expanded = open;
+            rows.push(head);
+            for (repo, owner) in repos.iter().filter(|_| open) {
+                let mut row = Row::leaf(*repo).field("owner", *owner);
+                row.depth = 1;
+                rows.push(row);
+            }
+        }
+        rows
+    }
+    fn folds(&mut self) -> Vec<&mut bool> {
+        self.open.iter_mut().collect()
+    }
+    fn narrowed(&mut self, left: Option<&[usize]>) -> bool {
+        self.left = left.map(<[usize]>::len);
+        false
+    }
+    fn footer(&self) -> String {
+        let sees = self.left.map_or("all".into(), |n| n.to_string());
+        format!("told {} sees {sees}", self.told)
+    }
+    fn focus(&mut self, sel: usize) {
+        self.told = sel;
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane::default()
+    }
+    fn on_action(&mut self, _: Action, _: usize) -> Flow {
         Flow::Continue
     }
 }

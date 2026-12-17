@@ -1678,7 +1678,7 @@ fn draw_rows(
         let lift = lifts.get(top + i).copied().flatten();
         let band = match lift {
             _ if picked => Some(band.clone()),
-            Some(Lift::Over(share)) => Some(tint(info.fg, info.bg, 14 * share / 100)),
+            Some(Lift::Over(share)) => Some(tint(info.fg, info.bg, 10 * share / 100)),
             _ => None,
         };
         let mut whole: Vec<u8> = Vec::new();

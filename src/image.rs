@@ -235,8 +235,7 @@ fn sync_in(k: &mut Kitty, x0: u16, x1: u16, want: &[Want], use_placeholders: boo
         // image cell automatically, so no `a=d` delete dance is needed. We
         // still emit the placeholder text for every wanted slot because a row
         // repaint (e.g. reticle or highlight change) may have blanked it.
-        k.slots
-            .retain(|(x, _), _| !(x0..x1).contains(x));
+        k.slots.retain(|(x, _), _| !(x0..x1).contains(x));
         let mut todo: Vec<_> = wanted.into_iter().collect();
         todo.sort_unstable_by_key(|(at, _)| *at);
         for (at, (id, png)) in todo {
@@ -397,9 +396,7 @@ fn inline_in(k: &mut Kitty, png: &[u8], cols: u16, rows: u16) -> Option<(Vec<u8>
         setup.extend(virtual_place(id, cols, rows));
         k.virtuals.insert(id, (cols, rows));
     }
-    let lines = (0..rows)
-        .map(|r| placeholder_row(id, r, cols))
-        .collect();
+    let lines = (0..rows).map(|r| placeholder_row(id, r, cols)).collect();
     Some((setup, lines))
 }
 

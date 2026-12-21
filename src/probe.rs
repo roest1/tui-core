@@ -308,8 +308,15 @@ mod tests {
         assert!(!kitty_placeholders_ok(false, Some("kitty(0.48.2)")));
         assert!(kitty_placeholders_ok(true, Some("kitty(0.48.2)")));
         assert!(kitty_placeholders_ok(true, Some("ghostty 1.1.0")));
-        assert!(!kitty_placeholders_ok(true, Some("WezTerm 20261209-123456")));
+        assert!(!kitty_placeholders_ok(
+            true,
+            Some("WezTerm 20261209-123456")
+        ));
         assert!(kitty_placeholders_ok(true, Some("WezTerm 20261221-150500")));
+        assert!(kitty_placeholders_ok(
+            true,
+            Some("WezTerm 20261221_100355_a699eb69")
+        ));
         assert!(!kitty_placeholders_ok(true, None));
     }
 

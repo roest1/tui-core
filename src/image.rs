@@ -33,6 +33,40 @@ pub const ROW_CELLS: u16 = 2;
 /// The kitty payload limit per escape. Longer data goes in chunks.
 const CHUNK: usize = 4096;
 
+/// The Kitty graphics protocol Unicode placeholder character (`U+10EEEE`).
+pub const PLACEHOLDER: char = '\u{10EEEE}';
+
+/// Kitty's `rowcolumn-diacritics` table: index `n` is the combining mark that
+/// encodes row or column `n` on a `U+10EEEE` placeholder cell.
+#[rustfmt::skip]
+const DIACRITICS: &[u32] = &[
+    0x00305, 0x0030d, 0x0030e, 0x00310, 0x00312, 0x0033d, 0x0033e, 0x0033f, 0x00346, 0x0034a, 0x0034b, 0x0034c,
+    0x00350, 0x00351, 0x00352, 0x00357, 0x0035b, 0x00363, 0x00364, 0x00365, 0x00366, 0x00367, 0x00368, 0x00369,
+    0x0036a, 0x0036b, 0x0036c, 0x0036d, 0x0036e, 0x0036f, 0x00483, 0x00484, 0x00485, 0x00486, 0x00487, 0x00592,
+    0x00593, 0x00594, 0x00595, 0x00597, 0x00598, 0x00599, 0x0059c, 0x0059d, 0x0059e, 0x0059f, 0x005a0, 0x005a1,
+    0x005a8, 0x005a9, 0x005ab, 0x005ac, 0x005af, 0x005c4, 0x00610, 0x00611, 0x00612, 0x00613, 0x00614, 0x00615,
+    0x00616, 0x00617, 0x00657, 0x00658, 0x00659, 0x0065a, 0x0065b, 0x0065d, 0x0065e, 0x006d6, 0x006d7, 0x006d8,
+    0x006d9, 0x006da, 0x006db, 0x006dc, 0x006df, 0x006e0, 0x006e1, 0x006e2, 0x006e4, 0x006e7, 0x006e8, 0x006eb,
+    0x006ec, 0x00730, 0x00732, 0x00733, 0x00735, 0x00736, 0x0073a, 0x0073d, 0x0073f, 0x00740, 0x00741, 0x00743,
+    0x00745, 0x00747, 0x00749, 0x0074a, 0x007eb, 0x007ec, 0x007ed, 0x007ee, 0x007ef, 0x007f0, 0x007f1, 0x007f3,
+    0x00816, 0x00817, 0x00818, 0x00819, 0x0081b, 0x0081c, 0x0081d, 0x0081e, 0x0081f, 0x00820, 0x00821, 0x00822,
+    0x00823, 0x00825, 0x00826, 0x00827, 0x00829, 0x0082a, 0x0082b, 0x0082c, 0x0082d, 0x00951, 0x00953, 0x00954,
+    0x00f82, 0x00f83, 0x00f86, 0x00f87, 0x0135d, 0x0135e, 0x0135f, 0x017dd, 0x0193a, 0x01a17, 0x01a75, 0x01a76,
+    0x01a77, 0x01a78, 0x01a79, 0x01a7a, 0x01a7b, 0x01a7c, 0x01b6b, 0x01b6d, 0x01b6e, 0x01b6f, 0x01b70, 0x01b71,
+    0x01b72, 0x01b73, 0x01cd0, 0x01cd1, 0x01cd2, 0x01cda, 0x01cdb, 0x01ce0, 0x01dc0, 0x01dc1, 0x01dc3, 0x01dc4,
+    0x01dc5, 0x01dc6, 0x01dc7, 0x01dc8, 0x01dc9, 0x01dcb, 0x01dcc, 0x01dd1, 0x01dd2, 0x01dd3, 0x01dd4, 0x01dd5,
+    0x01dd6, 0x01dd7, 0x01dd8, 0x01dd9, 0x01dda, 0x01ddb, 0x01ddc, 0x01ddd, 0x01dde, 0x01ddf, 0x01de0, 0x01de1,
+    0x01de2, 0x01de3, 0x01de4, 0x01de5, 0x01de6, 0x01dfe, 0x020d0, 0x020d1, 0x020d4, 0x020d5, 0x020d6, 0x020d7,
+    0x020db, 0x020dc, 0x020e1, 0x020e7, 0x020e9, 0x020f0, 0x02cef, 0x02cf0, 0x02cf1, 0x02de0, 0x02de1, 0x02de2,
+    0x02de3, 0x02de4, 0x02de5, 0x02de6, 0x02de7, 0x02de8, 0x02de9, 0x02dea, 0x02deb, 0x02dec, 0x02ded, 0x02dee,
+    0x02def, 0x02df0, 0x02df1, 0x02df2, 0x02df3, 0x02df4, 0x02df5, 0x02df6, 0x02df7, 0x02df8, 0x02df9, 0x02dfa,
+    0x02dfb, 0x02dfc, 0x02dfd, 0x02dfe, 0x02dff, 0x0a66f, 0x0a67c, 0x0a67d, 0x0a6f0, 0x0a6f1, 0x0a8e0, 0x0a8e1,
+    0x0a8e2, 0x0a8e3, 0x0a8e4, 0x0a8e5, 0x0a8e6, 0x0a8e7, 0x0a8e8, 0x0a8e9, 0x0a8ea, 0x0a8eb, 0x0a8ec, 0x0a8ed,
+    0x0a8ee, 0x0a8ef, 0x0a8f0, 0x0a8f1, 0x0aab0, 0x0aab2, 0x0aab3, 0x0aab7, 0x0aab8, 0x0aabe, 0x0aabf, 0x0aac1,
+    0x0fe20, 0x0fe21, 0x0fe22, 0x0fe23, 0x0fe24, 0x0fe25, 0x0fe26, 0x10a0f, 0x10a38, 0x1d185, 0x1d186, 0x1d187,
+    0x1d188, 0x1d189, 0x1d1aa, 0x1d1ab, 0x1d1ac, 0x1d1ad, 0x1d242, 0x1d243, 0x1d244,
+];
+
 /// Whether pictures will be drawn here.
 ///
 /// Asked of the terminal at startup with kitty's own support query (see
@@ -44,6 +78,19 @@ pub fn supported() -> bool {
     std::env::var("TUI_IMAGES").as_deref() != Ok("off") && crate::term_info().kitty
 }
 
+/// Whether Kitty Unicode placeholders (`U=1` + `U+10EEEE`) will be used.
+///
+/// Controlled by `TUI_IMAGES`: `off` or `direct` disables placeholders,
+/// `placeholders` forces them whenever `kitty` is supported, and anything else
+/// uses `term_info().kitty_placeholders`.
+pub fn placeholders_supported() -> bool {
+    match std::env::var("TUI_IMAGES").as_deref() {
+        Ok("off") | Ok("direct") => false,
+        Ok("placeholders") => crate::term_info().kitty,
+        _ => crate::term_info().kitty_placeholders,
+    }
+}
+
 /// The pixel size a row's picture should be drawn at: `ROW_CELLS` cells by
 /// one, as the terminal measured its cells. It is placed into exactly that
 /// box and STRETCHED to it, so a picture of any other shape is distorted.
@@ -52,15 +99,18 @@ pub fn row_pixels() -> (u32, u32) {
     (w * ROW_CELLS as u32, h)
 }
 
-/// A picture's id: a hash of its bytes, never zero (which kitty reserves).
-/// The same bytes are the same picture, so it is sent once per session.
+/// A picture's id: a 24-bit hash of its bytes, never zero (which kitty
+/// reserves). Keeping it within 24 bits lets Unicode placeholder cells carry
+/// the whole id in their truecolor foreground without needing a third
+/// diacritic. The same bytes are the same picture, so it is sent once per
+/// session.
 pub fn id_of(png: &[u8]) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
     for &b in png {
         h ^= b as u32;
         h = h.wrapping_mul(0x0100_0193);
     }
-    h.max(1)
+    (h & 0x00ff_ffff).max(1)
 }
 
 /// Send a PNG's bytes under `id`, in chunks, without placing it. `q=2`: the
@@ -94,6 +144,40 @@ fn place(id: u32, pid: u32, cols: u16, rows: u16) -> Vec<u8> {
     format!("\x1b_Ga=p,i={id},p={pid},c={cols},r={rows},C=1,q=2\x1b\\").into_bytes()
 }
 
+/// Register a Kitty virtual placement (`U=1`) for picture `id` spanning
+/// `cols` x `rows` cells. Does not draw anything or move the cursor; cells
+/// referencing `id` via `U+10EEEE` display the corresponding tile.
+fn virtual_place(id: u32, cols: u16, rows: u16) -> Vec<u8> {
+    format!("\x1b_Ga=p,U=1,i={id},c={cols},r={rows},q=2\x1b\\").into_bytes()
+}
+
+/// Encode one row (`row`, 0-based) of `cols` Kitty Unicode placeholder cells
+/// for 24-bit image `id`. Foreground truecolor carries `id`; each cell carries
+/// `U+10EEEE` + row diacritic + column diacritic, then resets foreground color.
+pub fn placeholder_row(id: u32, row: u16, cols: u16) -> String {
+    let r = (id >> 16) & 0xff;
+    let g = (id >> 8) & 0xff;
+    let b = id & 0xff;
+    let row_d = DIACRITICS
+        .get(row as usize)
+        .and_then(|&cp| char::from_u32(cp));
+    let mut s = format!("\x1b[38;2;{r};{g};{b}m");
+    for col in 0..cols {
+        s.push(PLACEHOLDER);
+        if let Some(rd) = row_d {
+            s.push(rd);
+            if let Some(cd) = DIACRITICS
+                .get(col as usize)
+                .and_then(|&cp| char::from_u32(cp))
+            {
+                s.push(cd);
+            }
+        }
+    }
+    s.push_str("\x1b[39m");
+    s
+}
+
 /// Delete one placement, keeping the picture's data for the next.
 fn delete(id: u32, pid: u32) -> Vec<u8> {
     format!("\x1b_Ga=d,d=i,i={id},p={pid},q=2\x1b\\").into_bytes()
@@ -117,6 +201,8 @@ const PANE_PID: u32 = u32::MAX;
 #[derive(Default)]
 struct Kitty {
     sent: HashSet<u32>,
+    /// Virtual placements (`U=1`) registered in the terminal: `id -> (cols, rows)`.
+    virtuals: HashMap<u32, (u16, u16)>,
     /// Screen cell `(x, y)` -> the picture placed there.
     slots: HashMap<(u16, u16), u32>,
     /// The pane's picture, whose data is freed when another replaces it.
@@ -140,10 +226,33 @@ pub(crate) struct Want<'a> {
 
 /// The bytes that make columns `x0..x1` show exactly `want`, and nothing that
 /// is already right. Most frames this is empty.
-fn sync_in(k: &mut Kitty, x0: u16, x1: u16, want: &[Want]) -> Vec<u8> {
+fn sync_in(k: &mut Kitty, x0: u16, x1: u16, want: &[Want], use_placeholders: bool) -> Vec<u8> {
     let wanted: HashMap<(u16, u16), (u32, &[u8])> =
         want.iter().map(|w| (w.at, (id_of(w.png), w.png))).collect();
     let mut out = Vec::new();
+    if use_placeholders {
+        // With Unicode placeholders, overwriting a row with spaces erases the
+        // image cell automatically, so no `a=d` delete dance is needed. We
+        // still emit the placeholder text for every wanted slot because a row
+        // repaint (e.g. reticle or highlight change) may have blanked it.
+        k.slots
+            .retain(|(x, _), _| !(x0..x1).contains(x));
+        let mut todo: Vec<_> = wanted.into_iter().collect();
+        todo.sort_unstable_by_key(|(at, _)| *at);
+        for (at, (id, png)) in todo {
+            if k.sent.insert(id) {
+                out.extend(transmit(id, png));
+            }
+            if k.virtuals.get(&id) != Some(&(ROW_CELLS, 1)) {
+                out.extend(virtual_place(id, ROW_CELLS, 1));
+                k.virtuals.insert(id, (ROW_CELLS, 1));
+            }
+            out.extend(format!("\x1b[{};{}H", at.1 + 1, at.0 + 1).into_bytes());
+            out.extend(placeholder_row(id, 0, ROW_CELLS).into_bytes());
+            k.slots.insert(at, id);
+        }
+        return out;
+    }
     // Deletes first: re-placing a slot that is still placed makes it vanish.
     let mut stale: Vec<((u16, u16), u32)> = k
         .slots
@@ -212,7 +321,12 @@ fn fit(px: (u32, u32), cell: (u32, u32), cols: u16, rows: u16) -> Option<(u16, u
 
 /// The bytes that show `png` in the pane at `at`, `cells` in size, or nothing
 /// there. The pane's last picture is freed when this one is another.
-fn pane_in(k: &mut Kitty, at: (u16, u16), shown: Option<(&[u8], (u16, u16))>) -> Vec<u8> {
+fn pane_in(
+    k: &mut Kitty,
+    at: (u16, u16),
+    shown: Option<(&[u8], (u16, u16))>,
+    use_placeholders: bool,
+) -> Vec<u8> {
     let id = shown.map(|(png, _)| id_of(png));
     let mut out = Vec::new();
     if let Some(old) = k.pane.filter(|old| Some(*old) != id) {
@@ -220,9 +334,10 @@ fn pane_in(k: &mut Kitty, at: (u16, u16), shown: Option<(&[u8], (u16, u16))>) ->
         // they are no longer counted as placed: a row wanting it sends again.
         out.extend(free(old));
         k.sent.remove(&old);
+        k.virtuals.remove(&old);
         k.slots.retain(|_, placed| *placed != old);
         k.pane_placed = false;
-    } else if k.pane_placed {
+    } else if !use_placeholders && k.pane_placed {
         if let Some(old) = k.pane {
             out.extend(delete(old, PANE_PID));
         }
@@ -233,25 +348,75 @@ fn pane_in(k: &mut Kitty, at: (u16, u16), shown: Option<(&[u8], (u16, u16))>) ->
         if k.sent.insert(id) {
             out.extend(transmit(id, png));
         }
-        out.extend(format!("\x1b[{};{}H", at.1 + 1, at.0 + 1).into_bytes());
-        out.extend(place(id, PANE_PID, c, r));
+        if use_placeholders {
+            if k.virtuals.get(&id) != Some(&(c, r)) {
+                out.extend(virtual_place(id, c, r));
+                k.virtuals.insert(id, (c, r));
+            }
+            for row in 0..r {
+                out.extend(format!("\x1b[{};{}H", at.1 + row + 1, at.0 + 1).into_bytes());
+                out.extend(placeholder_row(id, row, c).into_bytes());
+            }
+        } else {
+            out.extend(format!("\x1b[{};{}H", at.1 + 1, at.0 + 1).into_bytes());
+            out.extend(place(id, PANE_PID, c, r));
+        }
         k.pane_placed = true;
     }
     out
 }
 
+/// Prepare a multi-row inline picture for embedding directly inside scrollable
+/// `Pane::lines` when Unicode placeholders are supported.
+///
+/// Returns `(setup_bytes, placeholder_lines)` where `setup_bytes` transmits
+/// the PNG (if not already cached) and registers its `U=1` virtual placement,
+/// and `placeholder_lines` are `rows` strings ready to splice into `Pane::lines`.
+/// Returns `None` if `cols` or `rows` is zero or exceeds Kitty's diacritic table.
+pub fn inline(png: &[u8], cols: u16, rows: u16) -> Option<(Vec<u8>, Vec<String>)> {
+    match KITTY.lock() {
+        Ok(mut k) => inline_in(&mut k, png, cols, rows),
+        Err(_) => None,
+    }
+}
+
+fn inline_in(k: &mut Kitty, png: &[u8], cols: u16, rows: u16) -> Option<(Vec<u8>, Vec<String>)> {
+    if cols == 0
+        || rows == 0
+        || (cols as usize) > DIACRITICS.len()
+        || (rows as usize) > DIACRITICS.len()
+    {
+        return None;
+    }
+    let id = id_of(png);
+    let mut setup = Vec::new();
+    if k.sent.insert(id) {
+        setup.extend(transmit(id, png));
+    }
+    if k.virtuals.get(&id) != Some(&(cols, rows)) {
+        setup.extend(virtual_place(id, cols, rows));
+        k.virtuals.insert(id, (cols, rows));
+    }
+    let lines = (0..rows)
+        .map(|r| placeholder_row(id, r, cols))
+        .collect();
+    Some((setup, lines))
+}
+
 /// `pane_in` on the terminal's own record.
 pub(crate) fn pane(at: (u16, u16), shown: Option<(&[u8], (u16, u16))>) -> Vec<u8> {
+    let use_ph = placeholders_supported();
     match KITTY.lock() {
-        Ok(mut k) => pane_in(&mut k, at, shown),
+        Ok(mut k) => pane_in(&mut k, at, shown, use_ph),
         Err(_) => Vec::new(),
     }
 }
 
 /// `sync_in` on the terminal's own record.
 pub(crate) fn sync(x0: u16, x1: u16, want: &[Want]) -> Vec<u8> {
+    let use_ph = placeholders_supported();
     match KITTY.lock() {
-        Ok(mut k) => sync_in(&mut k, x0, x1, want),
+        Ok(mut k) => sync_in(&mut k, x0, x1, want, use_ph),
         Err(_) => Vec::new(),
     }
 }
@@ -271,6 +436,7 @@ pub(crate) fn cleared() {
 /// redraw. Anything not known to keep them is sent them again.
 fn cleared_in(k: &mut Kitty, keeps: bool) {
     k.slots.clear();
+    k.virtuals.clear();
     k.pane_placed = false;
     if !keeps {
         k.sent.clear();
@@ -328,11 +494,11 @@ mod tests {
             at: (4, 2),
             png: &png,
         }];
-        let first = text(&sync_in(&mut k, 0, 40, &want));
+        let first = text(&sync_in(&mut k, 0, 40, &want, false));
         assert!(first.contains("a=t,"), "{first:?}");
         assert!(first.contains("\x1b[3;5H"), "{first:?}");
         assert!(first.contains(&format!("a=p,i={},p={}", id_of(&png), pid((4, 2)))));
-        assert!(sync_in(&mut k, 0, 40, &want).is_empty());
+        assert!(sync_in(&mut k, 0, 40, &want, false).is_empty());
     }
 
     /// After a clear a picture is placed again, and sent again first unless
@@ -346,9 +512,9 @@ mod tests {
                 at: (4, 2),
                 png: &png,
             }];
-            sync_in(&mut k, 0, 40, &want);
+            sync_in(&mut k, 0, 40, &want, false);
             cleared_in(&mut k, keeps);
-            let again = text(&sync_in(&mut k, 0, 40, &want));
+            let again = text(&sync_in(&mut k, 0, 40, &want, false));
             assert!(again.contains("a=p,"), "{again:?}");
             assert_eq!(again.contains("a=t,"), sends, "{again:?}");
         }
@@ -368,6 +534,7 @@ mod tests {
                 at: (4, 2),
                 png: &png,
             }],
+            false,
         );
         let moved = text(&sync_in(
             &mut k,
@@ -377,6 +544,7 @@ mod tests {
                 at: (4, 3),
                 png: &png,
             }],
+            false,
         ));
         let del = moved.find("a=d,d=i").expect("the old placement goes");
         let put = moved.find("a=p,").expect("the new one comes");
@@ -398,9 +566,10 @@ mod tests {
                 at: (4, 2),
                 png: &png,
             }],
+            false,
         );
-        assert!(sync_in(&mut k, 20, 80, &[]).is_empty());
-        assert!(text(&sync_in(&mut k, 0, 20, &[])).contains("a=d,d=i"));
+        assert!(sync_in(&mut k, 20, 80, &[], false).is_empty());
+        assert!(text(&sync_in(&mut k, 0, 20, &[], false)).contains("a=d,d=i"));
     }
 
     #[test]
@@ -411,9 +580,9 @@ mod tests {
             at: (4, 2),
             png: &png,
         }];
-        sync_in(&mut k, 0, 40, &want);
+        sync_in(&mut k, 0, 40, &want, false);
         k.slots.clear(); // what `cleared` does
-        let again = text(&sync_in(&mut k, 0, 40, &want));
+        let again = text(&sync_in(&mut k, 0, 40, &want, false));
         assert!(
             again.contains("a=p,") && !again.contains("a=t,"),
             "{again:?}"
@@ -447,7 +616,7 @@ mod tests {
     fn the_pane_frees_what_it_no_longer_shows() {
         let mut k = Kitty::default();
         let (a, b) = (b"sheet a".to_vec(), b"sheet b".to_vec());
-        let first = text(&pane_in(&mut k, (50, 2), Some((&a, (40, 10)))));
+        let first = text(&pane_in(&mut k, (50, 2), Some((&a, (40, 10))), false));
         assert!(
             first.contains("a=t,") && first.contains("c=40,r=10"),
             "{first:?}"
@@ -455,15 +624,15 @@ mod tests {
         assert!(first.contains("\x1b[3;51H"), "{first:?}");
 
         k.pane_placed = false; // what `cleared` does
-        let same = text(&pane_in(&mut k, (50, 2), Some((&a, (40, 10)))));
+        let same = text(&pane_in(&mut k, (50, 2), Some((&a, (40, 10))), false));
         assert!(!same.contains("a=t,") && !same.contains("a=d"), "{same:?}");
 
         k.pane_placed = false;
-        let next = text(&pane_in(&mut k, (50, 2), Some((&b, (40, 10)))));
+        let next = text(&pane_in(&mut k, (50, 2), Some((&b, (40, 10))), false));
         let freed = next.find(&format!("d=I,i={}", id_of(&a))).expect("a freed");
         assert!(freed < next.find("a=t,").expect("b sent"), "{next:?}");
 
-        let gone = text(&pane_in(&mut k, (50, 2), None));
+        let gone = text(&pane_in(&mut k, (50, 2), None, false));
         assert!(gone.contains(&format!("d=I,i={}", id_of(&b))), "{gone:?}");
         assert!(!k.sent.contains(&id_of(&b)) && k.pane.is_none());
     }
@@ -474,8 +643,8 @@ mod tests {
     fn a_pane_drawn_twice_without_a_clear_deletes_before_placing() {
         let mut k = Kitty::default();
         let a = b"sheet a".to_vec();
-        pane_in(&mut k, (50, 2), Some((&a, (40, 10))));
-        let again = text(&pane_in(&mut k, (50, 2), Some((&a, (40, 10)))));
+        pane_in(&mut k, (50, 2), Some((&a, (40, 10))), false);
+        let again = text(&pane_in(&mut k, (50, 2), Some((&a, (40, 10))), false));
         let del = again.find("a=d,d=i").expect("deleted");
         assert!(del < again.find("a=p,").expect("placed"), "{again:?}");
     }
@@ -492,6 +661,7 @@ mod tests {
                 at: (4, 2),
                 png: &png,
             }],
+            false,
         );
         let out = text(&leaving_in(&mut k));
         assert!(out.starts_with("\x1b_Ga=d,d=a,"), "{out:?}");
@@ -500,9 +670,91 @@ mod tests {
     }
 
     #[test]
-    fn ids_are_stable_and_never_zero() {
+    fn ids_are_stable_nonzero_and_24_bit() {
         assert_eq!(id_of(b"abc"), id_of(b"abc"));
         assert_ne!(id_of(b"abc"), id_of(b"abd"));
         assert_ne!(id_of(b""), 0);
+        assert!(id_of(b"abc") <= 0x00ff_ffff);
+        assert!(id_of(b"") <= 0x00ff_ffff);
+    }
+
+    #[test]
+    fn unicode_placeholders_sync_without_delete_dance() {
+        let mut k = Kitty::default();
+        let png = b"face".to_vec();
+        let id = id_of(&png);
+        let first = text(&sync_in(
+            &mut k,
+            0,
+            40,
+            &[Want {
+                at: (4, 2),
+                png: &png,
+            }],
+            true,
+        ));
+        assert!(first.contains(&format!("a=t,f=100,i={id}")), "{first:?}");
+        assert!(
+            first.contains(&format!("a=p,U=1,i={id},c={ROW_CELLS},r=1")),
+            "{first:?}"
+        );
+        assert!(first.contains(PLACEHOLDER), "{first:?}");
+        assert!(!first.contains("a=d,"), "{first:?}");
+
+        // Moving to another row neither re-sends PNG nor deletes old slot.
+        let moved = text(&sync_in(
+            &mut k,
+            0,
+            40,
+            &[Want {
+                at: (4, 3),
+                png: &png,
+            }],
+            true,
+        ));
+        assert!(!moved.contains("a=t,"), "{moved:?}");
+        assert!(!moved.contains("a=p,U=1"), "{moved:?}");
+        assert!(!moved.contains("a=d,"), "{moved:?}");
+        assert!(moved.contains("\x1b[4;5H"), "{moved:?}");
+        assert!(moved.contains(PLACEHOLDER), "{moved:?}");
+    }
+
+    #[test]
+    fn unicode_placeholders_pane_draws_each_row_and_frees_on_replace() {
+        let mut k = Kitty::default();
+        let (a, b) = (b"sheet a".to_vec(), b"sheet b".to_vec());
+        let first = text(&pane_in(&mut k, (10, 2), Some((&a, (4, 3))), true));
+        assert!(first.contains("a=t,"), "{first:?}");
+        assert!(first.contains("a=p,U=1,"), "{first:?}");
+        assert!(first.contains("\x1b[3;11H"), "{first:?}");
+        assert!(first.contains("\x1b[4;11H"), "{first:?}");
+        assert!(first.contains("\x1b[5;11H"), "{first:?}");
+
+        let next = text(&pane_in(&mut k, (10, 2), Some((&b, (4, 3))), true));
+        assert!(next.contains(&format!("d=I,i={}", id_of(&a))), "{next:?}");
+        assert!(!k.virtuals.contains_key(&id_of(&a)));
+        assert!(k.virtuals.contains_key(&id_of(&b)));
+    }
+
+    #[test]
+    fn inline_prepares_scrollable_placeholder_lines_of_exact_width() {
+        let mut k = Kitty::default();
+        let png = b"inline-pic".to_vec();
+        let (setup, lines) = inline_in(&mut k, &png, 6, 4).expect("valid size");
+        let setup_s = text(&setup);
+        assert!(setup_s.contains("a=t,"), "{setup_s:?}");
+        assert!(setup_s.contains("a=p,U=1,"), "{setup_s:?}");
+        assert_eq!(lines.len(), 4);
+        for line in &lines {
+            assert_eq!(crate::width::width(line), 6);
+            assert_eq!(crate::width::clean(line), line.as_str());
+        }
+        // Second call caches transmit + virtual placement.
+        let (setup2, lines2) = inline_in(&mut k, &png, 6, 4).expect("cached");
+        assert!(setup2.is_empty(), "{setup2:?}");
+        assert_eq!(lines, lines2);
+        // Zero dimensions rejected.
+        assert!(inline_in(&mut k, &png, 0, 4).is_none());
+        assert!(inline_in(&mut k, &png, 6, 0).is_none());
     }
 }

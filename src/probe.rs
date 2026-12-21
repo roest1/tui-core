@@ -60,6 +60,9 @@ pub struct TermInfo {
     /// Whether the terminal answered kitty's graphics query. See
     /// `image::supported`, which is what the rest of the code asks.
     pub kitty: bool,
+    /// Whether the terminal supports kitty graphics protocol Unicode
+    /// placeholders (`U=1` virtual placements and `U+10EEEE` cells).
+    pub kitty_placeholders: bool,
     /// Whether a symbol followed by U+FE0F, such as `🛡️`, is drawn in two
     /// cells. False when the terminal does not say. See `width`.
     pub wide_fe0f: bool,
@@ -78,6 +81,7 @@ impl Default for TermInfo {
             attributes: Vec::new(),
             name: None,
             kitty: false,
+            kitty_placeholders: false,
             wide_fe0f: false,
         }
     }
@@ -131,6 +135,34 @@ fn da1_arrived(buf: &[u8]) -> bool {
 /// means the protocol is spoken and this use of it is not, which is a no.
 fn kitty_ok(text: &str) -> bool {
     text.contains("\x1b_Gi=31;OK")
+}
+
+/// Whether the terminal supports kitty Unicode placeholders (`U=1` virtual
+/// placements and `U+10EEEE` cells).
+///
+/// Only enabled where we know the terminal understands `U+10EEEE` — otherwise
+/// it falls through to font rendering as missing-glyph boxes.
+fn kitty_placeholders_ok(kitty: bool, term_name: Option<&str>) -> bool {
+    if !kitty {
+        return false;
+    }
+    let Some(n) = term_name else {
+        return false;
+    };
+    if n.starts_with("kitty(") || n.eq_ignore_ascii_case("ghostty") || n.starts_with("ghostty ") {
+        return true;
+    }
+    // WezTerm gained Unicode placeholder support in PR #7924 (carried in
+    // roest1/wezterm-daily starting 2026-12-21).
+    if let Some(rest) = n.strip_prefix("WezTerm ") {
+        let date: String = rest.chars().take(8).collect();
+        if date.len() == 8 {
+            if let Ok(yyyymmdd) = date.parse::<u32>() {
+                return yyyymmdd >= 20261221;
+            }
+        }
+    }
+    false
 }
 
 /// The numbers in `CSI ? 65 ; 4 ; 6 c`.
@@ -249,6 +281,7 @@ pub fn probe(indices: &[u8]) -> TermInfo {
     info.kitty = kitty_ok(&text);
     info.attributes = attributes(&text);
     info.name = name(&text);
+    info.kitty_placeholders = kitty_placeholders_ok(info.kitty, info.name.as_deref());
     info.wide_fe0f = wide_fe0f(&text);
 
     for part in text.split("\x1b]4;").skip(1) {
@@ -266,7 +299,19 @@ pub fn probe(indices: &[u8]) -> TermInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::{attributes, da1_arrived, kitty_ok, name, parse_rgb, wide_fe0f};
+    use super::{
+        attributes, da1_arrived, kitty_ok, kitty_placeholders_ok, name, parse_rgb, wide_fe0f,
+    };
+
+    #[test]
+    fn kitty_placeholders_only_on_terminals_that_implement_them() {
+        assert!(!kitty_placeholders_ok(false, Some("kitty(0.48.2)")));
+        assert!(kitty_placeholders_ok(true, Some("kitty(0.48.2)")));
+        assert!(kitty_placeholders_ok(true, Some("ghostty 1.1.0")));
+        assert!(!kitty_placeholders_ok(true, Some("WezTerm 20261209-123456")));
+        assert!(kitty_placeholders_ok(true, Some("WezTerm 20261221-150500")));
+        assert!(!kitty_placeholders_ok(true, None));
+    }
 
     /// The answer wezterm gave, measured, and the silence everything else
     /// gives.

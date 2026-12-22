@@ -27,6 +27,10 @@ pub struct CommandLine {
     /// Whether `enter` runs it and it changes something, which is drawn in
     /// another color. False for the command that shows what is on the screen.
     pub acts: bool,
+    /// Whether the screen is waiting on `y` to run it. `y` is then the
+    /// screen's and is not offered as the key that copies, and the box shows
+    /// every word: the command is what is being agreed to.
+    pub asks: bool,
 }
 
 impl CommandLine {
@@ -34,12 +38,27 @@ impl CommandLine {
         Self {
             words: words.into_iter().map(Into::into).collect(),
             acts: false,
+            asks: false,
         }
     }
 
     pub fn acts(mut self, acts: bool) -> Self {
         self.acts = acts;
         self
+    }
+
+    pub fn asks(mut self, asks: bool) -> Self {
+        self.asks = asks;
+        self
+    }
+
+    /// Text lines it may take. A command read before it is agreed to is not
+    /// cut: one that ended in `…` was run with words nobody had seen.
+    fn lines(&self) -> usize {
+        match self.asks {
+            true => usize::MAX,
+            false => LINES,
+        }
     }
 }
 
@@ -54,6 +73,7 @@ const BESIDE: u16 = 100;
 /// and a command does not, so the footer gives way first, down to this.
 const HINTS: u16 = 48;
 /// Text lines, however long the command: the list is what the screen is for.
+/// Not for one that `asks`, see `CommandLine::lines`.
 const LINES: usize = 5;
 /// Between the box's side and its text.
 const PAD: u16 = 2;
@@ -107,9 +127,10 @@ impl Bar {
         Some(format!("\x1b]52;c;{coded}\x07"))
     }
 
-    /// What `y` does, for the footer.
+    /// What `y` does, for the footer. `None` where it does nothing here: no
+    /// command, or one the screen is waiting on `y` to run.
     pub fn key(&self) -> Option<&'static str> {
-        self.line.as_ref()?;
+        self.line.as_ref().filter(|l| !l.asks)?;
         Some(if self.copied { "copied" } else { "y copy" })
     }
 
@@ -127,8 +148,8 @@ impl Bar {
             true => usual,
             false => most.max(usual),
         };
-        let lines = wrap(&line.words, text_cells(across)).len().min(LINES);
-        Some((across, lines as u16))
+        let lines = wrap(&line.words, text_cells(across)).len();
+        Some((across, lines.min(line.lines()).min(u16::MAX.into()) as u16))
     }
 
     /// Draw it in the bottom right corner, `down` rows high, with a line on its
@@ -142,14 +163,15 @@ impl Bar {
         let x = cols - across;
         let top = rows.saturating_sub(down);
         let mut lines = wrap(&line.words, text_cells(across));
-        shorten(&mut lines);
+        shorten(&mut lines, line.lines());
         // In the middle of a box that is higher than its text.
         let first = usize::from(down).saturating_sub(lines.len()) / 2;
         let [r, g, b] = surface;
         let [tr, tg, tb] = text;
         let base = format!("\x1b[0;48;2;{r};{g};{b};38;2;{tr};{tg};{tb}m");
         let pad = " ".repeat(PAD.into());
-        for i in 0..usize::from(down) {
+        // A command higher than the window is drawn as far as the window goes.
+        for i in 0..usize::from(down.min(rows)) {
             let y = top + i as u16;
             if beside(cols) {
                 let rule = style::Print("\x1b[38;5;240m\u{2502}\x1b[0m");
@@ -334,11 +356,11 @@ fn wrap(words: &[String], cells: usize) -> Vec<Vec<(usize, String)>> {
 }
 
 /// No more than `LINES`, the last of them ending in an ellipsis if some went.
-fn shorten(lines: &mut Vec<Vec<(usize, String)>>) {
-    if lines.len() <= LINES {
+fn shorten(lines: &mut Vec<Vec<(usize, String)>>, most: usize) {
+    if lines.len() <= most {
         return;
     }
-    lines.truncate(LINES);
+    lines.truncate(most);
     if let Some((_, piece)) = lines.last_mut().and_then(|l| l.last_mut()) {
         // Wider than there is room for by one, so that it is always cut.
         let room = width(piece).saturating_sub(1).max(1);
@@ -418,10 +440,28 @@ mod tests {
     }
 
     #[test]
+    fn a_command_waiting_on_y_is_whole_and_y_is_not_the_boxs() {
+        let long = "word ".repeat(40);
+        let mut bar = Bar::default();
+        bar.show(Some(CommandLine::new(words(long.trim()))));
+        assert_eq!(bar.size(40).map(|s| s.1), Some(LINES as u16));
+        assert_eq!(bar.key(), Some("y copy"));
+        bar.show(Some(CommandLine::new(words(long.trim())).asks(true)));
+        // 34 cells of text is seven words a line.
+        assert_eq!(bar.size(40).map(|s| s.1), Some(6));
+        assert_eq!(bar.key(), None);
+        let mut out = Vec::new();
+        bar.draw(&mut out, 40, 20, 6).unwrap();
+        let drawn = String::from_utf8(out).unwrap();
+        assert_eq!(drawn.matches("word").count(), 40, "{drawn:?}");
+        assert!(!drawn.contains('\u{2026}'), "{drawn:?}");
+    }
+
+    #[test]
     fn a_long_command_goes_on_in_the_next_line() {
         let text = |s: &str, cells| -> Vec<String> {
             let mut lines = wrap(&words(s), cells);
-            shorten(&mut lines);
+            shorten(&mut lines, LINES);
             let join =
                 |l: Vec<(usize, String)>| -> Vec<String> { l.into_iter().map(|p| p.1).collect() };
             lines.into_iter().map(|l| join(l).join(" ")).collect()

@@ -336,6 +336,10 @@ pub enum Flow {
     /// longer looking at. Reusing `initial_sel` rather than inventing a
     /// "go to row N" flow is what lets a host remember each tab's own cursor
     /// and hand it back on return, without `app` learning what a tab is.
+    ///
+    /// Also for a jump within the list. A row that is in view already leaves it
+    /// scrolled where it was; any other comes in near the top of the window,
+    /// with what follows it.
     Retarget,
     /// Hand the terminal back, run this command line to completion on the
     /// user's REAL tty, then take the terminal again and redraw.
@@ -511,7 +515,8 @@ pub trait Screen {
     ///
     /// Shown in a box in the bottom right corner, whichever region has the
     /// keys, with the words the last key changed lit up. `y` copies it, and is
-    /// then not sent to the screen. Asked once a frame, so have it ready.
+    /// then not sent to the screen, unless the command `asks`: a screen waiting
+    /// on `y` to run it gets that key. Asked once a frame, so have it ready.
     /// Default: none, and there is no box.
     fn command(&self) -> Option<CommandLine> {
         None

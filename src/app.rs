@@ -87,6 +87,9 @@ struct Frame {
     screen: Box<dyn Screen>,
     sel: usize,
     top: usize,
+    /// The screen put the cursor where it is, and the list has not been drawn
+    /// since: see `landed`.
+    sent: bool,
     reticle: Reticle,
     /// Which region hjkl is acting on. Travels with the screen, so coming back
     /// to one lands you where you were in every sense.
@@ -140,6 +143,7 @@ impl Frame {
             screen,
             sel: 0,
             top: 0,
+            sent: false,
             reticle: Reticle::new(0),
             focus: Focus::List,
             pane_top: 0,
@@ -174,6 +178,7 @@ impl Frame {
         let tab = self.screen.tabs().map(|t| t.active);
         if tab != self.tab {
             self.tab = tab;
+            self.top = 0;
             self.filter.clear();
             self.side_sel = 0;
             self.side_top = 0;
@@ -307,7 +312,7 @@ impl Frame {
     fn open(&mut self, rows: &[Row]) {
         let vis = crate::filter::visible(rows, &self.filter);
         self.sel = start_sel(self.screen.as_ref(), rows, &vis);
-        self.top = 0;
+        self.sent = true;
         self.pane_top = 0;
         self.reticle = Reticle::new(self.sel);
         if let Some(at) = under_cursor(rows, &vis, self.sel) {
@@ -903,8 +908,13 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         }
         let geo = layout(screen_rows, tabs.is_some(), under.height);
         let list_h = geo.list_h;
+        frame.top = filled(&rows, &vis, frame.top, frame.sel, list_h);
+        frame.side_top = filled(&side, &svis, frame.side_top, frame.side_sel, list_h);
 
         // Keep each cursor on screen.
+        if std::mem::take(&mut frame.sent) {
+            frame.top = landed(frame.top, frame.sel, list_h, vis.len());
+        }
         frame.top = scrolled(frame.top, frame.sel, list_h);
         frame.side_top = scrolled(frame.side_top, frame.side_sel, list_h);
 
@@ -1111,6 +1121,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 if frame.tab == tab && before.get(sel).copied().flatten().is_some() {
                     (frame.top, frame.pane_top) = (top, pane_top);
                     frame.relisted(&rows, &before, sel);
+                    // Going along with its row, it was not sent anywhere.
+                    frame.sent = !frame.carried;
                 }
                 last = Instant::now();
                 continue;
@@ -1734,6 +1746,24 @@ fn jump(rows: &[Row], vis: &[usize], sel: usize, action: Action, half: usize) ->
     }
 }
 
+/// The scroll offset that leaves nothing out while there are lines to spare.
+///
+/// `scrolled` follows the cursor and knows no other row, so by itself it leaves
+/// two things off the window for good. A list that got shorter, or a window that
+/// got taller, was drawn from the old offset with empty lines under it. And a
+/// heading over the first row that can be picked, or a note under the last, is
+/// nowhere a cursor can go to bring it back.
+fn filled(rows: &[Row], vis: &[usize], top: usize, sel: usize, height: usize) -> usize {
+    let end = vis.len().saturating_sub(height);
+    if sel < height && scan(rows, vis, sel as isize - 1, -1).is_none() {
+        0
+    } else if sel >= end && scan(rows, vis, sel as isize + 1, 1).is_none() {
+        end
+    } else {
+        top.min(end)
+    }
+}
+
 /// The scroll offset that keeps `sel` among the `height` rows drawn.
 fn scrolled(top: usize, sel: usize, height: usize) -> usize {
     if sel < top {
@@ -1743,6 +1773,27 @@ fn scrolled(top: usize, sel: usize, height: usize) -> usize {
     } else {
         top
     }
+}
+
+/// Rows kept above one the screen sent the cursor to: enough to see what it
+/// comes after, and to say that the list goes on that way.
+const ABOVE: usize = 2;
+
+/// The scroll offset for a cursor the screen sent to `sel`, in a list of `len`.
+///
+/// Where `scrolled` would do for a key, a row jumped to from above came in on
+/// the last line, and what it was jumped to for was under the window. One that
+/// is in view already moves nothing.
+fn landed(top: usize, sel: usize, height: usize, len: usize) -> usize {
+    // The jump may have closed a group, and left the window past the end.
+    let end = len.saturating_sub(height);
+    let top = top.min(end);
+    if (top..top + height).contains(&sel) {
+        return top;
+    }
+    // In a window of a few rows, those above must not push it out.
+    let above = ABOVE.min(height.saturating_sub(1) / 2);
+    sel.saturating_sub(above).min(end)
 }
 
 /// Everything about the frame that is not the screen itself.
@@ -2628,8 +2679,8 @@ pub(crate) fn truncate(s: &str, width: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        band, draw_rows, first_selectable, footer_lines, full_label_cells, jump, layout, on_band,
-        poll_timeout, scrolled, seek, settled, under_cursor, Duration, View, FRAME,
+        band, draw_rows, first_selectable, footer_lines, full_label_cells, jump, landed, layout,
+        on_band, poll_timeout, scrolled, seek, settled, under_cursor, Duration, View, FRAME,
     };
     use crate::nav::Action;
     use crate::screen::Row;
@@ -2723,6 +2774,30 @@ mod tests {
         assert_eq!(jump(&rows, &all, 2, Action::PageUp, 40), 0);
     }
 
+    /// The offset goes no further than the last windowful, and to either end
+    /// once no row that can be picked is left on that side.
+    #[test]
+    fn no_line_is_empty_while_rows_are_hidden() {
+        use super::filled;
+        let mut rows: Vec<Row> = (0..40).map(|i| Row::leaf(format!("row-{i}"))).collect();
+        rows[0].selectable = false;
+        rows[39].selectable = false;
+        let all: Vec<usize> = (0..40).collect();
+        // In the middle, the offset is left alone.
+        assert_eq!(filled(&rows, &all, 12, 15, 10), 12);
+        // Taller than what is left under the offset.
+        assert_eq!(filled(&rows, &all, 25, 30, 20), 20);
+        // On the first row that can be picked, and on the last.
+        assert_eq!(filled(&rows, &all, 1, 1, 10), 0);
+        assert_eq!(filled(&rows, &all, 29, 38, 10), 30);
+        // The cursor comes first where a window has no room for both.
+        assert_eq!(filled(&rows, &all, 1, 1, 1), 1);
+        assert_eq!(filled(&rows, &all, 38, 38, 1), 38);
+        // Fewer than fit, and none.
+        assert_eq!(filled(&rows, &all[..5], 3, 4, 10), 0);
+        assert_eq!(filled(&rows, &[], 3, 0, 10), 0);
+    }
+
     /// The offset only moves when the cursor would otherwise leave the rows
     /// drawn -- for the sidebar now, as well as for the list.
     #[test]
@@ -2731,6 +2806,29 @@ mod tests {
         assert_eq!(scrolled(0, 10, 10), 1);
         assert_eq!(scrolled(5, 2, 10), 2);
         assert_eq!(scrolled(5, 9, 0), 5);
+    }
+
+    /// Sent somewhere, the cursor is drawn with rows after it, in every window
+    /// and wherever the list was scrolled to.
+    #[test]
+    fn a_jump_leaves_room_under_the_row() {
+        assert_eq!(landed(0, 30, 21, 100), 28);
+        assert_eq!(landed(60, 30, 21, 100), 28);
+        // In view, so nothing moves.
+        assert_eq!(landed(20, 40, 21, 100), 20);
+        // No rows are left empty at the end, nor after the list got shorter.
+        assert_eq!(landed(0, 97, 21, 100), 79);
+        assert_eq!(landed(50, 45, 21, 55), 34);
+        assert_eq!(landed(50, 0, 21, 0), 0);
+        for height in 1..6 {
+            for len in 1..12 {
+                for (top, sel) in (0..12).flat_map(|t| (0..len).map(move |s| (t, s))) {
+                    let at = landed(top, sel, height, len);
+                    let seen = (at..at + height).contains(&sel);
+                    assert!(seen, "row {sel} of {len} from {at}, {height} high");
+                }
+            }
+        }
     }
 
     /// A plain screen with a one-line footer must get the geometry it had

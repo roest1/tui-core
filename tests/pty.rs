@@ -148,6 +148,18 @@ const CHECKS: &[(&str, Check)] = &[
     ),
     ("a_resize_redraws_the_frame", a_resize_redraws_the_frame),
     (
+        "a_taller_window_is_filled_with_rows",
+        a_taller_window_is_filled_with_rows,
+    ),
+    (
+        "rows_past_the_last_stop_can_be_seen",
+        rows_past_the_last_stop_can_be_seen,
+    ),
+    (
+        "a_match_is_shown_under_its_heading",
+        a_match_is_shown_under_its_heading,
+    ),
+    (
         "ctrl_c_stops_the_child_and_not_the_tui",
         ctrl_c_stops_the_child_and_not_the_tui,
     ),
@@ -208,6 +220,14 @@ const CHECKS: &[(&str, Check)] = &[
         a_screen_that_moves_itself_moves_the_cursor,
     ),
     (
+        "a_row_jumped_to_has_what_follows_it_in_view",
+        a_row_jumped_to_has_what_follows_it_in_view,
+    ),
+    (
+        "a_jump_to_a_row_in_view_does_not_scroll",
+        a_jump_to_a_row_in_view_does_not_scroll,
+    ),
+    (
         "a_narrow_window_shows_one_column_at_a_time",
         a_narrow_window_shows_one_column_at_a_time,
     ),
@@ -259,6 +279,10 @@ const CHECKS: &[(&str, Check)] = &[
     (
         "a_sidebar_cursor_follows_its_row_id",
         a_sidebar_cursor_follows_its_row_id,
+    ),
+    (
+        "y_is_the_screens_while_it_asks",
+        y_is_the_screens_while_it_asks,
     ),
 ];
 
@@ -723,6 +747,47 @@ fn a_screen_that_moves_itself_moves_the_cursor() -> Result<(), String> {
     })
 }
 
+/// `n` in a diff went to the next file and left its name on the last line, with
+/// all of its changes under the window. By a key's answer and by the screen's
+/// own clock alike.
+fn a_row_jumped_to_has_what_follows_it_in_view() -> Result<(), String> {
+    for key in ["n", "t"] {
+        let mut t = Term::open("diff", 24, 100)?;
+        t.wait("the first frame", |t| t.shows("[ file-00 ]"))?;
+        t.send(key)?;
+        t.wait("the next file near the top", |t| {
+            t.line(3).contains("[ file-30 ]") && t.line(21).contains("line-48")
+        })?;
+        t.send("j")?;
+        t.wait("j to move the cursor and not the list", |t| {
+            t.line(4).contains("[ line-31 ]")
+        })?;
+        t.send(key)?;
+        t.wait("the file after it", |t| t.line(3).contains("[ file-60 ]"))?;
+        // Three rows from the end, and nothing is drawn under the last one.
+        t.send(key)?;
+        t.wait("the last file, with the window full", |t| {
+            t.line(19).contains("[ file-97 ]") && t.line(21).contains("line-99")
+        })?;
+    }
+    Ok(())
+}
+
+/// The list went back to its start before the cursor was looked for, so closing
+/// a group in the middle of the window took the whole list with it.
+fn a_jump_to_a_row_in_view_does_not_scroll() -> Result<(), String> {
+    let mut t = Term::open("diff", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("[ file-00 ]"))?;
+    t.send(&"j".repeat(40))?;
+    t.wait("the cursor further down", |t| {
+        t.line(21).contains("[ line-40 ]")
+    })?;
+    t.send("N")?;
+    t.wait("the file it is in, where it was", |t| {
+        t.line(11).contains("[ file-30 ]") && t.line(21).contains("line-40")
+    })
+}
+
 /// Over ssh a frame arrives in pieces, and the piece that cleared the screen
 /// was shown before the one that filled it: a blink at every refresh.
 fn a_frame_is_shown_whole() -> Result<(), String> {
@@ -862,6 +927,47 @@ fn a_resize_redraws_the_frame() -> Result<(), String> {
     t.resize(34, 100)?;
     t.wait("the divider on the new rows", |t| {
         t.line(28).contains('\u{2502}')
+    })
+}
+
+/// Scrolled to its end, a list kept its first row where it was when the window
+/// grew, and the new half of the window stayed empty.
+fn a_taller_window_is_filled_with_rows() -> Result<(), String> {
+    let mut t = Term::open("table", 14, 100)?;
+    t.wait("the first frame", |t| t.shows("[ row-00 ]"))?;
+    t.send("G")?;
+    t.wait("the last row", |t| t.shows("[ row-39 ]"))?;
+    t.resize(34, 100)?;
+    t.wait("rows in all of the window", |t| {
+        t.line(1).contains("row-") && t.line(31).contains("40 in all")
+    })
+}
+
+/// The heading of a table is a row no cursor stops on. Scrolled off, it never
+/// came back: `gg` went to the first row that can be picked and no further.
+fn rows_past_the_last_stop_can_be_seen() -> Result<(), String> {
+    let mut t = Term::open("table", 24, 100)?;
+    t.wait("the first frame", |t| t.line(1).contains("NAME"))?;
+    t.send("G")?;
+    t.wait("what is under the last row", |t| {
+        t.shows("[ row-39 ]") && t.line(21).contains("40 in all")
+    })?;
+    t.send("gg")?;
+    t.wait("what is over the first", |t| {
+        t.line(1).contains("NAME") && t.line(2).contains("[ row-00 ]")
+    })
+}
+
+/// `/` from far down a list. The cursor goes to the match and not to the group
+/// it is in, and the group was left above the window with room for it below.
+fn a_match_is_shown_under_its_heading() -> Result<(), String> {
+    let mut t = Term::open("shelf", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("shelf"))?;
+    t.send("G")?;
+    t.wait("the last row", |t| t.shows("[ book-39 ]"))?;
+    t.send("/book-07")?;
+    t.wait("the match under its group", |t| {
+        t.line(1).contains("shelf") && t.line(2).contains("[ book-07 ]")
     })
 }
 
@@ -1328,6 +1434,24 @@ fn y_copies_the_command() -> Result<(), String> {
     t.wait("the screen's own y", |t| t.shows("screen got y"))
 }
 
+/// A screen waiting on `y` to run its command gets the key, and nothing says
+/// that `y` would copy.
+fn y_is_the_screens_while_it_asks() -> Result<(), String> {
+    let mut t = Term::open("typist", 32, 120)?;
+    t.wait("the command", |t| t.shows("$ make") && t.shows("y copy"))?;
+    t.send("a")?;
+    t.wait("the question", |t| t.shows("y runs it"))?;
+    if t.shows("y copy") {
+        return Err(format!("  y is offered as copy too:\n{}", t.grid));
+    }
+    t.send("y")?;
+    t.wait("the screen's own y", |t| t.shows("screen got y"))?;
+    match t.wrote(b"\x1b]52;") {
+        true => Err(format!("  copied as well:\n{}", t.grid)),
+        false => Ok(()),
+    }
+}
+
 /// A child on a pty, and what its screen would be showing.
 struct Term {
     master: File,
@@ -1723,13 +1847,17 @@ fn show(which: &str) {
         )),
         "hostile" => Box::new(Hostile { took: None }),
         "jumper" => Box::new(Jumper::default()),
+        "diff" => Box::new(Diff::default()),
         "race" => Box::new(Race::new()),
+        "shelf" => Box::new(Table { grouped: true }),
+        "table" => Box::new(Table { grouped: false }),
         "teams" => Box::new(Teams::default()),
         "canvas" => Box::new(Drawn::new()),
         "emoji" => Box::new(Emoji),
         "typist" => Box::new(Typist {
             words: 1,
             got_y: false,
+            asks: false,
         }),
         "three" => Box::new(ThreePane::new()),
         "long" => Box::new(Plain::named(
@@ -1987,6 +2115,8 @@ impl Screen for Hostile {
 struct Typist {
     words: usize,
     got_y: bool,
+    /// After `a`: waiting on `y` to run what it shows.
+    asks: bool,
 }
 
 impl Screen for Typist {
@@ -1997,9 +2127,10 @@ impl Screen for Typist {
         (0..40).map(|i| Row::leaf(format!("row-{i}"))).collect()
     }
     fn footer(&self) -> String {
-        match self.got_y {
-            true => "screen got y".into(),
-            false => "enter adds a word".into(),
+        match (self.got_y, self.asks) {
+            (true, _) => "screen got y".into(),
+            (false, true) => "y runs it".into(),
+            (false, false) => "enter adds a word".into(),
         }
     }
     fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
@@ -2010,12 +2141,13 @@ impl Screen for Typist {
             0 => "make".to_string(),
             i => format!("word-{i}"),
         };
-        (self.words > 0).then(|| CommandLine::new((0..self.words).map(word)))
+        (self.words > 0).then(|| CommandLine::new((0..self.words).map(word)).asks(self.asks))
     }
     fn on_action(&mut self, action: Action, _: usize) -> Flow {
         match action {
             Action::Activate => self.words += 1,
             Action::Key('0') => self.words = 0,
+            Action::Key('a') => self.asks = true,
             Action::Key('y') => self.got_y = true,
             _ => return Flow::Continue,
         }
@@ -2075,6 +2207,74 @@ impl Screen for Jumper {
             _ => return Flow::Continue,
         }
         Flow::Dirty
+    }
+}
+
+/// A hundred lines in four files. `n` and `N` go to the next one and the one
+/// before; `t` is `n`, answered by `tick`.
+#[derive(Default)]
+struct Diff {
+    on: usize,
+    asked: bool,
+}
+
+impl Diff {
+    const FILES: [usize; 4] = [0, 30, 60, 97];
+
+    fn next(&mut self) {
+        let next = Self::FILES.iter().find(|&&f| f > self.on);
+        self.on = *next.unwrap_or(&self.on);
+    }
+}
+
+impl Screen for Diff {
+    fn title(&self) -> String {
+        "diff".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        (0..100)
+            .map(|i| match Self::FILES.contains(&i) {
+                true => Row::leaf(format!("file-{i:02}")),
+                false => Row::leaf(format!("line-{i:02}")),
+            })
+            .collect()
+    }
+    fn footer(&self) -> String {
+        "diff keys".into()
+    }
+    fn split(&self) -> Split {
+        Split::Full
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane::default()
+    }
+    fn focus(&mut self, sel: usize) {
+        self.on = sel;
+    }
+    fn initial_sel(&self) -> usize {
+        self.on
+    }
+    fn tick(&mut self) -> Tick {
+        if std::mem::take(&mut self.asked) {
+            self.next();
+            return Tick::Retarget;
+        }
+        Tick::Idle
+    }
+    fn on_action(&mut self, action: Action, _: usize) -> Flow {
+        match action {
+            Action::Key('n') => self.next(),
+            Action::Key('N') => {
+                let before = Self::FILES.iter().rfind(|&&f| f < self.on);
+                self.on = *before.unwrap_or(&self.on);
+            }
+            Action::Key('t') => {
+                self.asked = true;
+                return Flow::Dirty;
+            }
+            _ => return Flow::Continue,
+        }
+        Flow::Retarget
     }
 }
 
@@ -2231,6 +2431,48 @@ impl Screen for Emoji {
             image: None,
             lines: Vec::new(),
         }
+    }
+    fn on_action(&mut self, _: Action, _: usize) -> Flow {
+        Flow::Continue
+    }
+}
+
+/// Forty rows under a heading that is a line of text, or a group.
+struct Table {
+    grouped: bool,
+}
+
+impl Screen for Table {
+    fn title(&self) -> String {
+        "table".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        let mut head = Row::leaf(if self.grouped { "shelf" } else { "NAME" });
+        head.group = self.grouped;
+        head.expanded = self.grouped;
+        head.selectable = self.grouped;
+        let name = if self.grouped { "book" } else { "row" };
+        let mut rows = vec![head];
+        rows.extend((0..40).map(|i| {
+            let mut row = Row::leaf(format!("{name}-{i:02}"));
+            row.depth = u16::from(self.grouped);
+            row
+        }));
+        if !self.grouped {
+            let mut foot = Row::leaf("40 in all");
+            foot.selectable = false;
+            rows.push(foot);
+        }
+        rows
+    }
+    fn split(&self) -> Split {
+        Split::Full
+    }
+    fn footer(&self) -> String {
+        "table keys".into()
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane::default()
     }
     fn on_action(&mut self, _: Action, _: usize) -> Flow {
         Flow::Continue

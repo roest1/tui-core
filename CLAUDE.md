@@ -113,6 +113,10 @@ were; trim them here.
   *What a key changed stays lit until a key that changes nothing*, and not for a time, so an
   idle screen still writes nothing. `y` is the framework's only while there is a command, and
   is not in `nav`.
+
+  *A command that `asks` is the screen's to run on `y`*, so the key goes to the screen, the
+  footer does not offer to copy, and the box takes as many lines as the command has. Cut at
+  five with `…`, it was agreed to by somebody who had not read the end of it.
 - **The two redraws are deliberate.** `app` redraws the row list per frame and
   the right-hand pane only when the *selection* changes, because a pane
   redraw is a full-screen clear and repaint. At 60fps that is megabytes a
@@ -216,6 +220,12 @@ were; trim them here.
   first, so there is no key left to answer `Flow::Retarget` to. `Tick::Changed` left the
   cursor at the old tab's position: "Go to PR #208" landed on #214, and `enter` acted on it.
   Either Retarget clears the filter and the sidebar cursor when the tab is another one.
+
+- **A row a screen sends the cursor to lands near the top, a row a key moves to at the edge**
+  (`landed`, `scrolled`). `n` in github-tui's diff left the next file's name on the last line
+  and its changes under the window. A row already in view moves nothing, which is what closing
+  a group from inside it needs. A cursor that goes along with its own row (`Row::moves_as`) was
+  not sent anywhere, or a list that sorts itself would leap when the row crossed the edge.
 
 - **`Flow::Ask` is screen-driven, and smaller than expected.** Filtering means
   the same thing everywhere so the framework does it; a VALUE only the screen

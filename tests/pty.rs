@@ -264,6 +264,10 @@ const CHECKS: &[(&str, Check)] = &[
     ),
     ("the_command_is_in_the_corner", the_command_is_in_the_corner),
     ("y_copies_the_command", y_copies_the_command),
+    (
+        "y_is_the_screens_while_it_asks",
+        y_is_the_screens_while_it_asks,
+    ),
 ];
 
 // ─── The checks ──────────────────────────────────────────────────────────
@@ -1336,6 +1340,24 @@ fn y_copies_the_command() -> Result<(), String> {
     t.wait("the screen's own y", |t| t.shows("screen got y"))
 }
 
+/// A screen waiting on `y` to run its command gets the key, and nothing says
+/// that `y` would copy.
+fn y_is_the_screens_while_it_asks() -> Result<(), String> {
+    let mut t = Term::open("typist", 32, 120)?;
+    t.wait("the command", |t| t.shows("$ make") && t.shows("y copy"))?;
+    t.send("a")?;
+    t.wait("the question", |t| t.shows("y runs it"))?;
+    if t.shows("y copy") {
+        return Err(format!("  y is offered as copy too:\n{}", t.grid));
+    }
+    t.send("y")?;
+    t.wait("the screen's own y", |t| t.shows("screen got y"))?;
+    match t.wrote(b"\x1b]52;") {
+        true => Err(format!("  copied as well:\n{}", t.grid)),
+        false => Ok(()),
+    }
+}
+
 /// A child on a pty, and what its screen would be showing.
 struct Term {
     master: File,
@@ -1741,6 +1763,7 @@ fn show(which: &str) {
         "typist" => Box::new(Typist {
             words: 1,
             got_y: false,
+            asks: false,
         }),
         "long" => Box::new(Plain::named(
             "a-label-that-is-much-longer-than-the-left-column-can-possibly-hold",
@@ -1997,6 +2020,8 @@ impl Screen for Hostile {
 struct Typist {
     words: usize,
     got_y: bool,
+    /// After `a`: waiting on `y` to run what it shows.
+    asks: bool,
 }
 
 impl Screen for Typist {
@@ -2007,9 +2032,10 @@ impl Screen for Typist {
         (0..40).map(|i| Row::leaf(format!("row-{i}"))).collect()
     }
     fn footer(&self) -> String {
-        match self.got_y {
-            true => "screen got y".into(),
-            false => "enter adds a word".into(),
+        match (self.got_y, self.asks) {
+            (true, _) => "screen got y".into(),
+            (false, true) => "y runs it".into(),
+            (false, false) => "enter adds a word".into(),
         }
     }
     fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
@@ -2020,12 +2046,13 @@ impl Screen for Typist {
             0 => "make".to_string(),
             i => format!("word-{i}"),
         };
-        (self.words > 0).then(|| CommandLine::new((0..self.words).map(word)))
+        (self.words > 0).then(|| CommandLine::new((0..self.words).map(word)).asks(self.asks))
     }
     fn on_action(&mut self, action: Action, _: usize) -> Flow {
         match action {
             Action::Activate => self.words += 1,
             Action::Key('0') => self.words = 0,
+            Action::Key('a') => self.asks = true,
             Action::Key('y') => self.got_y = true,
             _ => return Flow::Continue,
         }

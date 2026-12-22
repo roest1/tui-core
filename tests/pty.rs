@@ -220,6 +220,14 @@ const CHECKS: &[(&str, Check)] = &[
         a_screen_that_moves_itself_moves_the_cursor,
     ),
     (
+        "a_row_jumped_to_has_what_follows_it_in_view",
+        a_row_jumped_to_has_what_follows_it_in_view,
+    ),
+    (
+        "a_jump_to_a_row_in_view_does_not_scroll",
+        a_jump_to_a_row_in_view_does_not_scroll,
+    ),
+    (
         "a_narrow_window_shows_one_column_at_a_time",
         a_narrow_window_shows_one_column_at_a_time,
     ),
@@ -638,6 +646,47 @@ fn a_screen_that_moves_itself_moves_the_cursor() -> Result<(), String> {
     t.send("\r")?;
     t.wait("that row to be the one acted on", |t| {
         t.footer().contains("opened to-2")
+    })
+}
+
+/// `n` in a diff went to the next file and left its name on the last line, with
+/// all of its changes under the window. By a key's answer and by the screen's
+/// own clock alike.
+fn a_row_jumped_to_has_what_follows_it_in_view() -> Result<(), String> {
+    for key in ["n", "t"] {
+        let mut t = Term::open("diff", 24, 100)?;
+        t.wait("the first frame", |t| t.shows("[ file-00 ]"))?;
+        t.send(key)?;
+        t.wait("the next file near the top", |t| {
+            t.line(3).contains("[ file-30 ]") && t.line(21).contains("line-48")
+        })?;
+        t.send("j")?;
+        t.wait("j to move the cursor and not the list", |t| {
+            t.line(4).contains("[ line-31 ]")
+        })?;
+        t.send(key)?;
+        t.wait("the file after it", |t| t.line(3).contains("[ file-60 ]"))?;
+        // Three rows from the end, and nothing is drawn under the last one.
+        t.send(key)?;
+        t.wait("the last file, with the window full", |t| {
+            t.line(19).contains("[ file-97 ]") && t.line(21).contains("line-99")
+        })?;
+    }
+    Ok(())
+}
+
+/// The list went back to its start before the cursor was looked for, so closing
+/// a group in the middle of the window took the whole list with it.
+fn a_jump_to_a_row_in_view_does_not_scroll() -> Result<(), String> {
+    let mut t = Term::open("diff", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("[ file-00 ]"))?;
+    t.send(&"j".repeat(40))?;
+    t.wait("the cursor further down", |t| {
+        t.line(21).contains("[ line-40 ]")
+    })?;
+    t.send("N")?;
+    t.wait("the file it is in, where it was", |t| {
+        t.line(11).contains("[ file-30 ]") && t.line(21).contains("line-40")
     })
 }
 
@@ -1682,6 +1731,7 @@ fn show(which: &str) {
         )),
         "hostile" => Box::new(Hostile { took: None }),
         "jumper" => Box::new(Jumper::default()),
+        "diff" => Box::new(Diff::default()),
         "race" => Box::new(Race::new()),
         "shelf" => Box::new(Table { grouped: true }),
         "table" => Box::new(Table { grouped: false }),
@@ -2035,6 +2085,74 @@ impl Screen for Jumper {
             _ => return Flow::Continue,
         }
         Flow::Dirty
+    }
+}
+
+/// A hundred lines in four files. `n` and `N` go to the next one and the one
+/// before; `t` is `n`, answered by `tick`.
+#[derive(Default)]
+struct Diff {
+    on: usize,
+    asked: bool,
+}
+
+impl Diff {
+    const FILES: [usize; 4] = [0, 30, 60, 97];
+
+    fn next(&mut self) {
+        let next = Self::FILES.iter().find(|&&f| f > self.on);
+        self.on = *next.unwrap_or(&self.on);
+    }
+}
+
+impl Screen for Diff {
+    fn title(&self) -> String {
+        "diff".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        (0..100)
+            .map(|i| match Self::FILES.contains(&i) {
+                true => Row::leaf(format!("file-{i:02}")),
+                false => Row::leaf(format!("line-{i:02}")),
+            })
+            .collect()
+    }
+    fn footer(&self) -> String {
+        "diff keys".into()
+    }
+    fn split(&self) -> Split {
+        Split::Full
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane::default()
+    }
+    fn focus(&mut self, sel: usize) {
+        self.on = sel;
+    }
+    fn initial_sel(&self) -> usize {
+        self.on
+    }
+    fn tick(&mut self) -> Tick {
+        if std::mem::take(&mut self.asked) {
+            self.next();
+            return Tick::Retarget;
+        }
+        Tick::Idle
+    }
+    fn on_action(&mut self, action: Action, _: usize) -> Flow {
+        match action {
+            Action::Key('n') => self.next(),
+            Action::Key('N') => {
+                let before = Self::FILES.iter().rfind(|&&f| f < self.on);
+                self.on = *before.unwrap_or(&self.on);
+            }
+            Action::Key('t') => {
+                self.asked = true;
+                return Flow::Dirty;
+            }
+            _ => return Flow::Continue,
+        }
+        Flow::Retarget
     }
 }
 

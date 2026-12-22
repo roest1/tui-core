@@ -323,6 +323,10 @@ pub enum Flow {
     /// longer looking at. Reusing `initial_sel` rather than inventing a
     /// "go to row N" flow is what lets a host remember each tab's own cursor
     /// and hand it back on return, without `app` learning what a tab is.
+    ///
+    /// Also for a jump within the list. A row that is in view already leaves it
+    /// scrolled where it was; any other comes in near the top of the window,
+    /// with what follows it.
     Retarget,
     /// Hand the terminal back, run this command line to completion on the
     /// user's REAL tty, then take the terminal again and redraw.

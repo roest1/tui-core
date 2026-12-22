@@ -284,6 +284,10 @@ const CHECKS: &[(&str, Check)] = &[
         "y_is_the_screens_while_it_asks",
         y_is_the_screens_while_it_asks,
     ),
+    (
+        "a_picture_scrolls_with_the_text_it_is_in",
+        a_picture_scrolls_with_the_text_it_is_in,
+    ),
 ];
 
 // ─── The checks ──────────────────────────────────────────────────────────
@@ -343,6 +347,49 @@ fn a_pty_modal_runs_a_child_and_returns_its_result() -> Result<(), String> {
         "modal closes and delivers result to Screen::answered",
         |t| !t.shows("inside-modal") && t.footer().contains("draft=hello from pty"),
     )
+}
+
+/// A picture is drawn by cells that name it, so the terminal has to have it
+/// before the first of them, and only needs it once.
+fn a_picture_scrolls_with_the_text_it_is_in() -> Result<(), String> {
+    // Too short for the list: the picture starts below the window.
+    let mut t = Term::open_unanswered("album", 14, 100)?;
+    t.wait("the question about pictures", |t| {
+        contains(&t.raw, b"\x1b_Gi=31") && contains(&t.raw, b"\x1b[c")
+    })?;
+    // The two cursor reports: the symbol took one cell, the placement none.
+    t.send("\x1b_Gi=31;OK\x1b\\\x1bP>|WezTerm 1\x1b\\\x1b[1;2R\x1b[1;1R\x1b[?65;1c")?;
+    t.wait("the first frame", |t| t.shows("line-0"))?;
+    let first = |t: &Term, what: &[u8]| t.raw.windows(what.len()).position(|w| w == what);
+    const SENT: &[u8] = b"\x1b_Ga=t,";
+    if contains(&t.raw, SENT) {
+        return Err("  a picture out of view was sent".into());
+    }
+    let tile = tui_core::image::PLACEHOLDER;
+    let tiles = |t: &Term| {
+        let screen = t.grid.to_string();
+        screen.lines().filter(|l| l.contains(tile)).count()
+    };
+    t.send("G")?;
+    t.wait("the last line, with the picture over it", |t| {
+        t.shows("line-29") && tiles(t) == 3
+    })?;
+    let drawn = first(&t, tile.to_string().as_bytes());
+    if first(&t, SENT) > drawn || first(&t, b"\x1b_Ga=p,U=1") > drawn {
+        return Err("  the picture was drawn before it was sent".into());
+    }
+    t.send("gg")?;
+    t.wait("the top, without it", |t| {
+        t.shows("line-0") && tiles(t) == 0
+    })?;
+    t.send("G")?;
+    t.wait("the picture again", |t| tiles(t) == 3)?;
+    t.resize(16, 100)?;
+    t.wait("it after a clear", |t| t.shows("line-29") && tiles(t) == 3)?;
+    match t.raw.windows(SENT.len()).filter(|w| *w == SENT).count() {
+        1 => Ok(()),
+        n => Err(format!("  the picture was sent {n} times")),
+    }
 }
 
 /// The PTY holds only part of a long paste until the program reads. The rest was
@@ -1690,6 +1737,7 @@ enum State {
     Escape,
     Csi(String),
     Osc,
+    Apc,
 }
 
 /// The second cell of a wide character.
@@ -1766,6 +1814,7 @@ impl Grid {
             State::Escape => match c {
                 '[' => self.state = State::Csi(String::new()),
                 ']' => self.state = State::Osc,
+                '_' => self.state = State::Apc,
                 _ => {}
             },
             State::Csi(mut params) => match c {
@@ -1787,6 +1836,9 @@ impl Grid {
             // any other way.
             State::Osc if c == '\x07' => {}
             State::Osc => self.state = State::Osc,
+            // A picture. The `\` after the ESC that ends it says nothing.
+            State::Apc if c == '\x1b' => self.state = State::Escape,
+            State::Apc => self.state = State::Apc,
         }
     }
 
@@ -1860,6 +1912,7 @@ fn show(which: &str) {
             asks: false,
         }),
         "three" => Box::new(ThreePane::new()),
+        "album" => Box::new(Album),
         "long" => Box::new(Plain::named(
             "a-label-that-is-much-longer-than-the-left-column-can-possibly-hold",
         )),
@@ -2655,6 +2708,37 @@ impl Screen for Plain {
             };
         }
         Flow::Dirty
+    }
+}
+
+/// Thirty lines, and a picture three rows tall near the end.
+struct Album;
+
+/// Held for the life of the child, as `image::tiles` asks.
+static ALBUM: std::sync::LazyLock<std::sync::Arc<Vec<u8>>> =
+    std::sync::LazyLock::new(|| std::sync::Arc::new(b"a picture".to_vec()));
+
+impl Screen for Album {
+    fn title(&self) -> String {
+        "album".into()
+    }
+    fn split(&self) -> Split {
+        Split::Full
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        let mut rows: Vec<Row> = (0..30).map(|n| Row::leaf(format!("line-{n}"))).collect();
+        let picture = tui_core::image::tiles(&ALBUM, 8, 3).unwrap_or_default();
+        rows.splice(26..26, picture.into_iter().map(Row::leaf));
+        rows
+    }
+    fn footer(&self) -> String {
+        String::new()
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane::default()
+    }
+    fn on_action(&mut self, _: Action, _: usize) -> Flow {
+        Flow::Continue
     }
 }
 

@@ -25,7 +25,7 @@
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::{HashMap, HashSet};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 /// A row's picture is this many cells wide and one row tall.
 pub const ROW_CELLS: u16 = 2;
@@ -209,7 +209,32 @@ struct Kitty {
     pane: Option<u32>,
     /// Whether that picture is placed now. A clear takes the placement.
     pane_placed: bool,
+    /// The pictures handed out by `tiles`, by id.
+    tiled: HashMap<u32, Tiled>,
+    /// Counts what `tiled_in` drew, so that the longest unseen goes first.
+    clock: u64,
 }
+
+/// A picture that is part of a screen's text.
+struct Tiled {
+    /// The whole hash of the bytes and the box. The id is 24 bits of it, and a
+    /// thousand pictures share one about once in thirty sessions.
+    hash: u64,
+    /// The screen's. When it lets go of the picture there is nothing to send.
+    png: Weak<Vec<u8>>,
+    cells: (u16, u16),
+    /// What it takes in the terminal: four bytes a pixel, whatever the PNG was.
+    bytes: usize,
+    /// `Kitty::clock` when it was last on the screen.
+    seen: u64,
+}
+
+/// How much the pictures in lines may take in the terminal together. What goes
+/// is what was longest unseen. wezterm will not do this: past 320 MB it frees
+/// only pictures with no placement, and these keep theirs, so without a limit a
+/// long list of them grows for as long as the tab is open (its source, read
+/// 2026-12-22). Well under 320, so that its other pictures are not freed either.
+const TILED_BYTES: usize = 128 << 20;
 
 static KITTY: LazyLock<Mutex<Kitty>> = LazyLock::new(Mutex::default);
 
@@ -365,39 +390,157 @@ fn pane_in(
     out
 }
 
-/// Prepare a multi-row inline picture for embedding directly inside scrollable
-/// `Pane::lines` when Unicode placeholders are supported.
+/// `png` as text: `rows` lines, each `cols` cells wide, to go in a `Row::label`
+/// or in `Pane::lines`, alone or among words. A picture that scrolls with the
+/// text around it, where `Row::pictured` is one row and `Pane::image` stays put.
 ///
-/// Returns `(setup_bytes, placeholder_lines)` where `setup_bytes` transmits
-/// the PNG (if not already cached) and registers its `U=1` virtual placement,
-/// and `placeholder_lines` are `rows` strings ready to splice into `Pane::lines`.
-/// Returns `None` if `cols` or `rows` is zero or exceeds Kitty's diacritic table.
-pub fn inline(png: &[u8], cols: u16, rows: u16) -> Option<(Vec<u8>, Vec<String>)> {
+/// `app` sends the picture when a line of it is about to be drawn, and again
+/// after whatever took it from the terminal. Ask `pane_box` for a box of its own
+/// shape: in another, one terminal stretches it and the next leaves a margin.
+///
+/// Keep `png` for as long as the lines are used: without it they draw blank. And
+/// keep the lines, because this reads every byte of the picture.
+///
+/// `None` where the terminal has no placeholders (`placeholders_supported`), and
+/// for a box that is empty or larger than they can count to, 297 each way.
+pub fn tiles(png: &Arc<Vec<u8>>, cols: u16, rows: u16) -> Option<Vec<String>> {
+    if !placeholders_supported() {
+        return None;
+    }
+    tiles_in(&mut *KITTY.lock().ok()?, png, cols, rows)
+}
+
+fn tiles_in(k: &mut Kitty, png: &Arc<Vec<u8>>, cols: u16, rows: u16) -> Option<Vec<String>> {
+    let most = DIACRITICS.len();
+    if cols == 0 || rows == 0 || cols as usize > most || rows as usize > most {
+        return None;
+    }
+    // The box is part of the name: a picture has one virtual placement, and at
+    // two sizes it would be drawn at the later one in both places.
+    let boxed = [cols.to_le_bytes(), rows.to_le_bytes()].concat();
+    let hash = png
+        .iter()
+        .chain(&boxed)
+        .fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+            (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+    let mut id = (hash & 0x00ff_ffff).max(1) as u32;
+    // Taken by another picture: the next one that is free.
+    while match k.tiled.get(&id) {
+        Some(other) => other.hash != hash,
+        None => k.sent.contains(&id),
+    } {
+        id = (id + 1) & 0x00ff_ffff;
+        id = id.max(1);
+    }
+    let seen = k.clock;
+    let bytes = png_size(png).map_or(png.len(), |(w, h)| w as usize * h as usize * 4);
+    let tiled = k.tiled.entry(id).or_insert(Tiled {
+        hash,
+        png: Weak::new(),
+        cells: (cols, rows),
+        bytes,
+        seen,
+    });
+    tiled.png = Arc::downgrade(png);
+    Some((0..rows).map(|r| placeholder_row(id, r, cols)).collect())
+}
+
+/// The ids of the pictures `line` has a piece of.
+fn ids_on(line: &str) -> Vec<u32> {
+    let mut ids = Vec::new();
+    // Almost every line of almost every frame ends here.
+    if !line.contains(PLACEHOLDER) {
+        return ids;
+    }
+    for part in line.split("\x1b[38;2;").skip(1) {
+        let Some((color, rest)) = part.split_once('m') else {
+            continue;
+        };
+        let rgb: Vec<u8> = color.split(';').filter_map(|n| n.parse().ok()).collect();
+        if let ([r, g, b], true) = (rgb.as_slice(), rest.starts_with(PLACEHOLDER)) {
+            let id = u32::from_be_bytes([0, *r, *g, *b]);
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    ids
+}
+
+/// What to send before drawing `line`, so that the terminal has its pictures.
+/// Most lines this is empty.
+///
+/// Called for every line on the screen in every frame, drawn again or not: it is
+/// also how a picture that is still in view is known to be.
+fn tiled_in(k: &mut Kitty, line: &str, most: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for id in ids_on(line) {
+        k.clock += 1;
+        let Some(tiled) = k.tiled.get_mut(&id) else {
+            continue;
+        };
+        tiled.seen = k.clock;
+        let cells = tiled.cells;
+        if !k.sent.contains(&id) {
+            let Some(png) = tiled.png.upgrade() else {
+                continue;
+            };
+            out.extend(make_room(k, id, most));
+            out.extend(transmit(id, &png));
+            k.sent.insert(id);
+        }
+        if k.virtuals.insert(id, cells) != Some(cells) {
+            out.extend(virtual_place(id, cells.0, cells.1));
+        }
+    }
+    out
+}
+
+/// Free the pictures in lines that were longest unseen, until `id` fits in
+/// `most` bytes with the rest.
+fn make_room(k: &mut Kitty, id: u32, most: usize) -> Vec<u8> {
+    let mut held: Vec<(u64, u32, usize)> = k
+        .tiled
+        .iter()
+        .filter(|(at, _)| k.sent.contains(at))
+        .map(|(at, tiled)| (tiled.seen, *at, tiled.bytes))
+        .collect();
+    held.sort_unstable();
+    let new = k.tiled.get(&id).map_or(0, |tiled| tiled.bytes);
+    let mut total = new + held.iter().map(|(_, _, bytes)| bytes).sum::<usize>();
+    let mut out = Vec::new();
+    for (_, old, bytes) in held {
+        if total <= most {
+            break;
+        }
+        out.extend(free(old));
+        k.sent.remove(&old);
+        k.virtuals.remove(&old);
+        total -= bytes;
+    }
+    // Named by nothing and held by nobody: the id can go to another picture.
+    let sent = &k.sent;
+    k.tiled
+        .retain(|at, tiled| *at == id || sent.contains(at) || tiled.png.strong_count() > 0);
+    out
+}
+
+/// `tiled_in` on the terminal's own record.
+pub(crate) fn before_line(line: &str) -> Vec<u8> {
+    if !line.contains(PLACEHOLDER) {
+        return Vec::new();
+    }
     match KITTY.lock() {
-        Ok(mut k) => inline_in(&mut k, png, cols, rows),
-        Err(_) => None,
+        Ok(mut k) => tiled_in(&mut k, line, TILED_BYTES),
+        Err(_) => Vec::new(),
     }
 }
 
-fn inline_in(k: &mut Kitty, png: &[u8], cols: u16, rows: u16) -> Option<(Vec<u8>, Vec<String>)> {
-    if cols == 0
-        || rows == 0
-        || (cols as usize) > DIACRITICS.len()
-        || (rows as usize) > DIACRITICS.len()
-    {
-        return None;
-    }
-    let id = id_of(png);
-    let mut setup = Vec::new();
-    if k.sent.insert(id) {
-        setup.extend(transmit(id, png));
-    }
-    if k.virtuals.get(&id) != Some(&(cols, rows)) {
-        setup.extend(virtual_place(id, cols, rows));
-        k.virtuals.insert(id, (cols, rows));
-    }
-    let lines = (0..rows).map(|r| placeholder_row(id, r, cols)).collect();
-    Some((setup, lines))
+/// Whether `c` is one of the marks that say which piece of a picture a
+/// `PLACEHOLDER` is. They take no cell there, and some of them would elsewhere.
+pub(crate) fn is_mark(c: char) -> bool {
+    DIACRITICS.binary_search(&(c as u32)).is_ok()
 }
 
 /// `pane_in` on the terminal's own record.
@@ -461,7 +604,12 @@ fn leaving_in(k: &mut Kitty) -> Vec<u8> {
     for id in sent {
         out.extend(free(id));
     }
-    *k = Kitty::default();
+    // What a screen holds lines of is still what those lines name.
+    *k = Kitty {
+        tiled: std::mem::take(&mut k.tiled),
+        clock: k.clock,
+        ..Kitty::default()
+    };
     out
 }
 
@@ -733,25 +881,99 @@ mod tests {
         assert!(k.virtuals.contains_key(&id_of(&b)));
     }
 
+    fn pic(name: &str) -> Arc<Vec<u8>> {
+        Arc::new(name.as_bytes().to_vec())
+    }
+
     #[test]
-    fn inline_prepares_scrollable_placeholder_lines_of_exact_width() {
+    fn a_picture_in_lines_is_sent_when_a_line_of_it_is_drawn() {
         let mut k = Kitty::default();
-        let png = b"inline-pic".to_vec();
-        let (setup, lines) = inline_in(&mut k, &png, 6, 4).expect("valid size");
-        let setup_s = text(&setup);
-        assert!(setup_s.contains("a=t,"), "{setup_s:?}");
-        assert!(setup_s.contains("a=p,U=1,"), "{setup_s:?}");
+        let png = pic("one");
+        let lines = tiles_in(&mut k, &png, 6, 4).expect("valid size");
         assert_eq!(lines.len(), 4);
         for line in &lines {
             assert_eq!(crate::width::width(line), 6);
-            assert_eq!(crate::width::clean(line), line.as_str());
         }
-        // Second call caches transmit + virtual placement.
-        let (setup2, lines2) = inline_in(&mut k, &png, 6, 4).expect("cached");
-        assert!(setup2.is_empty(), "{setup2:?}");
-        assert_eq!(lines, lines2);
-        // Zero dimensions rejected.
-        assert!(inline_in(&mut k, &png, 0, 4).is_none());
-        assert!(inline_in(&mut k, &png, 6, 0).is_none());
+        let row = format!("words {} and more", lines[2]);
+        let first = text(&tiled_in(&mut k, &row, 1000));
+        assert!(first.contains("a=t,f=100"), "{first:?}");
+        assert!(first.contains("a=p,U=1"), "{first:?}");
+        assert!(first.contains("c=6,r=4"), "{first:?}");
+        assert!(tiled_in(&mut k, &lines[3], 1000).is_empty());
+        assert!(tiled_in(&mut k, "plain", 1000).is_empty());
+
+        // After a clear it is placed again, and sent again where it was lost.
+        cleared_in(&mut k, true);
+        let again = text(&tiled_in(&mut k, &row, 1000));
+        assert!(
+            !again.contains("a=t,") && again.contains("U=1"),
+            "{again:?}"
+        );
+        cleared_in(&mut k, false);
+        assert!(text(&tiled_in(&mut k, &row, 1000)).contains("a=t,"));
+
+        // Leaving the screen frees it, and the same lines still name it.
+        assert!(text(&leaving_in(&mut k)).contains("a=d,d=I"));
+        assert!(text(&tiled_in(&mut k, &row, 1000)).contains("a=t,"));
+
+        assert!(tiles_in(&mut k, &png, 0, 4).is_none());
+        assert!(tiles_in(&mut k, &png, 6, 298).is_none());
+    }
+
+    #[test]
+    fn one_picture_at_two_sizes_is_two_pictures() {
+        let mut k = Kitty::default();
+        let png = pic("one");
+        let small = tiles_in(&mut k, &png, 2, 1).unwrap();
+        let large = tiles_in(&mut k, &png, 6, 3).unwrap();
+        assert_ne!(ids_on(&small[0]), ids_on(&large[0]));
+        assert_eq!(tiles_in(&mut k, &png, 2, 1).unwrap(), small);
+        assert_eq!(ids_on(&format!("{} x {}", small[0], large[1])).len(), 2);
+    }
+
+    #[test]
+    fn a_taken_id_goes_to_no_second_picture() {
+        let mut k = Kitty::default();
+        let one = pic("one");
+        let id = ids_on(&tiles_in(&mut k, &one, 2, 1).unwrap()[0])[0];
+        k.tiled.get_mut(&id).unwrap().hash ^= 1 << 40;
+        let next = ids_on(&tiles_in(&mut k, &one, 2, 1).unwrap()[0])[0];
+        assert_eq!(next, id + 1);
+    }
+
+    #[test]
+    fn the_longest_unseen_picture_makes_room() {
+        let mut k = Kitty::default();
+        // Not PNGs, so each counts as its own four bytes.
+        let pics: Vec<_> = ["aaaa", "bbbb", "cccc"].iter().map(|n| pic(n)).collect();
+        let lines: Vec<String> = pics
+            .iter()
+            .map(|p| tiles_in(&mut k, p, 2, 1).unwrap().remove(0))
+            .collect();
+        let id = |n: usize| ids_on(&lines[n])[0];
+        tiled_in(&mut k, &lines[0], 8);
+        tiled_in(&mut k, &lines[1], 8);
+        tiled_in(&mut k, &lines[0], 8); // still in view
+        let third = text(&tiled_in(&mut k, &lines[2], 8));
+        assert!(
+            third.contains(&format!("a=d,d=I,i={},", id(1))),
+            "{third:?}"
+        );
+        assert!(!third.contains(&format!("a=d,d=I,i={},", id(0))));
+        // And it comes back when it is scrolled to.
+        assert!(text(&tiled_in(&mut k, &lines[1], 8)).contains("a=t,"));
+    }
+
+    #[test]
+    fn a_picture_let_go_of_is_not_sent() {
+        let mut k = Kitty::default();
+        let line = tiles_in(&mut k, &pic("gone"), 2, 1).unwrap().remove(0);
+        assert!(tiled_in(&mut k, &line, 1000).is_empty());
+    }
+
+    #[test]
+    fn the_marks_are_in_order_for_is_mark() {
+        assert!(DIACRITICS.is_sorted());
+        assert!(is_mark('\u{305}') && !is_mark('a'));
     }
 }

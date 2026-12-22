@@ -2158,6 +2158,8 @@ fn draw_rows(
             None => format!("{marker}{}", row.label),
         };
         let label = truncate(&label, avail);
+        // Before the row, and even if the row is not sent again.
+        out.write_all(&crate::image::before_line(&label))?;
         let label_cols = crate::width::width(&label);
         // The reticle hugs the NAME, not the padding. A header padded for
         // column alignment would otherwise read `[ claude      ]`, with the
@@ -2278,7 +2280,8 @@ fn send(
 }
 
 /// `line` in one dim grey, for a row others are passing over. Every colour and
-/// every weight in it becomes that one; where it is drawn stays.
+/// every weight in it becomes that one; where it is drawn stays. A picture in the
+/// line keeps its color, which is not one: it says which picture.
 fn sunk(line: &[u8]) -> Vec<u8> {
     const GREY: &[u8] = b"\x1b[0;38;5;239m";
     let mut out = Vec::from(GREY);
@@ -2289,7 +2292,9 @@ fn sunk(line: &[u8]) -> Vec<u8> {
             break;
         };
         let (seen, after) = rest.split_at(at + 2 + len + 1);
-        if params[len] == b'm' {
+        let mut tile = [0; 4];
+        let tile = crate::image::PLACEHOLDER.encode_utf8(&mut tile).as_bytes();
+        if params[len] == b'm' && !after.starts_with(tile) {
             out.extend_from_slice(&rest[..at]);
             out.extend_from_slice(GREY);
         } else {
@@ -2582,11 +2587,9 @@ fn draw_pane(
         if row >= y + height {
             break;
         }
-        queue!(
-            out,
-            cursor::MoveTo(x, row),
-            style::Print(truncate(line, width))
-        )?;
+        let line = truncate(line, width);
+        out.write_all(&crate::image::before_line(&line))?;
+        queue!(out, cursor::MoveTo(x, row), style::Print(line))?;
     }
     Ok(())
 }

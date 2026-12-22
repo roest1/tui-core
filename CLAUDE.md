@@ -64,6 +64,14 @@ were; trim them here.
   nothing moved. On the way out of the alternate screen every placement is
   deleted and every picture sent is freed (`d=I`), so a contact sheet is not
   left in the terminal's memory for the life of the tab.
+- **A picture that scrolls with text is text** (`image::tiles`). It is lines of
+  placeholder cells, each naming a piece of the picture, that a screen puts in a row's
+  label or among a pane's lines. Those cells show nothing until the terminal has the
+  picture, and a screen cannot send one, so `app` does it for every line it is about to
+  draw (`image::before_line`), whether or not the row itself is sent again: that is also
+  what says a picture is still in view, and the ones longest out of view are freed past
+  `TILED_BYTES`. Only a terminal with placeholders gets these. A placement would have to
+  be clipped by hand at the edge of the list, where text is clipped already.
 - **The pane frees its last picture when it shows another.** A contact sheet
   is hundreds of kilobytes and there is one per font looked at, so
   `image::pane` deletes the previous one's data, not only its placement. Data
@@ -483,6 +491,10 @@ were; trim them here.
   half-drawn frame over the panic message.
 - **Only time spent animating steps the reticle.** Counting the wait for a key spent four
   frames of travel at once, so a single keypress never showed the spread opening.
+- **WezTerm is asked whether it draws placeholders, not judged by its date**
+  (`probe::VIRTUAL`). It was the date, and the stock nightly of 2026-12-21, which cannot
+  draw them, has the same one as the first fork build that can. The test is a placement
+  with `U=1`: only a terminal that does not know `U` moves the cursor for it.
 - **The probe's deadline is a second, and DA1 ends it early.** A reply that arrives after
   the deadline is read by the event loop as keystrokes.
 - **A tab that answers `Flow::Retarget` gets its mark dropped.** `Host::initial_sel`

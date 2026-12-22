@@ -215,6 +215,15 @@ fn drawn(c: char, before: Option<char>, two: bool) -> usize {
     char_width(c)
 }
 
+/// Whether `c` belongs to the piece of a picture before it (`image::tiles`).
+///
+/// The marks that number the pieces come from every script, and past the
+/// forty-sixth column they are ones counted as a cell each below: a wide picture
+/// measured twice its width and was cut in half.
+fn tile_mark(c: char, before: Option<char>) -> bool {
+    before == Some(crate::image::PLACEHOLDER) && crate::image::is_mark(c)
+}
+
 /// Cells a whole string occupies, ANSI escapes excluded.
 ///
 /// The escapes have to be skipped rather than counted: they are characters in
@@ -231,6 +240,9 @@ fn width_where(s: &str, two: bool) -> usize {
     while let Some(c) = chars.next() {
         if c == '\x1b' {
             rest_of_escape(&mut chars, |_| {});
+            continue;
+        }
+        if tile_mark(c, before) {
             continue;
         }
         total += drawn(c, before, two);
@@ -310,6 +322,10 @@ fn truncate_where(s: &str, cells: usize, two: bool) -> String {
             rest_of_escape(&mut chars, |e| out.push(e));
             continue;
         }
+        if tile_mark(c, before) {
+            out.push(c);
+            continue;
+        }
         let w = drawn(c, before, two);
         if used + w > budget {
             break;
@@ -328,6 +344,14 @@ fn truncate_where(s: &str, cells: usize, two: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wide_picture_is_as_wide_as_its_cells() {
+        let row = crate::image::placeholder_row(7, 60, 120);
+        assert_eq!(width(&row), 120);
+        assert_eq!(width(&truncate(&row, 80)), 80);
+        assert_eq!(truncate(&row, 120), row);
+    }
 
     /// The characters this repo's screens actually draw, and the pairs that
     /// make the naive answer wrong.

@@ -290,6 +290,11 @@ were; trim them here.
   is a second thing to learn, document and keep working. `k` off the top row
   reaches the strip and `h`/`l` move along it. The `Host` footer says so, since
   there is no key to discover.
+- **`Split::SidebarListPane` is a sidebar, the list and a pane, and gives them up from the
+  left.** `<` hides the sidebar, then the list, and `>` brings them back one at a time. A
+  window too narrow for three drops the sidebar by itself. A key in the pane goes to
+  `Screen::on_pane` first, so a screen can give the pane keys of its own; one that answers
+  `Flow::Continue` gets what it always got.
 - **`Split::Sidebar` is TWO row regions, and `hjkl` crosses them.** Filters
   left, list right — the inverse of `ListPane`, and the shape of the Issues and
   PR mocks. `Screen::sidebar()` and `Screen::on_sidebar()` are the second pair;

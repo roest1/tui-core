@@ -185,6 +185,11 @@ pub enum Split {
     /// No pane. The mocks put everything a row needs on the row and the
     /// actions behind a menu, so there is nothing a third column would hold.
     Sidebar,
+    /// Three columns: a navigable sidebar on the left (`sidebar()`), the main
+    /// list in the middle (`rows()`), and a detail/drawer pane on the right
+    /// (`pane()`). `<` collapses left-to-right in two stages (hiding the
+    /// sidebar, then the list so the pane takes full width); `>` restores.
+    SidebarListPane,
 }
 
 /// A header strip of sibling screens, drawn above BOTH columns.
@@ -459,6 +464,14 @@ pub trait Screen {
     /// index against the wrong list -- which is the one mistake here that
     /// would act on a row nobody was looking at.
     fn on_sidebar(&mut self, _action: Action, _sel: usize) -> Flow {
+        Flow::Continue
+    }
+
+    /// A key pressed while the right-hand PANE has focus (`Split::ListPane` or
+    /// `Split::SidebarListPane`), with the currently selected list row index.
+    /// Returning `Flow::Continue` leaves framework pane handling (such as
+    /// `Enter` toggling full width) intact.
+    fn on_pane(&mut self, _action: Action, _sel: usize) -> Flow {
         Flow::Continue
     }
 

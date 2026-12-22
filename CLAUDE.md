@@ -273,7 +273,8 @@ were; trim them here.
 
   `width()` skips ANSI escapes (characters in the string, nothing on screen),
   returns 0 for combining marks and variation selectors, and 2 for the
-  emoji-presentation ranges. The ranges are written out rather than
+  emoji-presentation ranges and for Chinese, Japanese and Korean text, which
+  comes in other people's titles. The ranges are written out rather than
   approximated because `↑` (2191) and `⭐` (2B50) are NEIGHBOURS of each other's
   blocks and are one and two cells respectively — an approximation that swept
   up a whole block would break the branch table's arrows. **Measured, not

@@ -229,9 +229,11 @@ struct Tiled {
     seen: u64,
 }
 
-/// How much the pictures in lines may take in the terminal together. wezterm
-/// drops pictures of its own choice past 320 MB and says nothing, which would
-/// leave holes: this stays well under, and what goes is what was longest unseen.
+/// How much the pictures in lines may take in the terminal together. What goes
+/// is what was longest unseen. wezterm will not do this: past 320 MB it frees
+/// only pictures with no placement, and these keep theirs, so without a limit a
+/// long list of them grows for as long as the tab is open (its source, read
+/// 2026-12-22). Well under 320, so that its other pictures are not freed either.
 const TILED_BYTES: usize = 128 << 20;
 
 static KITTY: LazyLock<Mutex<Kitty>> = LazyLock::new(Mutex::default);
@@ -393,8 +395,8 @@ fn pane_in(
 /// text around it, where `Row::pictured` is one row and `Pane::image` stays put.
 ///
 /// `app` sends the picture when a line of it is about to be drawn, and again
-/// after whatever took it from the terminal. It is stretched to the box, so ask
-/// `pane_box` for one of its own shape.
+/// after whatever took it from the terminal. Ask `pane_box` for a box of its own
+/// shape: in another, one terminal stretches it and the next leaves a margin.
 ///
 /// Keep `png` for as long as the lines are used: without it they draw blank. And
 /// keep the lines, because this reads every byte of the picture.

@@ -13,7 +13,7 @@ were; trim them here.
   other half), `textbox` (the bordered editor `Flow::Edit` opens), `width` (how many CELLS a string occupies), `app` (the loop),
   `glide` (rows changing places), `image` (pictures, by kitty's graphics protocol, in the pane and on rows), `canvas` (a
   pane another program draws into), `filter` (what
-  `/` narrows a list to), `probe` (asks the terminal for its cell size, its colors,
+  `/` narrows a list to), `command` (the command behind a screen, in a box in the corner), `probe` (asks the terminal for its cell size, its colors,
   whether it speaks kitty's graphics protocol, and whether a symbol with U+FE0F, such as 🛡️,
   is one cell or two, which `width` then uses).
 - `tests/pty.rs` — the event loop, driven through a real pty. The unit tests are of
@@ -99,6 +99,19 @@ were; trim them here.
   is the whole list in some order, because rows on a terminal cannot overlap. The cursor is
   the screen's: `Tick::Changed` leaves it on its line, `Tick::Retarget` sends it along. With
   the keys in the pane it goes with its row either way.
+- **The command's box is beside the footer, over nothing, and does not follow what is in
+  it.** `Screen::command` is for an app whose screens stand for commands worth learning, and
+  an app that names none looks as it did. Laid over the list it would hide the ends of a
+  log's newest lines. As wide as its text, it would move every word when one is added, so it
+  has two widths and takes the second only for a command that does not fit the first.
+
+  *The keys wrap before the command does* (`command::flow`): Riley's choice (2026-12-21), and
+  it is why the footer's own line breaks are not kept beside it. Under 100 columns the footer
+  goes above the box, because beside it there it would take more rows than both.
+
+  *What a key changed stays lit until a key that changes nothing*, and not for a time, so an
+  idle screen still writes nothing. `y` is the framework's only while there is a command, and
+  is not in `nav`.
 - **The two redraws are deliberate.** `app` redraws the row list per frame and
   the right-hand pane only when the *selection* changes, because a pane
   redraw is a full-screen clear and repaint. At 60fps that is megabytes a

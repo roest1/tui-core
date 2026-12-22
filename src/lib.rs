@@ -13,6 +13,7 @@
 pub mod app;
 pub mod canvas;
 mod columns;
+mod command;
 pub mod filter;
 mod glide;
 pub mod host;
@@ -48,6 +49,7 @@ pub(crate) fn set_term_info(info: probe::TermInfo) {
 }
 
 pub use canvas::{Canvas, Paint};
+pub use command::CommandLine;
 pub use host::Host;
 pub use nav::Action;
 pub use screen::{Flow, Image, Pane, Row, Screen, Split, Tabs, Tick};

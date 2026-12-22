@@ -28,6 +28,7 @@
 //! is.
 
 use crate::canvas::Canvas;
+use crate::command::CommandLine;
 use crate::nav::Action;
 use crate::screen::{Flow, Pane, Row, Screen, Split, Tabs, Tick};
 
@@ -244,6 +245,10 @@ impl Screen for Host {
 
     fn initial_side_sel(&self) -> Option<usize> {
         self.active().initial_side_sel()
+    }
+
+    fn command(&self) -> Option<CommandLine> {
+        self.active().command()
     }
 
     fn name(&self) -> &'static str {
@@ -536,6 +541,9 @@ mod tests {
             fn initial_side_sel(&self) -> Option<usize> {
                 Some(1)
             }
+            fn command(&self) -> Option<CommandLine> {
+                Some(CommandLine::new(["ls"]))
+            }
         }
         let mut h = Host::new(
             None,
@@ -552,6 +560,7 @@ mod tests {
         assert!(matches!(h.tick(), Tick::Idle));
         assert_eq!(h.initial_side_sel(), None);
         assert!(h.canvas().is_none());
+        assert!(h.command().is_none());
         assert!(h.folds().is_empty());
         assert!(!h.narrowed(Some(&[])));
         assert!(!h.searched(true, None));
@@ -575,6 +584,7 @@ mod tests {
         );
         assert_eq!(h.initial_side_sel(), Some(1));
         assert!(h.canvas().is_some());
+        assert!(h.command().is_some());
         assert_eq!(h.folds().len(), 1);
         assert!(h.narrowed(Some(&[])));
         assert!(h.searched(true, None));

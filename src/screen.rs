@@ -11,6 +11,7 @@
 //! its state, which is the bug class that made the old fzf screens stale.
 
 use crate::canvas::Canvas;
+use crate::command::CommandLine;
 use crate::nav::Action;
 use std::sync::Arc;
 use std::time::Duration;
@@ -482,6 +483,17 @@ pub trait Screen {
     /// names a spacer, so a stale answer cannot put the cursor nowhere.
     fn initial_sel(&self) -> usize {
         0
+    }
+
+    /// The command a person would type for what the screen shows, or for what
+    /// `enter` would do on the row under the cursor.
+    ///
+    /// Shown in a box in the bottom right corner, whichever region has the
+    /// keys, with the words the last key changed lit up. `y` copies it, and is
+    /// then not sent to the screen. Asked once a frame, so have it ready.
+    /// Default: none, and there is no box.
+    fn command(&self) -> Option<CommandLine> {
+        None
     }
 
     /// The screen's type, as the compiler spells it: `github::prs::Prs`.

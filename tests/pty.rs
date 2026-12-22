@@ -36,7 +36,9 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use tui_core::{Action, Canvas, Flow, Host, Paint, Pane, Row, Screen, Split, Tabs, Tick};
+use tui_core::{
+    Action, Canvas, CommandLine, Flow, Host, Paint, Pane, Row, Screen, Split, Tabs, Tick,
+};
 
 /// Set in the child: which screen to show.
 const SCREEN: &str = "TUI_CORE_PTY_SCREEN";
@@ -240,6 +242,8 @@ const CHECKS: &[(&str, Check)] = &[
         "a_narrow_window_keeps_the_filters_one_key_away",
         a_narrow_window_keeps_the_filters_one_key_away,
     ),
+    ("the_command_is_in_the_corner", the_command_is_in_the_corner),
+    ("y_copies_the_command", y_copies_the_command),
 ];
 
 // ─── The checks ──────────────────────────────────────────────────────────
@@ -1162,6 +1166,74 @@ fn bracket_columns(raw: &[u8]) -> Vec<usize> {
 
 // ─── The terminal ────────────────────────────────────────────────────────
 
+/// In the corner, over nothing, with the keys beside it. As words are added it
+/// stays where it is, and the window has nothing left of it when it goes.
+fn the_command_is_in_the_corner() -> Result<(), String> {
+    let mut t = Term::open("typist", 32, 120)?;
+    t.wait("the command", |t| t.shows("$ make"))?;
+    // In cells, which is what the line between them is measured in.
+    let at = |t: &Term| {
+        let line = (28..32).map(|r| t.line(r)).find(|l| l.contains("$ make"))?;
+        line.chars().position(|c| c == '$')
+    };
+    let first = at(&t);
+    if first != Some(62) {
+        return Err(format!("  it starts in column {first:?}:\n{}", t.grid));
+    }
+    let beside = |t: &Term, row: usize, key: &str| {
+        let line = t.line(row);
+        line.contains(key) && line.chars().nth(59) == Some('\u{2502}')
+    };
+    // Two rows for keys that do not fit one, and none of them lost.
+    if !beside(&t, 30, "enter adds a word") || !beside(&t, 31, "ctrl-c quit") {
+        return Err(format!("  the keys are not beside it:\n{}", t.grid));
+    }
+    t.send("\r\r")?;
+    t.wait("two words more", |t| t.shows("$ make word-1 word-2"))?;
+    if at(&t) != first {
+        return Err(format!("  it moved:\n{}", t.grid));
+    }
+    // Too long for that: the keys give way, and it is on one line still.
+    t.send("\r\r\r\r\r\r")?;
+    t.wait("the wider box", |t| {
+        t.shows("$ make word-1 word-2 word-3 word-4 word-5 word-6 word-7 word-8")
+    })?;
+    // From the pane too: it is what the screen shows, not what the list does.
+    t.send("l")?;
+    t.wait("the pane's keys", |t| t.shows("h back to the list"))?;
+    if !t.shows("$ make") {
+        return Err(format!("  gone with the keys in the pane:\n{}", t.grid));
+    }
+    // Where there is no room beside it the keys go above.
+    t.resize(24, 80)?;
+    t.wait("the keys above it", |t| {
+        t.line(23).contains("$ make") && t.line(22).contains("ctrl-c quit")
+    })?;
+    t.send("h0")?;
+    t.wait("no command", |t| !t.shows("make"))?;
+    t.quiet()?;
+    match t.footer().contains("enter adds a word") {
+        true => Ok(()),
+        false => Err(format!("  the footer is not at the bottom:\n{}", t.grid)),
+    }
+}
+
+/// And the letter is the screen's own again where there is nothing to copy.
+fn y_copies_the_command() -> Result<(), String> {
+    const COPY: &[u8] = b"\x1b]52;c;bWFrZSB3b3JkLTE=\x07";
+    let mut t = Term::open("typist", 32, 120)?;
+    t.wait("the command", |t| t.shows("$ make"))?;
+    t.send("\r")?;
+    t.wait("a word", |t| t.shows("word-1"))?;
+    t.send("y")?;
+    t.wait("that it was copied", |t| t.shows("copied"))?;
+    if !t.wrote(COPY) || t.shows("screen got y") {
+        return Err(format!("  not copied, or sent on:\n{}", t.grid));
+    }
+    t.send("0y")?;
+    t.wait("the screen's own y", |t| t.shows("screen got y"))
+}
+
 /// A child on a pty, and what its screen would be showing.
 struct Term {
     master: File,
@@ -1561,6 +1633,10 @@ fn show(which: &str) {
         "teams" => Box::new(Teams::default()),
         "canvas" => Box::new(Drawn::new()),
         "emoji" => Box::new(Emoji),
+        "typist" => Box::new(Typist {
+            words: 1,
+            got_y: false,
+        }),
         "long" => Box::new(Plain::named(
             "a-label-that-is-much-longer-than-the-left-column-can-possibly-hold",
         )),
@@ -1808,6 +1884,46 @@ impl Screen for Hostile {
     }
     fn answered(&mut self, text: Option<String>) -> Flow {
         self.took = text;
+        Flow::Dirty
+    }
+}
+
+/// A command that gets a word longer with each `enter`, and none after `0`.
+struct Typist {
+    words: usize,
+    got_y: bool,
+}
+
+impl Screen for Typist {
+    fn title(&self) -> String {
+        "typist".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        (0..40).map(|i| Row::leaf(format!("row-{i}"))).collect()
+    }
+    fn footer(&self) -> String {
+        match self.got_y {
+            true => "screen got y".into(),
+            false => "enter adds a word".into(),
+        }
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane::default()
+    }
+    fn command(&self) -> Option<CommandLine> {
+        let word = |i| match i {
+            0 => "make".to_string(),
+            i => format!("word-{i}"),
+        };
+        (self.words > 0).then(|| CommandLine::new((0..self.words).map(word)))
+    }
+    fn on_action(&mut self, action: Action, _: usize) -> Flow {
+        match action {
+            Action::Activate => self.words += 1,
+            Action::Key('0') => self.words = 0,
+            Action::Key('y') => self.got_y = true,
+            _ => return Flow::Continue,
+        }
         Flow::Dirty
     }
 }

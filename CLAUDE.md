@@ -220,6 +220,12 @@ were; trim them here.
   cursor at the old tab's position: "Go to PR #208" landed on #214, and `enter` acted on it.
   Either Retarget clears the filter and the sidebar cursor when the tab is another one.
 
+- **A row a screen sends the cursor to lands near the top, a row a key moves to at the edge**
+  (`landed`, `scrolled`). `n` in github-tui's diff left the next file's name on the last line
+  and its changes under the window. A row already in view moves nothing, which is what closing
+  a group from inside it needs. A cursor that goes along with its own row (`Row::moves_as`) was
+  not sent anywhere, or a list that sorts itself would leap when the row crossed the edge.
+
 - **`Flow::Ask` is screen-driven, and smaller than expected.** Filtering means
   the same thing everywhere so the framework does it; a VALUE only the screen
   knows what to do with comes back via `Screen::answered`, and the screen
@@ -276,7 +282,8 @@ were; trim them here.
 
   `width()` skips ANSI escapes (characters in the string, nothing on screen),
   returns 0 for combining marks and variation selectors, and 2 for the
-  emoji-presentation ranges. The ranges are written out rather than
+  emoji-presentation ranges and for Chinese, Japanese and Korean text, which
+  comes in other people's titles. The ranges are written out rather than
   approximated because `↑` (2191) and `⭐` (2B50) are NEIGHBOURS of each other's
   blocks and are one and two cells respectively — an approximation that swept
   up a whole block would break the branch table's arrows. **Measured, not

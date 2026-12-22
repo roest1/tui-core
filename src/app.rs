@@ -32,6 +32,7 @@ use crossterm::{cursor, queue, style, terminal};
 use crate::canvas::Region;
 pub use crate::columns::list_label_cells;
 use crate::columns::{badges_width, crowded, dropped, is_dropped, Columns, Room};
+use crate::command::Bar;
 use crate::filter::Place;
 use crate::glide::{Glide, Lift, Places};
 use crate::nav::{Action, Keymap};
@@ -618,6 +619,10 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
     let mut drawn_as: Option<Columns> = None;
     // What each row of a list was last drawn as.
     let mut painted = Painted::new();
+    // The command behind the screen, and how the bottom of the window was
+    // divided between it and the footer when last drawn.
+    let mut bar = Bar::default();
+    let mut drawn_foot: Option<Foot> = None;
 
     loop {
         let depth = stack.len();
@@ -781,17 +786,6 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 }
             }
         };
-        // The box names its own keys on its border, and the ones below it would
-        // be typed. Blank but as tall, so nothing behind the box moves.
-        let boxed = frame.textbox.is_some();
-        let foot = if boxed {
-            "\n".repeat(footer_lines(&foot).into())
-        } else {
-            foot
-        };
-        let geo = layout(screen_rows, tabs.is_some(), footer_lines(&foot));
-        let list_h = geo.list_h;
-
         // What `<` and `>` would do now. Not from the pane while both are there,
         // where `enter` is the same thing and already named; nor in a window
         // with room for one column, where `h` and `l` are.
@@ -802,6 +796,33 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         } else {
             (frame.focus != Focus::Pane).then_some("< collapse")
         };
+        bar.show(frame.screen.command());
+        let own_keys = if frame.edit.is_some() {
+            Vec::new()
+        } else {
+            framework_keys(frame.filter.is_empty(), bar.key(), resize, depth)
+        };
+        let (under, foot, own_keys) = match bar.size(cols) {
+            Some(size) => {
+                let (under, foot) = Foot::beside(&foot, &own_keys, size, cols);
+                (under, foot, Vec::new())
+            }
+            None => (Foot::alone(&foot, cols), foot, own_keys),
+        };
+        // The box names its own keys on its border, and the ones below it would
+        // be typed. Blank but as tall, so nothing behind the box moves.
+        let boxed = frame.textbox.is_some();
+        let (foot, own_keys) = if boxed {
+            ("\n".repeat(under.lines.into()), Vec::new())
+        } else {
+            (foot, own_keys)
+        };
+        // The list, the pane and the divider all end where this begins.
+        if drawn_foot.replace(under) != Some(under) {
+            pane_dirty = true;
+        }
+        let geo = layout(screen_rows, tabs.is_some(), under.height);
+        let list_h = geo.list_h;
 
         // Keep each cursor on screen.
         frame.top = scrolled(frame.top, frame.sel, list_h);
@@ -965,15 +986,12 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         draw_footer(
             &mut buf,
             &foot,
-            cols,
-            screen_rows,
-            geo.footer_h,
-            if typing {
-                Vec::new()
-            } else {
-                framework_keys(frame.filter.is_empty(), resize, depth)
-            },
+            under.cols,
+            screen_rows.saturating_sub(under.height - under.lines),
+            under.lines,
+            own_keys,
         )?;
+        bar.draw(&mut buf, cols, screen_rows, under.down)?;
         if let Some(at) = canvas_at.filter(|_| !paints.is_empty()) {
             crate::canvas::draw(&mut buf, &paints, at)?;
         }
@@ -1083,6 +1101,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
 
         let mut outcome = Outcome::Nothing;
         if let Some(action) = action {
+            bar.pressed();
             let before = frame.sel;
             // A region gaining or losing the keys, or the pane scrolling, is a
             // redraw of the chrome. Read off the state afterwards rather than
@@ -1236,6 +1255,11 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                             frame.room().hide();
                             frame.focus = if sided { Focus::List } else { Focus::Pane };
                         }
+                    }
+                    // From every region, because the box is there in every one.
+                    // Goes out with the next frame.
+                    Action::Key('y') if bar.key().is_some() => {
+                        buf.extend(bar.copy().unwrap_or_default().bytes());
                     }
                     // `-` goes up one screen (like oil.nvim); no-op at root.
                     Action::Back => {
@@ -2156,6 +2180,55 @@ fn layout(screen_rows: u16, tabbed: bool, footer_lines: u16) -> Layout {
     }
 }
 
+/// The bottom of the window: the footer, and the command's box in the corner.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Foot {
+    /// Rows of the window the two take together.
+    height: u16,
+    /// The footer's own rows, and how wide they are.
+    lines: u16,
+    cols: u16,
+    /// Rows of the box.
+    down: u16,
+}
+
+impl Foot {
+    /// Beside each other, the box as high as the footer; or in a narrow window
+    /// the footer above it. Answers the footer as it is broken there too.
+    fn beside(footer: &str, keys: &[&str], size: (u16, u16), cols: u16) -> (Self, String) {
+        let (across, down) = size;
+        let beside = crate::command::beside(cols);
+        // Less the line between them.
+        let room = if beside { cols - across - 1 } else { cols };
+        // `draw_footer` keeps a cell on each side.
+        let text = crate::command::flow(footer, keys, room.saturating_sub(2).max(1).into());
+        let lines = footer_lines(&text);
+        let height = if beside {
+            lines.max(down)
+        } else {
+            lines + down
+        };
+        let foot = Self {
+            height,
+            lines,
+            cols: room,
+            down: if beside { height } else { down },
+        };
+        (foot, text)
+    }
+
+    /// The footer alone.
+    fn alone(footer: &str, cols: u16) -> Self {
+        let lines = footer_lines(footer);
+        Self {
+            height: lines,
+            lines,
+            cols,
+            down: 0,
+        }
+    }
+}
+
 /// Lines a footer string occupies.
 fn footer_lines(footer: &str) -> u16 {
     footer.lines().count().max(1) as u16
@@ -2331,7 +2404,11 @@ fn draw_footer(
             // Whole or not at all: half of `ctrl-c` is not a key. The last is
             // the first to go, being the one that is tried unasked.
             for key in &keys {
-                let dot = if text.is_empty() { "" } else { " \u{b7} " };
+                let dot = if text.is_empty() {
+                    ""
+                } else {
+                    crate::command::DOT
+                };
                 let longer = format!("{text}{dot}{key}");
                 if crate::width::width(&longer) > cols.saturating_sub(2) as usize {
                     break;
@@ -2358,10 +2435,18 @@ fn draw_footer(
 /// rather than going back, so none of them is named then.
 ///
 /// `/` is named until a filter is on, when the footer says how to change it.
-fn framework_keys(whole: bool, resize: Option<&str>, depth: usize) -> Vec<&str> {
+///
+/// `copy` is what `y` does, where the screen names a command.
+fn framework_keys<'a>(
+    whole: bool,
+    copy: Option<&'a str>,
+    resize: Option<&'a str>,
+    depth: usize,
+) -> Vec<&'a str> {
     let find = whole.then_some("/ filter");
     let back = (depth > 1).then_some("- back");
     find.into_iter()
+        .chain(copy)
         .chain(resize)
         .chain(back)
         .chain(["ctrl-c quit"])
@@ -2628,7 +2713,7 @@ mod tests {
         assert!(!s.contains("- back"), "unexpected back hint: {s:?}");
 
         let mut out = Vec::new();
-        let keys = |depth| super::framework_keys(depth > 1, Some("< collapse"), depth);
+        let keys = |depth| super::framework_keys(depth > 1, None, Some("< collapse"), depth);
         super::draw_footer(&mut out, "enter open", 80, 24, 1, keys(1)).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("ctrl-c quit"), "missing quit hint: {s:?}");

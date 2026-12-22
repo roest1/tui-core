@@ -549,6 +549,8 @@ Five slots, and three of them exist because the first version got it wrong:
   truncated to fit. Trailing it after a variable-length name put `GOOD` at a
   different column on every line and pushed the longest ones across the
   divider into the pane.
+- **rules** — `Row::rule(label, color)`, a line drawn across the list however wide it is.
+  Never dashes in a label: `rows()` does not know the width.
 - **spacers** — `Row::spacer()`, skipped by navigation. A cursor that can rest
   in a blank row turns a grouping device into a pothole.
 - **band** — a background the width of the region, behind the row under the

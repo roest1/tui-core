@@ -17,15 +17,17 @@
 //!
 //! ## Why not the `unicode-width` crate
 //!
-//! It is the correct general answer and it is a dependency plus a compile for
-//! a complete table of a problem this crate has a bounded version of: the only
-//! wide characters that reach these screens are the ones chosen in
-//! `github::paint` and `github::model`. So the ranges below cover Unicode's
-//! emoji-presentation blocks -- the set that is wide by default, with no
-//! variation selector needed -- and everything else is one cell.
+//! It is a dependency and its own release cycle for what comes to two tables:
+//! Unicode's emoji-presentation blocks, wide by default with no variation
+//! selector needed, and East Asian text, which arrives in titles and names other
+//! people wrote. Those blocks are whole and settled, so they are a dozen ranges.
+//! Both are what wezterm draws, measured by asking it where the cursor went
+//! (20261214, 2026-12-22).
 //!
-//! If a screen ever needs CJK text, swap this for the crate. The signature is
-//! the same and the call sites would not change.
+//! Not in here: the marks of other scripts that are drawn on the letter before
+//! them (Arabic, Hebrew, Thai, Devanagari), which are counted as a cell each.
+//! If a screen ever needs those, swap this for the crate. The signature is the
+//! same and the call sites would not change.
 
 /// `s` with everything that could DRIVE the terminal taken out.
 ///
@@ -94,8 +96,8 @@ pub fn clean(s: &str) -> std::borrow::Cow<'_, str> {
 
 /// Cells one character occupies.
 ///
-/// Zero for a combining mark, two for a default-emoji-presentation character,
-/// one for everything else.
+/// Zero for a combining mark, two for a default-emoji-presentation character
+/// and for East Asian text, one for everything else.
 pub fn char_width(c: char) -> usize {
     let u = c as u32;
     match u {
@@ -103,6 +105,26 @@ pub fn char_width(c: char) -> usize {
         // nothing. A variation selector (FE0F) is in here: whether it widens
         // the character before it is the terminal's choice, see `drawn`.
         0x0300..=0x036F | 0x20D0..=0x20FF | 0xFE00..=0xFE0F | 0x200D => 0,
+        // The same in East Asian text: the vowel and the final of a Hangul
+        // syllable written in pieces, tone marks, and the voiced marks of kana.
+        // Before the wide ranges, which the last two are inside.
+        0x1160..=0x11FF | 0x302A..=0x302F | 0x3099..=0x309A => 0,
+        // Hangul, kana, Chinese characters, their punctuation and the
+        // full-width forms. The gaps are one cell: 303F is a half-width space,
+        // 3248 to 324F are ambiguous, and FF61 on is half-width kana.
+        0x1100..=0x115F
+        | 0x2E80..=0x303E
+        | 0x3041..=0x3247
+        | 0x3250..=0xA4C6
+        | 0xA960..=0xA97C
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE10..=0xFE19
+        | 0xFE30..=0xFE6B
+        | 0xFF01..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x1B000..=0x1B2FB
+        | 0x20000..=0x3FFFD => 2,
         // The ranges Unicode marks Emoji_Presentation=Yes below U+1F000.
         // Written out rather than approximated, because `↑` (2191) and `★`
         // (2605) are NEIGHBOURS of wide characters and are one cell -- an
@@ -348,6 +370,43 @@ mod tests {
         for c in ['\u{1f6d8}', '\u{1f6e0}'] {
             assert_eq!(char_width(c), 1, "{c:?}");
         }
+    }
+
+    /// Titles as people write them. At one cell for each character, a Japanese
+    /// title cut to the list's column was drawn across the pane beside it.
+    #[test]
+    fn east_asian_text_is_two_cells_a_character() {
+        for (s, cells) in [
+            ("\u{65e5}\u{672c}\u{8a9e}", 6),
+            ("\u{4e2d}\u{6587}\u{ff0c}\u{3002}", 8),
+            ("\u{30c6}\u{30b9}\u{30c8} ok", 9),
+            ("\u{d55c}\u{ad6d}\u{c5b4}", 6),
+            // Outside the first plane, and a full-width Latin letter.
+            ("\u{20bb7}\u{ff21}", 4),
+            // Half-width kana, made to be one cell, and the letters around them.
+            ("\u{ff83}\u{ff7d}\u{ff84}", 3),
+            ("\u{e9}\u{3b1}\u{42f}\u{2026}", 4),
+            // The same syllables taken apart, as macOS writes file names: the
+            // second and third pieces are drawn in the first one's cells.
+            ("\u{1112}\u{1161}\u{11ab}", 2),
+            ("\u{304b}\u{3099}", 2),
+        ] {
+            assert_eq!(width(s), cells, "{s:?}");
+        }
+    }
+
+    /// Cut to a column, it stays in the column, a cell short where half a
+    /// character would be left.
+    #[test]
+    fn east_asian_text_is_cut_to_its_column() {
+        let title = "\u{8a2d}\u{5b9a}\u{3092}\u{8aad}\u{3080}";
+        assert_eq!(truncate(title, 10), title);
+        assert_eq!(
+            truncate(title, 9),
+            "\u{8a2d}\u{5b9a}\u{3092}\u{8aad}\u{2026}"
+        );
+        assert_eq!(truncate(title, 8), "\u{8a2d}\u{5b9a}\u{3092}\u{2026}");
+        assert_eq!(pad("\u{8a2d}\u{5b9a}", 6), "\u{8a2d}\u{5b9a}  ");
     }
 
     /// `★` and `✅` are both one `char`. Counting characters says they are the

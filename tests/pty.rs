@@ -148,6 +148,18 @@ const CHECKS: &[(&str, Check)] = &[
     ),
     ("a_resize_redraws_the_frame", a_resize_redraws_the_frame),
     (
+        "a_taller_window_is_filled_with_rows",
+        a_taller_window_is_filled_with_rows,
+    ),
+    (
+        "rows_past_the_last_stop_can_be_seen",
+        rows_past_the_last_stop_can_be_seen,
+    ),
+    (
+        "a_match_is_shown_under_its_heading",
+        a_match_is_shown_under_its_heading,
+    ),
+    (
         "ctrl_c_stops_the_child_and_not_the_tui",
         ctrl_c_stops_the_child_and_not_the_tui,
     ),
@@ -817,6 +829,47 @@ fn a_resize_redraws_the_frame() -> Result<(), String> {
     t.resize(34, 100)?;
     t.wait("the divider on the new rows", |t| {
         t.line(28).contains('\u{2502}')
+    })
+}
+
+/// Scrolled to its end, a list kept its first row where it was when the window
+/// grew, and the new half of the window stayed empty.
+fn a_taller_window_is_filled_with_rows() -> Result<(), String> {
+    let mut t = Term::open("table", 14, 100)?;
+    t.wait("the first frame", |t| t.shows("[ row-00 ]"))?;
+    t.send("G")?;
+    t.wait("the last row", |t| t.shows("[ row-39 ]"))?;
+    t.resize(34, 100)?;
+    t.wait("rows in all of the window", |t| {
+        t.line(1).contains("row-") && t.line(31).contains("40 in all")
+    })
+}
+
+/// The heading of a table is a row no cursor stops on. Scrolled off, it never
+/// came back: `gg` went to the first row that can be picked and no further.
+fn rows_past_the_last_stop_can_be_seen() -> Result<(), String> {
+    let mut t = Term::open("table", 24, 100)?;
+    t.wait("the first frame", |t| t.line(1).contains("NAME"))?;
+    t.send("G")?;
+    t.wait("what is under the last row", |t| {
+        t.shows("[ row-39 ]") && t.line(21).contains("40 in all")
+    })?;
+    t.send("gg")?;
+    t.wait("what is over the first", |t| {
+        t.line(1).contains("NAME") && t.line(2).contains("[ row-00 ]")
+    })
+}
+
+/// `/` from far down a list. The cursor goes to the match and not to the group
+/// it is in, and the group was left above the window with room for it below.
+fn a_match_is_shown_under_its_heading() -> Result<(), String> {
+    let mut t = Term::open("shelf", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("shelf"))?;
+    t.send("G")?;
+    t.wait("the last row", |t| t.shows("[ book-39 ]"))?;
+    t.send("/book-07")?;
+    t.wait("the match under its group", |t| {
+        t.line(1).contains("shelf") && t.line(2).contains("[ book-07 ]")
     })
 }
 
@@ -1680,6 +1733,8 @@ fn show(which: &str) {
         "jumper" => Box::new(Jumper::default()),
         "diff" => Box::new(Diff::default()),
         "race" => Box::new(Race::new()),
+        "shelf" => Box::new(Table { grouped: true }),
+        "table" => Box::new(Table { grouped: false }),
         "teams" => Box::new(Teams::default()),
         "canvas" => Box::new(Drawn::new()),
         "emoji" => Box::new(Emoji),
@@ -2254,6 +2309,48 @@ impl Screen for Emoji {
             image: None,
             lines: Vec::new(),
         }
+    }
+    fn on_action(&mut self, _: Action, _: usize) -> Flow {
+        Flow::Continue
+    }
+}
+
+/// Forty rows under a heading that is a line of text, or a group.
+struct Table {
+    grouped: bool,
+}
+
+impl Screen for Table {
+    fn title(&self) -> String {
+        "table".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        let mut head = Row::leaf(if self.grouped { "shelf" } else { "NAME" });
+        head.group = self.grouped;
+        head.expanded = self.grouped;
+        head.selectable = self.grouped;
+        let name = if self.grouped { "book" } else { "row" };
+        let mut rows = vec![head];
+        rows.extend((0..40).map(|i| {
+            let mut row = Row::leaf(format!("{name}-{i:02}"));
+            row.depth = u16::from(self.grouped);
+            row
+        }));
+        if !self.grouped {
+            let mut foot = Row::leaf("40 in all");
+            foot.selectable = false;
+            rows.push(foot);
+        }
+        rows
+    }
+    fn split(&self) -> Split {
+        Split::Full
+    }
+    fn footer(&self) -> String {
+        "table keys".into()
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane::default()
     }
     fn on_action(&mut self, _: Action, _: usize) -> Flow {
         Flow::Continue

@@ -828,6 +828,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         }
         let geo = layout(screen_rows, tabs.is_some(), under.height);
         let list_h = geo.list_h;
+        frame.top = filled(&rows, &vis, frame.top, frame.sel, list_h);
+        frame.side_top = filled(&side, &svis, frame.side_top, frame.side_sel, list_h);
 
         // Keep each cursor on screen.
         if std::mem::take(&mut frame.sent) {
@@ -1586,6 +1588,24 @@ fn jump(rows: &[Row], vis: &[usize], sel: usize, action: Action, half: usize) ->
         Action::PageDown => first_selectable(rows, vis, (sel + half).min(last), -1),
         Action::PageUp => first_selectable(rows, vis, sel.saturating_sub(half), 1),
         _ => sel,
+    }
+}
+
+/// The scroll offset that leaves nothing out while there are lines to spare.
+///
+/// `scrolled` follows the cursor and knows no other row, so by itself it leaves
+/// two things off the window for good. A list that got shorter, or a window that
+/// got taller, was drawn from the old offset with empty lines under it. And a
+/// heading over the first row that can be picked, or a note under the last, is
+/// nowhere a cursor can go to bring it back.
+fn filled(rows: &[Row], vis: &[usize], top: usize, sel: usize, height: usize) -> usize {
+    let end = vis.len().saturating_sub(height);
+    if sel < height && scan(rows, vis, sel as isize - 1, -1).is_none() {
+        0
+    } else if sel >= end && scan(rows, vis, sel as isize + 1, 1).is_none() {
+        end
+    } else {
+        top.min(end)
     }
 }
 
@@ -2594,6 +2614,30 @@ mod tests {
         // Past either end is the end.
         assert_eq!(jump(&rows, &all, 4, Action::PageDown, 40), 4);
         assert_eq!(jump(&rows, &all, 2, Action::PageUp, 40), 0);
+    }
+
+    /// The offset goes no further than the last windowful, and to either end
+    /// once no row that can be picked is left on that side.
+    #[test]
+    fn no_line_is_empty_while_rows_are_hidden() {
+        use super::filled;
+        let mut rows: Vec<Row> = (0..40).map(|i| Row::leaf(format!("row-{i}"))).collect();
+        rows[0].selectable = false;
+        rows[39].selectable = false;
+        let all: Vec<usize> = (0..40).collect();
+        // In the middle, the offset is left alone.
+        assert_eq!(filled(&rows, &all, 12, 15, 10), 12);
+        // Taller than what is left under the offset.
+        assert_eq!(filled(&rows, &all, 25, 30, 20), 20);
+        // On the first row that can be picked, and on the last.
+        assert_eq!(filled(&rows, &all, 1, 1, 10), 0);
+        assert_eq!(filled(&rows, &all, 29, 38, 10), 30);
+        // The cursor comes first where a window has no room for both.
+        assert_eq!(filled(&rows, &all, 1, 1, 1), 1);
+        assert_eq!(filled(&rows, &all, 38, 38, 1), 38);
+        // Fewer than fit, and none.
+        assert_eq!(filled(&rows, &all[..5], 3, 4, 10), 0);
+        assert_eq!(filled(&rows, &[], 3, 0, 10), 0);
     }
 
     /// The offset only moves when the cursor would otherwise leave the rows

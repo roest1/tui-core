@@ -21,12 +21,13 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, IsTerminal, Write};
+use std::ops::Range;
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::event::{self, Event, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use crossterm::{cursor, queue, style, terminal};
 
 use crate::canvas::Region;
@@ -34,6 +35,7 @@ pub use crate::columns::list_label_cells;
 use crate::columns::{badges_width, crowded, dropped, is_dropped, Columns, Room};
 use crate::filter::Place;
 use crate::glide::{Glide, Lift, Places};
+use crate::mouse::{Regions, Spot};
 use crate::nav::{Action, Keymap};
 use crate::reticle::Reticle;
 use crate::screen::{Flow, Pane, Row, Screen, Split, Tabs, Tick};
@@ -618,6 +620,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
     let mut drawn_as: Option<Columns> = None;
     // What each row of a list was last drawn as.
     let mut painted = Painted::new();
+    // The last click on a row, which another may make a double one.
+    let mut clicked: Option<Click> = None;
 
     loop {
         let depth = stack.len();
@@ -1056,6 +1060,40 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         }
         let action = match ev {
             Some(Event::Key(k)) if k.kind == KeyEventKind::Press => keys.resolve(k),
+            Some(Event::Mouse(m)) => {
+                let on = Shown {
+                    rows: &rows,
+                    vis: &vis,
+                    side: &side,
+                    svis: &svis,
+                    order: &order,
+                    regions: Regions {
+                        tabs: tabs
+                            .as_ref()
+                            .map_or_else(Vec::new, |t| tab_strip(t, cols, false).1),
+                        sidebar: (sided && columns.left()).then(|| 0..divider.unwrap_or(cols)),
+                        list: listed.map(|(x0, right)| x0..right),
+                        pane: (paned && columns.right()).then_some(pane_x..cols),
+                        lines: geo.header_h..geo.header_h + list_h as u16,
+                        footer: screen_rows.saturating_sub(geo.footer_h),
+                    },
+                    cols,
+                    pane_room,
+                    canvas: canvas_at.is_some(),
+                };
+                let was = (frame.focus, frame.sel, frame.pane_top);
+                let action = point(m, frame, &on, &mut clicked);
+                if frame.sel != was.1 {
+                    if let Some(at) = under_cursor(&rows, &vis, frame.sel) {
+                        frame.screen.focus(at);
+                    }
+                    frame.pane_top = 0;
+                }
+                if (frame.focus, frame.sel, frame.pane_top) != was {
+                    pane_dirty = true;
+                }
+                action
+            }
             // A paste arrives WHOLE, which is the only thing that tells it
             // from typing. Outside a field it is dropped: every letter of it
             // would otherwise be a single-key action, and a stray middle
@@ -1361,6 +1399,14 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                             frame.focus = Focus::List;
                         }
                     }
+                    // A click on a tab goes into it, as `enter` on the strip
+                    // does. Not about a row either, so also sent when none
+                    // shows.
+                    Action::Tab(_) => {
+                        frame.focus = Focus::List;
+                        let flow = frame.screen.on_action(action, cur.unwrap_or(0));
+                        outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                    }
                     // Everything else a sidebar row might do -- enter to
                     // pick, a letter key -- is the screen's other handler.
                     other if frame.focus == Focus::Sidebar => {
@@ -1507,6 +1553,129 @@ fn scroll_canvas(frame: &mut Frame, action: Action) {
     }
 }
 
+/// What a frame drew, for finding what the pointer is on.
+struct Shown<'a> {
+    rows: &'a [Row],
+    vis: &'a [usize],
+    side: &'a [Row],
+    svis: &'a [usize],
+    /// The visible list as it was drawn, when rows are changing places in it.
+    order: &'a [(usize, Option<Lift>)],
+    regions: Regions,
+    cols: u16,
+    pane_room: usize,
+    canvas: bool,
+}
+
+/// A click on a row, until the next one.
+struct Click {
+    at: Instant,
+    focus: Focus,
+    /// Which row it was, not only where: a list can sort itself between two
+    /// clicks, and the second would then open a row that was never clicked.
+    row: (usize, Option<u64>, String),
+}
+
+/// Do what the mouse asked for. Answers the action that is left to send.
+///
+/// The wheel moves what is under the pointer, and the keys stay where they
+/// are. One click goes where the keys could have gone, and two on a row are
+/// `enter`. Never one: a click can be somebody only bringing the window to the
+/// front, and the row it lands on can be the one that deletes a branch.
+fn point(
+    m: MouseEvent,
+    frame: &mut Frame,
+    on: &Shown,
+    clicked: &mut Option<Click>,
+) -> Option<Action> {
+    let wheel = match m.kind {
+        MouseEventKind::ScrollUp => Some(Action::Up),
+        MouseEventKind::ScrollDown => Some(Action::Down),
+        MouseEventKind::Down(MouseButton::Left) => None,
+        _ => return None,
+    };
+    if let Some(tb) = frame.textbox.as_mut() {
+        let inner_w = TextBox::inner_width(on.cols);
+        for _ in 0..crate::mouse::NOTCH {
+            match wheel {
+                Some(Action::Up) => tb.move_up(inner_w),
+                Some(_) => tb.move_down(inner_w),
+                None => {}
+            }
+        }
+        return None;
+    }
+    let filtering = match frame.edit.as_ref().map(|e| &e.what) {
+        // It is about the row it was asked on.
+        Some(Asking::Screen(_)) => return None,
+        Some(Asking::Filter { .. }) => true,
+        None => false,
+    };
+    let spot = on.regions.at(m.column, m.row);
+
+    if let Some(way) = wheel {
+        let dir = if way == Action::Up { -1 } else { 1 };
+        for _ in 0..crate::mouse::NOTCH {
+            match spot {
+                Spot::List(_) => frame.sel = seek(on.rows, on.vis, frame.sel, dir),
+                Spot::Sidebar(_) => {
+                    frame.side_sel = seek(on.side, on.svis, frame.side_sel, dir);
+                }
+                Spot::Pane if on.canvas => scroll_canvas(frame, way),
+                Spot::Pane => {
+                    let to = frame.pane_top.saturating_add_signed(dir);
+                    frame.pane_top = to.min(on.pane_room);
+                }
+                Spot::Tab(_) | Spot::Nothing => {}
+            }
+        }
+        return None;
+    }
+
+    let (focus, rows, vis, at) = match spot {
+        Spot::List(line) => {
+            let at = frame.top + line;
+            let at = on.order.get(at).map_or(at, |&(i, _)| i);
+            (Focus::List, on.rows, on.vis, at)
+        }
+        // A filter being typed has the keys, and they are about the list.
+        _ if filtering => return None,
+        Spot::Sidebar(line) => (Focus::Sidebar, on.side, on.svis, frame.side_top + line),
+        Spot::Pane => {
+            if under_cursor(on.rows, on.vis, frame.sel).is_some() {
+                frame.focus = Focus::Pane;
+            }
+            return None;
+        }
+        Spot::Tab(tab) => return Some(Action::Tab(tab)),
+        Spot::Nothing => return None,
+    };
+    frame.focus = focus;
+    let row = vis.get(at).map(|&r| &rows[r]).filter(|r| r.selectable)?;
+    let sel = match focus {
+        Focus::Sidebar => &mut frame.side_sel,
+        _ => &mut frame.sel,
+    };
+    let now = Click {
+        at: Instant::now(),
+        focus,
+        row: match row.id {
+            Some(id) => (0, Some(id), String::new()),
+            None => (at, None, row.label.clone()),
+        },
+    };
+    let twice = clicked.take().is_some_and(|was| {
+        now.at.duration_since(was.at) <= crate::mouse::DOUBLE
+            && (was.focus, was.row) == (now.focus, now.row.clone())
+    });
+    if twice && *sel == at && !filtering {
+        return Some(Action::Activate);
+    }
+    *sel = at;
+    *clicked = Some(now);
+    None
+}
+
 /// Wait for a key, or for `also` to have something to read. True for a key.
 ///
 /// crossterm can wait on the terminal and nothing else, so with a canvas the
@@ -1625,7 +1794,7 @@ fn draw_frame(
             queue!(out, style::Print(format!("\x1b[1m{title}\x1b[0m")))?;
         }
         Some(t) => {
-            queue!(out, style::Print(tab_strip(t, cols, tabs_focused)))?;
+            queue!(out, style::Print(tab_strip(t, cols, tabs_focused).0))?;
             // The rule spans the FULL width, above both columns -- the strip
             // belongs to the screen, not to the list, so the divider starts
             // under it rather than beside it.
@@ -1682,7 +1851,10 @@ fn format_tab(name: &str, active: bool, focused: bool) -> (String, usize) {
 /// ones before it go instead. Trailing tabs marked `pinned` sit flush against the right edge
 /// (with a 1-cell margin, symmetric with the left) so a contextual tab like
 /// Settings stays in the same spot across screens.
-fn tab_strip(tabs: &Tabs, cols: u16, focused: bool) -> String {
+///
+/// With it, the columns each tab was drawn in and which one it is, for a click.
+/// Answered here because only this knows which were left out.
+fn tab_strip(tabs: &Tabs, cols: u16, focused: bool) -> (String, Vec<(Range<u16>, usize)>) {
     let total = cols as usize;
     let split = tabs.names.len().saturating_sub(tabs.pinned);
     let (left_names, right_names) = tabs.names.split_at(split);
@@ -1690,6 +1862,7 @@ fn tab_strip(tabs: &Tabs, cols: u16, focused: bool) -> String {
     // Build the right-pinned group first so we know how many cells to reserve.
     let mut right_out = String::new();
     let mut right_w = 0usize;
+    let mut right_at = Vec::new();
     for (j, name) in right_names.iter().enumerate() {
         let i = split + j;
         let (styled, cells) = format_tab(name, i == tabs.active, focused);
@@ -1698,6 +1871,7 @@ fn tab_strip(tabs: &Tabs, cols: u16, focused: bool) -> String {
             right_w += 2;
         }
         right_out.push_str(&styled);
+        right_at.push((right_w..right_w + cells, i));
         right_w += cells;
     }
     // Keep 2 cells of air between the left group and the right group, plus 1
@@ -1712,6 +1886,7 @@ fn tab_strip(tabs: &Tabs, cols: u16, focused: bool) -> String {
 
     let mut out = String::from(" ");
     let mut width = 1usize;
+    let mut at = Vec::new();
     if let Some(label) = &tabs.label {
         let label = crate::width::clean(label);
         out.push_str(&fg(245, &label));
@@ -1761,6 +1936,7 @@ fn tab_strip(tabs: &Tabs, cols: u16, focused: bool) -> String {
         }
         out.push_str(sep);
         out.push_str(&styled);
+        at.push((width + sep.len()..width + plain, i));
         width += plain;
     }
 
@@ -1771,8 +1947,18 @@ fn tab_strip(tabs: &Tabs, cols: u16, focused: bool) -> String {
             out.push(' ');
         }
         out.push_str(&right_out);
+        let from = width + gap;
+        at.extend(
+            right_at
+                .into_iter()
+                .map(|(cells, i)| (from + cells.start..from + cells.end, i)),
+        );
     }
-    out
+    let at = at
+        .into_iter()
+        .map(|(cells, i)| (cells.start as u16..cells.end as u16, i))
+        .collect();
+    (out, at)
 }
 
 /// Where the list is looking: the scroll offset, the cursor, and the reticle
@@ -2668,7 +2854,7 @@ mod tests {
             active: 1,
             pinned: 1,
         };
-        let wide = super::tab_strip(&tabs, 100, false);
+        let (wide, _) = super::tab_strip(&tabs, 100, false);
         assert_eq!(crate::width::width(&wide), 99, "1-cell right margin");
         assert!(wide.ends_with("Settings\x1b[0m"), "{wide:?}");
 
@@ -2682,17 +2868,29 @@ mod tests {
                 pinned: 1,
             };
             for cols in 42..=100 {
-                let strip = super::tab_strip(&tabs, cols, false);
+                let (strip, at) = super::tab_strip(&tabs, cols, false);
                 assert!(
                     strip.contains(&format!(" {} ", tabs.names[active])),
                     "{active} at {cols}: {strip:?}"
                 );
                 assert!(crate::width::width(&strip) <= cols as usize, "{strip:?}");
+                // And a click finds each one where it was drawn.
+                let drawn = crate::width::unstyled(&strip);
+                assert!(at.iter().any(|&(_, tab)| tab == active));
+                for (cells, tab) in at {
+                    let there: String = drawn
+                        .chars()
+                        .skip(cells.start.into())
+                        .take(cells.len())
+                        .collect();
+                    let name = there.trim_matches(['[', ']', ' ']);
+                    assert_eq!(name, tabs.names[tab], "{cols}: {drawn:?}");
+                }
             }
         }
 
         // Narrow: left side truncates with `…`, pinned Settings still fits.
-        let narrow = super::tab_strip(&tabs, 48, false);
+        let (narrow, _) = super::tab_strip(&tabs, 48, false);
         assert!(narrow.contains('\u{2026}'), "expected ellipsis: {narrow:?}");
         assert!(
             narrow.contains("Settings"),

@@ -13,7 +13,7 @@ were; trim them here.
   other half), `textbox` (the bordered editor `Flow::Edit` opens), `width` (how many CELLS a string occupies), `app` (the loop),
   `glide` (rows changing places), `image` (pictures, by kitty's graphics protocol, in the pane and on rows), `canvas` (a
   pane another program draws into), `filter` (what
-  `/` narrows a list to), `probe` (asks the terminal for its cell size, its colors,
+  `/` narrows a list to), `mouse` (what is under the pointer), `probe` (asks the terminal for its cell size, its colors,
   whether it speaks kitty's graphics protocol, and whether a symbol with U+FE0F, such as 🛡️,
   is one cell or two, which `width` then uses).
 - `tests/pty.rs` — the event loop, driven through a real pty. The unit tests are of
@@ -442,12 +442,30 @@ were; trim them here.
 - **The row under the cursor is an `Option`.** A filter that hides every row leaves
   `None`, and nothing row-addressed is sent to the screen. Falling back to row 0 let a key
   act on a row that was not on screen.
-- **The mouse is not captured.** Nothing reads it. Capturing it woke the loop on every
-  pointer movement (about 2KB redrawn each), blocked text selection and left the wheel
-  dead; uncaptured, the terminal sends the wheel as arrow keys.
-- **Pastes are bracketed, because the mouse is not captured.** A middle click pastes now.
-  Unbracketed, each pasted letter is a single-key action; bracketed, the paste is one
-  event, typed into an open field (first line only) and dropped everywhere else.
+- **The mouse is asked for clicks and the wheel, never movement** (`mouse`). It was not
+  captured at all from 2026-11-24, because crossterm's `EnableMouseCapture` asks for movement
+  too: every cell the pointer crossed woke the loop, about 2KB redrawn each. `?1000` with
+  `?1006` does not, so a mouse nobody clicks costs nothing, and there is no setting.
+
+  It still costs what any program that takes clicks costs, a keyboard user included: selecting
+  text and pasting with the middle button need shift held, because the terminal no longer
+  keeps those buttons.
+
+  *Two clicks are `enter`, never one.* A click can be somebody only bringing the window to the
+  front, and the row under it can be the one that deletes a branch. The two have to be on the
+  same ROW (`Row::moves_as`, or its label), since a list can sort itself in between.
+
+  *The wheel moves what is under it and leaves the keys where they are.* It stops at the ends,
+  where `k` would go on to the tabs.
+
+  *A field keeps the keyboard.* While a question is open the mouse does nothing, because the
+  question is about the row it was asked on. While `/` is, only the list takes it.
+
+  *A tab is gone to by its place* (`Action::Tab`), not by stepping: `Host` files the cursor it
+  is given under the tab it is leaving, so each one passed would get another's.
+- **Pastes are bracketed.** Shift and a middle click still paste. Unbracketed, each pasted
+  letter is a single-key action; bracketed, the paste is one event, typed into an open field
+  (first line only) and dropped everywhere else.
 - **A frame is assembled in a `Vec` and written once.** Not a `BufWriter`: a panic restores
   the terminal and then unwinds, and a `BufWriter` dropped on the way out flushes its
   half-drawn frame over the panic message.

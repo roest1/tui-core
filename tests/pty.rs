@@ -249,6 +249,10 @@ const CHECKS: &[(&str, Check)] = &[
         three_pane_collapses_in_two_stages_and_esc_closes_pane,
     ),
     (
+        "a_pty_modal_runs_a_child_and_returns_its_result",
+        a_pty_modal_runs_a_child_and_returns_its_result,
+    ),
+    (
         "a_sidebar_cursor_follows_its_row_id",
         a_sidebar_cursor_follows_its_row_id,
     ),
@@ -296,6 +300,20 @@ fn a_sidebar_cursor_follows_its_row_id() -> Result<(), String> {
     t.wait(
         "new unread row appears and cursor stays on side-second",
         |t| t.shows("side-unread") && t.bracketed().as_deref() == Some("side-second"),
+    )
+}
+
+fn a_pty_modal_runs_a_child_and_returns_its_result() -> Result<(), String> {
+    let mut t = Term::open("three", 28, 120)?;
+    t.wait("initial frame", |t| t.shows("chat-msg"))?;
+    t.send("i")?;
+    t.wait("embedded pty modal renders child output", |t| {
+        t.shows("inside-modal")
+    })?;
+    t.send("hello from pty\r")?;
+    t.wait(
+        "modal closes and delivers result to Screen::answered",
+        |t| !t.shows("inside-modal") && t.footer().contains("draft=hello from pty"),
     )
 }
 
@@ -2376,14 +2394,26 @@ impl Screen for Plain {
 struct ThreePane {
     drawer: bool,
     unread_added: bool,
+    draft: String,
+    tmp: std::path::PathBuf,
 }
 
 impl ThreePane {
     fn new() -> Self {
+        let tmp =
+            std::env::temp_dir().join(format!("tui-core-pty-modal-{}.txt", std::process::id()));
         Self {
             drawer: true,
             unread_added: false,
+            draft: String::new(),
+            tmp,
         }
+    }
+}
+
+impl Drop for ThreePane {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.tmp);
     }
 }
 
@@ -2418,10 +2448,7 @@ impl Screen for ThreePane {
         vec![Row::leaf("chat-msg")]
     }
     fn footer(&self) -> String {
-        String::new()
-    }
-    fn on_action(&mut self, _: Action, _: usize) -> Flow {
-        Flow::Continue
+        format!("draft={}", self.draft)
     }
     fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
         Pane {
@@ -2435,5 +2462,28 @@ impl Screen for ThreePane {
             return Flow::Dirty;
         }
         Flow::Continue
+    }
+    fn on_action(&mut self, action: Action, _: usize) -> Flow {
+        if action == Action::Key('i') {
+            return Flow::EditPty {
+                title: "Edit draft".into(),
+                argv: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "printf 'inside-modal\\n'; IFS= read -r line; printf '%s' \"$line\" > \"$1\""
+                        .into(),
+                    "--".into(),
+                    self.tmp.display().to_string(),
+                ],
+                result_path: Some(self.tmp.clone()),
+            };
+        }
+        Flow::Continue
+    }
+    fn answered(&mut self, text: Option<String>) -> Flow {
+        if let Some(t) = text {
+            self.draft = t.trim().to_string();
+        }
+        Flow::Dirty
     }
 }

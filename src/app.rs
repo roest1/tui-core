@@ -36,6 +36,7 @@ use crate::command::Bar;
 use crate::filter::Place;
 use crate::glide::{Glide, Lift, Places};
 use crate::nav::{Action, Keymap};
+use crate::pty_modal::PtyModal;
 use crate::reticle::Reticle;
 use crate::screen::{Flow, Pane, Row, Screen, Split, Tabs, Tick};
 use crate::term::Terminal;
@@ -118,6 +119,8 @@ struct Frame {
     edit: Option<Edit>,
     /// The centered bordered text editor modal, when one has the keyboard.
     textbox: Option<TextBox>,
+    /// An embedded PTY modal (e.g. real `nvim`) over the TUI, when open.
+    pty_modal: Option<PtyModal>,
     /// False until the screen has been asked where to open. A screen seeded
     /// underneath the top one is asked when it is first popped to, not before.
     opened: bool,
@@ -148,6 +151,7 @@ impl Frame {
             folded: HashMap::new(),
             edit: None,
             textbox: None,
+            pty_modal: None,
             opened: false,
             tab: None,
             rooms: HashMap::new(),
@@ -580,6 +584,22 @@ fn apply(
         } => {
             frame.textbox = Some(TextBox::new(title, initial, multiline, masked, max_len));
         }
+        Flow::EditPty {
+            title,
+            argv,
+            result_path,
+        } => {
+            let (cols, screen_rows) = Terminal::size()?;
+            match PtyModal::spawn(title, &argv, result_path, cols, screen_rows) {
+                Ok(pm) => {
+                    frame.pty_modal = Some(pm);
+                }
+                Err(_) => {
+                    let follow = frame.screen.answered(None);
+                    return apply(follow, frame, rows, term, out);
+                }
+            }
+        }
         // Every row was replaced, so clamping the old index would land the
         // cursor somewhere arbitrary. The screen is asked where to open,
         // exactly as it is on a push.
@@ -633,6 +653,37 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
     loop {
         let depth = stack.len();
         let frame = stack.last_mut().expect("stack is never empty");
+        // Drain embedded PTY modal I/O and check if the child (e.g. nvim) exited.
+        if let Some(answer) = frame.pty_modal.as_mut().and_then(PtyModal::poll_io) {
+            frame.pty_modal = None;
+            let flow = frame.screen.answered(answer);
+            let done_outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+            rows = frame.screen.rows();
+            vis_clamp_after_modal(frame, &rows);
+            pane_dirty = true;
+            canvas_at = None;
+            painted.clear();
+            match done_outcome {
+                Outcome::Quit => return Ok(()),
+                Outcome::Push(next) => {
+                    let mut pushed = Frame::new(next);
+                    rows = pushed.screen.rows();
+                    pushed.open(&rows);
+                    stack.push(pushed);
+                }
+                Outcome::Pop if depth > 1 => {
+                    stack.pop();
+                    let back = stack.last_mut().expect("root is never popped");
+                    rows = back.screen.rows();
+                    if !back.opened {
+                        back.open(&rows);
+                    }
+                }
+                _ => {}
+            }
+            last = Instant::now();
+            continue;
+        }
         // `frame.sel` is a POSITION in `vis`, never a row index. The screen is
         // handed `vis[sel]`, which is ITS index -- the translation happens at
         // this boundary and nowhere else, which is why no screen knows a
@@ -840,7 +891,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         };
         // The box names its own keys on its border, and the ones below it would
         // be typed. Blank but as tall, so nothing behind the box moves.
-        let boxed = frame.textbox.is_some();
+        let boxed = frame.textbox.is_some() || frame.pty_modal.is_some();
         let (foot, own_keys) = if boxed {
             ("\n".repeat(under.lines.into()), Vec::new())
         } else {
@@ -1020,6 +1071,9 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         if let Some(tb) = frame.textbox.as_mut() {
             tb.draw(&mut buf, cols, screen_rows)?;
         }
+        if let Some(pm) = frame.pty_modal.as_ref() {
+            pm.draw(&mut buf, cols, screen_rows)?;
+        }
         // The terminal is asked to show none of a frame until it has all of it.
         // One write is not enough: over ssh it arrives in pieces, and a screen
         // that was cleared in one and drawn in the next blinks.
@@ -1071,28 +1125,51 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
 
         let animating =
             frame.reticle.moving() || frame.side_reticle.moving() || frame.glide.is_some();
+        let modal_wake = frame
+            .pty_modal
+            .is_some()
+            .then_some(Duration::from_millis(50));
+        let wake = match (wake, modal_wake) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let timeout = poll_timeout(animating || busy, wake);
         busy = false;
 
         if !typing {
             pasted.clear();
         }
+        let also_fd = frame
+            .pty_modal
+            .as_ref()
+            .map(PtyModal::fd)
+            .or_else(|| canvas_at.and(frame.screen.canvas()).and_then(|c| c.fd()));
         // Nothing is waited for while some of a paste is left to type.
         let ev = if !pasted.is_empty() {
             None
-        } else if wait(
-            timeout,
-            canvas_at.and(frame.screen.canvas()).and_then(|c| c.fd()),
-        )? {
+        } else if wait(timeout, also_fd)? {
             Some(event::read()?)
         } else {
             None
         };
         // A resize moves every region, and only a full redraw puts the
         // divider, the pane and the footer where the new size says they go.
-        if matches!(ev, Some(Event::Resize(..))) {
+        if let Some(Event::Resize(nc, nr)) = ev {
             pane_dirty = true;
             canvas_at = None;
+            if let Some(pm) = frame.pty_modal.as_mut() {
+                pm.resize(nc, nr);
+            }
+        }
+        // Embedded PTY modal receives all raw keystrokes and pastes directly.
+        if let Some(pm) = frame.pty_modal.as_mut() {
+            match ev {
+                Some(Event::Key(k)) if k.kind == KeyEventKind::Press => pm.send_key(k),
+                Some(Event::Paste(text)) => pm.send_paste(&text),
+                _ => {}
+            }
+            last = Instant::now();
+            continue;
         }
         let action = match ev {
             Some(Event::Key(k)) if k.kind == KeyEventKind::Press => keys.resolve(k),
@@ -1580,6 +1657,14 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
 /// always been handed.
 fn under_cursor(rows: &[Row], vis: &[usize], sel: usize) -> Option<usize> {
     vis.get(sel).copied().or(rows.is_empty().then_some(0))
+}
+
+/// Put the cursor back on a row it can stop on, after a modal's answer may have
+/// changed the rows.
+fn vis_clamp_after_modal(frame: &mut Frame, rows: &[Row]) {
+    let vis = crate::filter::visible(rows, &frame.filter);
+    let at = frame.sel.min(vis.len().saturating_sub(1));
+    frame.sel = first_selectable(rows, &vis, at, -1);
 }
 
 /// Send the screen a key about the row under the cursor -- or send nothing,

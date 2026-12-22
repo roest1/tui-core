@@ -10,7 +10,8 @@ were; trim them here.
 - `src/` — the framework. `term` (raw mode, alt screen, restore-on-panic),
   `nav` (the keymap), `columns` (how the width is divided, and what `<` and `>` do to it), `reticle` (the animated brackets), `screen` (what a
   screen provides), `host` (a screen that is several screens — the tab strip's
-  other half), `textbox` (the bordered editor `Flow::Edit` opens), `width` (how many CELLS a string occupies), `app` (the loop),
+  other half), `textbox` (the bordered editor `Flow::Edit` opens), `pty_modal` (a real program, such as Neovim, in a
+  bordered box over the screen, for `Flow::EditPty`), `width` (how many CELLS a string occupies), `app` (the loop),
   `glide` (rows changing places), `image` (pictures, by kitty's graphics protocol, in the pane and on rows), `canvas` (a
   pane another program draws into), `filter` (what
   `/` narrows a list to), `command` (the command behind a screen, in a box in the corner), `probe` (asks the terminal for its cell size, its colors,

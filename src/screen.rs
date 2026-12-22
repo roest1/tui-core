@@ -319,6 +319,14 @@ pub enum Flow {
         /// Optional character limit shown as a live counter (`n/max`).
         max_len: Option<usize>,
     },
+    /// Open an interactive program (e.g. `nvim` or `oil.nvim`) on its own PTY
+    /// inside a centered, bordered modal overlay, then read `result_path` when
+    /// it exits cleanly and deliver the text to `Screen::answered`.
+    EditPty {
+        title: String,
+        argv: Vec<String>,
+        result_path: Option<std::path::PathBuf>,
+    },
     /// Like `Dirty`, but the cursor's place is no longer meaningful — ask
     /// `initial_sel` again.
     ///

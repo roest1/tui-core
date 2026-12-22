@@ -2094,10 +2094,24 @@ fn draw_rows(
             Some(band) => queue!(whole, style::Print(format!("{band}{blank}\x1b[0m")))?,
             None => queue!(whole, style::Print(&blank))?,
         }
-        let Some(row) = row.filter(|r| r.selectable || !r.label.is_empty()) else {
+        let Some(row) = row.filter(|r| r.selectable || !r.label.is_empty() || r.rule.is_some())
+        else {
             send(out, painted, (x0, y), whole)?;
             continue;
         };
+
+        if let Some(color) = row.rule {
+            let from = x0 + indent(row);
+            // Ends as far from the right edge as a label does.
+            let cells = left.saturating_sub(from + 2);
+            queue!(
+                whole,
+                cursor::MoveTo(from, y),
+                style::Print(fg(color, ruled(&row.label, cells)))
+            )?;
+            send(out, painted, (x0, y), whole)?;
+            continue;
+        }
 
         // The label's column never depends on the reticle -- only the brackets
         // move. See the note in reticle.rs.
@@ -2232,6 +2246,23 @@ fn draw_rows(
         out.write_all(&crate::image::sync(x0, left, &want))?;
     }
     Ok(())
+}
+
+/// A line `cells` long with `label` in the middle, the odd cell after it.
+fn ruled(label: &str, cells: u16) -> String {
+    let cells = usize::from(cells);
+    let line = |n: usize| "\u{2500}".repeat(n);
+    if label.is_empty() {
+        return line(cells);
+    }
+    let label = crate::width::truncate(label, cells);
+    let over = cells - crate::width::width(&label);
+    // No room for a space and a dash on each side.
+    if over < 4 {
+        return label;
+    }
+    let before = (over - 2) / 2;
+    format!("{} {label} {}", line(before), line(over - 2 - before))
 }
 
 pub(crate) const SPREAD_ROOM: u16 = 5;
@@ -2683,7 +2714,7 @@ pub(crate) fn truncate(s: &str, width: u16) -> String {
 mod tests {
     use super::{
         band, draw_rows, first_selectable, footer_lines, full_label_cells, jump, landed, layout,
-        on_band, poll_timeout, scrolled, seek, settled, under_cursor, Duration, View, FRAME,
+        on_band, poll_timeout, ruled, scrolled, seek, settled, under_cursor, Duration, View, FRAME,
     };
     use crate::nav::Action;
     use crate::screen::Row;
@@ -2746,6 +2777,39 @@ mod tests {
             draw_rows(&mut again, &rows, &[0], &view, 0, 1, &mut painted).unwrap();
             assert!(again.is_empty());
             assert_eq!(String::from_utf8(out).unwrap().contains('\u{2026}'), cut);
+        }
+    }
+
+    #[test]
+    fn a_rule_is_as_wide_as_the_list_with_its_label_in_the_middle() {
+        assert_eq!(
+            ruled("ab", 10),
+            "\u{2500}\u{2500}\u{2500} ab \u{2500}\u{2500}\u{2500}"
+        );
+        assert_eq!(ruled("ab", 11).chars().count(), 11);
+        assert_eq!(ruled("", 4), "\u{2500}".repeat(4));
+        assert_eq!(ruled("Today", 8), "Today");
+        assert_eq!(ruled("Yesterday", 4), "Yes\u{2026}");
+        assert_eq!(ruled("Today", 0), "");
+
+        // As drawn, in the right-hand list of a sidebar screen.
+        for left in [60, 97] {
+            let view = View {
+                x0: 21,
+                left,
+                top: 0,
+                sel: 0,
+                reticle: None,
+                pictures: false,
+                lifts: &[],
+                marks: 0,
+            };
+            let mut out = Vec::new();
+            let mut painted = super::Painted::new();
+            let rows = [Row::rule("", 240)];
+            draw_rows(&mut out, &rows, &[0], &view, 0, 1, &mut painted).unwrap();
+            let dashes = String::from_utf8(out).unwrap().matches('\u{2500}').count();
+            assert_eq!(dashes, usize::from(full_label_cells(left - 21)));
         }
     }
 

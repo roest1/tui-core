@@ -52,6 +52,8 @@ pub struct Row {
     pub picture: Option<Arc<Vec<u8>>>,
     /// See `Row::part_of`.
     pub whole: Option<Arc<str>>,
+    /// See `Row::rule`.
+    pub rule: Option<u8>,
     /// See `Row::spare`.
     pub spare: &'static [&'static [usize]],
     /// See `Row::moves_as`.
@@ -82,6 +84,7 @@ impl Row {
             selectable: true,
             picture: None,
             whole: None,
+            rule: None,
             spare: &[],
             id: None,
             fields: Vec::new(),
@@ -120,6 +123,19 @@ impl Row {
     /// out loud that they are categories.
     pub fn spacer() -> Self {
         let mut r = Self::leaf("");
+        r.selectable = false;
+        r
+    }
+
+    /// A line across the whole list with `label` in the middle of it, in this
+    /// 256-color, or an unbroken one if `label` is empty. Navigation skips it.
+    ///
+    /// For what divides a list, such as the day in a log. A row of dashes in a
+    /// label is too short in one window and cut in another, because `rows()` does
+    /// not know how wide the list is.
+    pub fn rule(label: impl Into<String>, color: u8) -> Self {
+        let mut r = Self::leaf(label);
+        r.rule = Some(color);
         r.selectable = false;
         r
     }

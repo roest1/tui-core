@@ -1142,8 +1142,14 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         let also_fd = frame
             .pty_modal
             .as_ref()
-            .map(PtyModal::fd)
-            .or_else(|| canvas_at.and(frame.screen.canvas()).and_then(|c| c.fd()));
+            .map(|pm| {
+                let room = if pm.has_unsent() { libc::POLLOUT } else { 0 };
+                (pm.fd(), libc::POLLIN | room)
+            })
+            .or_else(|| {
+                let fd = canvas_at.and(frame.screen.canvas()).and_then(|c| c.fd());
+                fd.map(|fd| (fd, libc::POLLIN))
+            });
         // Nothing is waited for while some of a paste is left to type.
         let ev = if !pasted.is_empty() {
             None
@@ -1680,14 +1686,14 @@ fn scroll_canvas(frame: &mut Frame, action: Action) {
     }
 }
 
-/// Wait for a key, or for `also` to have something to read. True for a key.
+/// Wait for a key, or for one of `also`'s poll events on its descriptor. True for a key.
 ///
 /// crossterm can wait on the terminal and nothing else, so with a canvas the
 /// sleeping is done here, on both descriptors, and crossterm is asked before
 /// and after without waiting: before, because it may be holding a key it has
 /// already read, and after, because the bytes have to become one.
-fn wait(timeout: Duration, also: Option<RawFd>) -> io::Result<bool> {
-    let Some(also) = also else {
+fn wait(timeout: Duration, also: Option<(RawFd, libc::c_short)>) -> io::Result<bool> {
+    let Some((also, also_events)) = also else {
         return event::poll(timeout);
     };
     let stdin = io::stdin();
@@ -1699,12 +1705,12 @@ fn wait(timeout: Duration, also: Option<RawFd>) -> io::Result<bool> {
     if event::poll(Duration::ZERO)? {
         return Ok(true);
     }
-    let on = |fd| libc::pollfd {
+    let on = |fd, events| libc::pollfd {
         fd,
-        events: libc::POLLIN,
+        events,
         revents: 0,
     };
-    let mut fds = [on(stdin.as_raw_fd()), on(also)];
+    let mut fds = [on(stdin.as_raw_fd(), libc::POLLIN), on(also, also_events)];
     // A resize arrives as a signal, which interrupts this wait when the kernel
     // gives it to this thread -- and it may give it to another. So the longest
     // sleep is a second.

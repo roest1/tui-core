@@ -253,6 +253,10 @@ const CHECKS: &[(&str, Check)] = &[
         a_pty_modal_runs_a_child_and_returns_its_result,
     ),
     (
+        "a_long_paste_reaches_a_program_that_reads_late",
+        a_long_paste_reaches_a_program_that_reads_late,
+    ),
+    (
         "a_sidebar_cursor_follows_its_row_id",
         a_sidebar_cursor_follows_its_row_id,
     ),
@@ -315,6 +319,27 @@ fn a_pty_modal_runs_a_child_and_returns_its_result() -> Result<(), String> {
         "modal closes and delivers result to Screen::answered",
         |t| !t.shows("inside-modal") && t.footer().contains("draft=hello from pty"),
     )
+}
+
+/// The PTY holds only part of a long paste until the program reads. The rest was
+/// dropped, closing marker included, which left the editor waiting for its end.
+fn a_long_paste_reaches_a_program_that_reads_late() -> Result<(), String> {
+    let mut t = Term::open("three", 28, 120)?;
+    t.wait("the first frame", |t| t.shows("chat-msg"))?;
+    t.send("u")?;
+    t.wait("the program, not reading yet", |t| t.shows("reads-late"))?;
+    // The `z` is typed while the paste is still waiting, and must stay behind it.
+    t.send(&format!("{}z", long_paste()))?;
+    t.wait("all of it to arrive, in order", |t| {
+        t.footer().contains("draft=whole")
+    })
+}
+
+/// A bracketed paste several times what a PTY holds (about 64 KiB on Linux).
+/// Its lines are numbered, so a piece lost or out of place is a difference.
+fn long_paste() -> String {
+    let lines: String = (0..20_000).map(|n| format!("line {n:06}\r")).collect();
+    format!("\x1b[200~{lines}\x1b[201~")
 }
 
 /// The one that mattered. A sidebar pick changes what the list holds and
@@ -2478,11 +2503,30 @@ impl Screen for ThreePane {
                 result_path: Some(self.tmp.clone()),
             };
         }
+        if action == Action::Key('u') {
+            return Flow::EditPty {
+                title: "Reads late".into(),
+                argv: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "stty raw -echo; printf '\\033[?2004hreads-late'; sleep 1; head -c \"$2\" > \"$1\""
+                        .into(),
+                    "--".into(),
+                    self.tmp.display().to_string(),
+                    (long_paste().len() + 1).to_string(),
+                ],
+                result_path: Some(self.tmp.clone()),
+            };
+        }
         Flow::Continue
     }
     fn answered(&mut self, text: Option<String>) -> Flow {
         if let Some(t) = text {
-            self.draft = t.trim().to_string();
+            self.draft = if t == format!("{}z", long_paste()) {
+                "whole".into()
+            } else {
+                t.trim().chars().take(40).collect()
+            };
         }
         Flow::Dirty
     }

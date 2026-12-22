@@ -5,6 +5,7 @@
 //! plugins, vim modes, `:wq`) visually over the live screen without leaving the
 //! alternate screen or losing context behind it.
 
+use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::os::fd::RawFd;
 use std::os::unix::process::CommandExt;
@@ -772,6 +773,10 @@ pub(crate) struct PtyModal {
     result_path: Option<PathBuf>,
     screen: VtScreen,
     exited: Option<bool>,
+    /// Input the program has not taken yet. A PTY holds about 64 KiB, so a long
+    /// paste outruns a program that is slow to read. Waiting for it here would
+    /// freeze the loop that also has to read what the program prints.
+    unsent: VecDeque<u8>,
 }
 
 impl PtyModal {
@@ -885,6 +890,7 @@ impl PtyModal {
             result_path,
             screen: VtScreen::new(inner_w, inner_h),
             exited: None,
+            unsent: VecDeque::new(),
         })
     }
 
@@ -939,8 +945,9 @@ impl PtyModal {
         }
         if !self.screen.replies.is_empty() {
             let replies = std::mem::take(&mut self.screen.replies);
-            self.write_all_pty(&replies);
+            self.queue(&replies);
         }
+        self.flush();
 
         if self.exited.is_none() {
             match self.child.try_wait() {
@@ -969,33 +976,50 @@ impl PtyModal {
 
     pub fn send_key(&mut self, ev: KeyEvent) {
         if let Some(bytes) = encode_key(ev, self.screen.app_cursor) {
-            self.write_all_pty(&bytes);
+            self.queue(&bytes);
+            self.flush();
         }
     }
 
     pub fn send_paste(&mut self, text: &str) {
         if self.screen.bracketed_paste {
-            self.write_all_pty(b"\x1b[200~");
-            self.write_all_pty(text.as_bytes());
-            self.write_all_pty(b"\x1b[201~");
+            self.queue(b"\x1b[200~");
+            self.queue(text.as_bytes());
+            self.queue(b"\x1b[201~");
         } else {
-            self.write_all_pty(text.as_bytes());
+            self.queue(text.as_bytes());
         }
+        self.flush();
     }
 
-    fn write_all_pty(&self, mut bytes: &[u8]) {
-        while !bytes.is_empty() {
-            let n = unsafe {
-                libc::write(
-                    self.master_fd,
-                    bytes.as_ptr() as *const libc::c_void,
-                    bytes.len(),
-                )
-            };
-            if n <= 0 {
-                break;
+    /// Whether input is still waiting for the program to read. The loop then
+    /// wakes when the PTY has room, and `poll_io` sends more.
+    pub fn has_unsent(&self) -> bool {
+        !self.unsent.is_empty()
+    }
+
+    /// Everything sent goes through here, so a key typed during a paste stays
+    /// behind it.
+    fn queue(&mut self, bytes: &[u8]) {
+        self.unsent.extend(bytes);
+    }
+
+    /// Send what the PTY has room for and keep the rest.
+    fn flush(&mut self) {
+        while !self.unsent.is_empty() {
+            let (next, _) = self.unsent.as_slices();
+            // SAFETY: a live descriptor, and a pointer and length from one slice.
+            let n = unsafe { libc::write(self.master_fd, next.as_ptr().cast(), next.len()) };
+            if n > 0 {
+                self.unsent.drain(..n as usize);
+                continue;
             }
-            bytes = &bytes[n as usize..];
+            match io::Error::last_os_error().kind() {
+                io::ErrorKind::Interrupted => {}
+                io::ErrorKind::WouldBlock => break,
+                // The program is gone, and nothing will read the rest.
+                _ => self.unsent.clear(),
+            }
         }
     }
 

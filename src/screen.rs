@@ -490,7 +490,8 @@ pub trait Screen {
     ///
     /// Shown in a box in the bottom right corner, whichever region has the
     /// keys, with the words the last key changed lit up. `y` copies it, and is
-    /// then not sent to the screen. Asked once a frame, so have it ready.
+    /// then not sent to the screen, unless the command `asks`: a screen waiting
+    /// on `y` to run it gets that key. Asked once a frame, so have it ready.
     /// Default: none, and there is no box.
     fn command(&self) -> Option<CommandLine> {
         None

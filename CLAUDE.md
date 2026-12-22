@@ -112,6 +112,10 @@ were; trim them here.
   *What a key changed stays lit until a key that changes nothing*, and not for a time, so an
   idle screen still writes nothing. `y` is the framework's only while there is a command, and
   is not in `nav`.
+
+  *A command that `asks` is the screen's to run on `y`*, so the key goes to the screen, the
+  footer does not offer to copy, and the box takes as many lines as the command has. Cut at
+  five with `…`, it was agreed to by somebody who had not read the end of it.
 - **The two redraws are deliberate.** `app` redraws the row list per frame and
   the right-hand pane only when the *selection* changes, because a pane
   redraw is a full-screen clear and repaint. At 60fps that is megabytes a

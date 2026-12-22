@@ -185,6 +185,11 @@ pub enum Split {
     /// No pane. The mocks put everything a row needs on the row and the
     /// actions behind a menu, so there is nothing a third column would hold.
     Sidebar,
+    /// Three columns: a navigable sidebar on the left (`sidebar()`), the main
+    /// list in the middle (`rows()`), and a detail/drawer pane on the right
+    /// (`pane()`). `<` collapses left-to-right in two stages (hiding the
+    /// sidebar, then the list so the pane takes full width); `>` restores.
+    SidebarListPane,
 }
 
 /// A header strip of sibling screens, drawn above BOTH columns.
@@ -313,6 +318,14 @@ pub enum Flow {
         masked: bool,
         /// Optional character limit shown as a live counter (`n/max`).
         max_len: Option<usize>,
+    },
+    /// Open an interactive program (e.g. `nvim` or `oil.nvim`) on its own PTY
+    /// inside a centered, bordered modal overlay, then read `result_path` when
+    /// it exits cleanly and deliver the text to `Screen::answered`.
+    EditPty {
+        title: String,
+        argv: Vec<String>,
+        result_path: Option<std::path::PathBuf>,
     },
     /// Like `Dirty`, but the cursor's place is no longer meaningful — ask
     /// `initial_sel` again.
@@ -463,6 +476,14 @@ pub trait Screen {
     /// index against the wrong list -- which is the one mistake here that
     /// would act on a row nobody was looking at.
     fn on_sidebar(&mut self, _action: Action, _sel: usize) -> Flow {
+        Flow::Continue
+    }
+
+    /// A key pressed while the right-hand PANE has focus (`Split::ListPane` or
+    /// `Split::SidebarListPane`), with the currently selected list row index.
+    /// Returning `Flow::Continue` leaves framework pane handling (such as
+    /// `Enter` toggling full width) intact.
+    fn on_pane(&mut self, _action: Action, _sel: usize) -> Flow {
         Flow::Continue
     }
 

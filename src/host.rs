@@ -181,6 +181,11 @@ impl Screen for Host {
         self.answer_of_tab(flow)
     }
 
+    fn on_pane(&mut self, action: Action, sel: usize) -> Flow {
+        let flow = self.current().on_pane(action, sel);
+        self.answer_of_tab(flow)
+    }
+
     /// The THIRD forward forgotten here, and the one that proved the pattern
     /// is the trait's rather than anyone's memory: a hosted screen returning
     /// `Flow::Ask` got its field, the field took the text, and the answer went
@@ -526,6 +531,9 @@ mod tests {
             fn on_sidebar(&mut self, _: Action, _: usize) -> Flow {
                 Flow::Retarget
             }
+            fn on_pane(&mut self, _: Action, _: usize) -> Flow {
+                Flow::Dirty
+            }
             fn answered(&mut self, text: Option<String>) -> Flow {
                 match text {
                     Some(t) => Flow::Detach(vec![t]),
@@ -556,6 +564,7 @@ mod tests {
         assert!(matches!(h.split(), Split::ListPane));
         assert!(h.sidebar().is_empty());
         assert!(matches!(h.on_sidebar(Action::Open, 0), Flow::Continue));
+        assert!(matches!(h.on_pane(Action::Open, 0), Flow::Continue));
         assert!(matches!(h.answered(Some("x".into())), Flow::Continue));
         assert!(matches!(h.tick(), Tick::Idle));
         assert_eq!(h.initial_side_sel(), None);
@@ -572,6 +581,7 @@ mod tests {
         assert!(matches!(h.split(), Split::Full));
         assert_eq!(h.sidebar().len(), 1, "the sidebar came from the host");
         assert!(matches!(h.on_sidebar(Action::Open, 0), Flow::Retarget));
+        assert!(matches!(h.on_pane(Action::Open, 0), Flow::Dirty));
         match h.answered(Some("typed".into())) {
             Flow::Detach(argv) => assert_eq!(argv, vec!["typed"]),
             _ => panic!("the answer went to the host's default rather than the tab"),

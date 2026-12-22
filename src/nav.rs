@@ -93,6 +93,11 @@ pub enum Action {
     /// Anything a screen wants to bind for itself. Kept as a single variant so
     /// adding one is a screen-local change and never an edit to this table.
     Key(char),
+    /// An unbound `Ctrl+<char>` chord (other than `ctrl-c/d/u`) for screen-local
+    /// shortcuts such as `Ctrl+K` quick switcher.
+    Ctrl(char),
+    /// An `Alt+<char>` chord for screen-local shortcuts such as `Alt+E` emoji.
+    Alt(char),
 }
 
 /// `g` is the only prefix, so "pending" is a bool rather than a state machine.
@@ -121,6 +126,7 @@ impl Keymap {
 
     pub fn resolve(&mut self, ev: KeyEvent) -> Option<Action> {
         let ctrl = ev.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = ev.modifiers.contains(KeyModifiers::ALT);
 
         if self.typing {
             return match (ev.code, ctrl) {
@@ -179,6 +185,8 @@ impl Keymap {
             (KeyCode::Char('<'), false) => Action::Narrower,
             (KeyCode::Char('>'), false) => Action::Wider,
             (KeyCode::Esc, _) => Action::Cancel,
+            (KeyCode::Char(c), true) => Action::Ctrl(c.to_ascii_lowercase()),
+            (KeyCode::Char(c), false) if alt => Action::Alt(c.to_ascii_lowercase()),
             (KeyCode::Char(c), false) => Action::Key(c),
             _ => return None,
         };

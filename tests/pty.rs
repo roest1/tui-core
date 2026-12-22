@@ -265,12 +265,106 @@ const CHECKS: &[(&str, Check)] = &[
     ("the_command_is_in_the_corner", the_command_is_in_the_corner),
     ("y_copies_the_command", y_copies_the_command),
     (
+        "three_pane_collapses_in_two_stages_and_esc_closes_pane",
+        three_pane_collapses_in_two_stages_and_esc_closes_pane,
+    ),
+    (
+        "a_pty_modal_runs_a_child_and_returns_its_result",
+        a_pty_modal_runs_a_child_and_returns_its_result,
+    ),
+    (
+        "a_long_paste_reaches_a_program_that_reads_late",
+        a_long_paste_reaches_a_program_that_reads_late,
+    ),
+    (
+        "a_sidebar_cursor_follows_its_row_id",
+        a_sidebar_cursor_follows_its_row_id,
+    ),
+    (
         "y_is_the_screens_while_it_asks",
         y_is_the_screens_while_it_asks,
     ),
 ];
 
 // ─── The checks ──────────────────────────────────────────────────────────
+
+fn three_pane_collapses_in_two_stages_and_esc_closes_pane() -> Result<(), String> {
+    let mut t = Term::open("three", 28, 140)?;
+    t.wait("all three columns on screen", |t| {
+        t.shows("side-chan") && t.shows("chat-msg") && t.shows("thread-reply")
+    })?;
+    t.send("<")?;
+    t.wait("first < hides sidebar, keeps chat + thread", |t| {
+        !t.shows("side-chan") && t.shows("chat-msg") && t.shows("thread-reply")
+    })?;
+    t.send("<")?;
+    t.wait("second < expands thread full width", |t| {
+        !t.shows("side-chan") && !t.shows("chat-msg") && t.shows("thread-reply")
+    })?;
+    t.send(">")?;
+    t.wait("first > restores chat beside thread", |t| {
+        !t.shows("side-chan") && t.shows("chat-msg") && t.shows("thread-reply")
+    })?;
+    t.send(">")?;
+    t.wait("second > restores sidebar", |t| {
+        t.shows("side-chan") && t.shows("chat-msg") && t.shows("thread-reply")
+    })?;
+    t.send("\x1b")?;
+    t.wait("esc closes the thread drawer", |t| {
+        t.shows("side-chan") && t.shows("chat-msg") && !t.shows("thread-reply")
+    })
+}
+
+fn a_sidebar_cursor_follows_its_row_id() -> Result<(), String> {
+    let mut t = Term::open("three", 28, 120)?;
+    t.wait("initial frame", |t| t.shows("side-chan"))?;
+    t.send("h")?; // focus sidebar
+    t.send("j")?; // move onto side-second (id=2)
+    t.wait("cursor on side-second", |t| {
+        t.bracketed().as_deref() == Some("side-second")
+    })?;
+    // `u` inserts a new unread row above side-chan & side-second
+    t.send("u")?;
+    t.wait(
+        "new unread row appears and cursor stays on side-second",
+        |t| t.shows("side-unread") && t.bracketed().as_deref() == Some("side-second"),
+    )
+}
+
+fn a_pty_modal_runs_a_child_and_returns_its_result() -> Result<(), String> {
+    let mut t = Term::open("three", 28, 120)?;
+    t.wait("initial frame", |t| t.shows("chat-msg"))?;
+    t.send("i")?;
+    t.wait("embedded pty modal renders child output", |t| {
+        t.shows("inside-modal")
+    })?;
+    t.send("hello from pty\r")?;
+    t.wait(
+        "modal closes and delivers result to Screen::answered",
+        |t| !t.shows("inside-modal") && t.footer().contains("draft=hello from pty"),
+    )
+}
+
+/// The PTY holds only part of a long paste until the program reads. The rest was
+/// dropped, closing marker included, which left the editor waiting for its end.
+fn a_long_paste_reaches_a_program_that_reads_late() -> Result<(), String> {
+    let mut t = Term::open("three", 28, 120)?;
+    t.wait("the first frame", |t| t.shows("chat-msg"))?;
+    t.send("u")?;
+    t.wait("the program, not reading yet", |t| t.shows("reads-late"))?;
+    // The `z` is typed while the paste is still waiting, and must stay behind it.
+    t.send(&format!("{}z", long_paste()))?;
+    t.wait("all of it to arrive, in order", |t| {
+        t.footer().contains("draft=whole")
+    })
+}
+
+/// A bracketed paste several times what a PTY holds (about 64 KiB on Linux).
+/// Its lines are numbered, so a piece lost or out of place is a difference.
+fn long_paste() -> String {
+    let lines: String = (0..20_000).map(|n| format!("line {n:06}\r")).collect();
+    format!("\x1b[200~{lines}\x1b[201~")
+}
 
 /// The one that mattered. A sidebar pick changes what the list holds and
 /// returns `Flow::Dirty`; the list was never re-read, so it went on showing
@@ -1765,6 +1859,7 @@ fn show(which: &str) {
             got_y: false,
             asks: false,
         }),
+        "three" => Box::new(ThreePane::new()),
         "long" => Box::new(Plain::named(
             "a-label-that-is-much-longer-than-the-left-column-can-possibly-hold",
         )),
@@ -2557,6 +2652,122 @@ impl Screen for Plain {
             return Flow::Ask {
                 label: "second".into(),
                 initial: String::new(),
+            };
+        }
+        Flow::Dirty
+    }
+}
+
+struct ThreePane {
+    drawer: bool,
+    unread_added: bool,
+    draft: String,
+    tmp: std::path::PathBuf,
+}
+
+impl ThreePane {
+    fn new() -> Self {
+        let tmp =
+            std::env::temp_dir().join(format!("tui-core-pty-modal-{}.txt", std::process::id()));
+        Self {
+            drawer: true,
+            unread_added: false,
+            draft: String::new(),
+            tmp,
+        }
+    }
+}
+
+impl Drop for ThreePane {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.tmp);
+    }
+}
+
+impl Screen for ThreePane {
+    fn title(&self) -> String {
+        "three".into()
+    }
+    fn split(&self) -> Split {
+        if self.drawer {
+            Split::SidebarListPane
+        } else {
+            Split::Sidebar
+        }
+    }
+    fn sidebar(&mut self) -> Vec<Row> {
+        let mut out = Vec::new();
+        if self.unread_added {
+            out.push(Row::leaf("side-unread").moves_as(99));
+        }
+        out.push(Row::leaf("side-chan").moves_as(1));
+        out.push(Row::leaf("side-second").moves_as(2));
+        out
+    }
+    fn on_sidebar(&mut self, action: Action, _: usize) -> Flow {
+        if action == Action::Key('u') {
+            self.unread_added = true;
+            return Flow::Dirty;
+        }
+        Flow::Continue
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        vec![Row::leaf("chat-msg")]
+    }
+    fn footer(&self) -> String {
+        format!("draft={}", self.draft)
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane {
+            image: None,
+            lines: vec!["thread-reply".into()],
+        }
+    }
+    fn on_pane(&mut self, action: Action, _: usize) -> Flow {
+        if action == Action::Cancel && self.drawer {
+            self.drawer = false;
+            return Flow::Dirty;
+        }
+        Flow::Continue
+    }
+    fn on_action(&mut self, action: Action, _: usize) -> Flow {
+        if action == Action::Key('i') {
+            return Flow::EditPty {
+                title: "Edit draft".into(),
+                argv: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "printf 'inside-modal\\n'; IFS= read -r line; printf '%s' \"$line\" > \"$1\""
+                        .into(),
+                    "--".into(),
+                    self.tmp.display().to_string(),
+                ],
+                result_path: Some(self.tmp.clone()),
+            };
+        }
+        if action == Action::Key('u') {
+            return Flow::EditPty {
+                title: "Reads late".into(),
+                argv: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "stty raw -echo; printf '\\033[?2004hreads-late'; sleep 1; head -c \"$2\" > \"$1\""
+                        .into(),
+                    "--".into(),
+                    self.tmp.display().to_string(),
+                    (long_paste().len() + 1).to_string(),
+                ],
+                result_path: Some(self.tmp.clone()),
+            };
+        }
+        Flow::Continue
+    }
+    fn answered(&mut self, text: Option<String>) -> Flow {
+        if let Some(t) = text {
+            self.draft = if t == format!("{}z", long_paste()) {
+                "whole".into()
+            } else {
+                t.trim().chars().take(40).collect()
             };
         }
         Flow::Dirty

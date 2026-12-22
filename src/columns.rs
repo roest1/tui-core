@@ -16,12 +16,19 @@ const LIST_AND_PANE: u16 = 80;
 /// The least a sidebar leaves the list. A pull request's title under this is a
 /// few letters and an ellipsis, and the title is what the list is for.
 const BESIDE_FILTERS: u16 = 60;
+/// Minimum main-list width in a three-column (`SidebarListPane`) layout before
+/// the sidebar automatically yields room.
+const THREE_MIN_LIST: u16 = 40;
+/// Minimum right-pane width in a three-column layout.
+const THREE_MIN_PANE: u16 = 32;
 
-/// The left column of one tab: whether `<` has put it away, and the width its
-/// rows have needed. One per tab, so a tab comes back as it was left.
+/// The left column(s) of one tab: how many levels `<` has collapsed, and the
+/// width its rows have needed. One per tab, so a tab comes back as it was left.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Room {
-    pub hidden: bool,
+    /// 0 = all columns visible, 1 = left column hidden, 2 = left + middle
+    /// hidden (full-width pane on `Split::SidebarListPane`).
+    pub collapse: u8,
     /// The window's width, and the column's in it.
     fit: (u16, u16),
 }
@@ -43,39 +50,105 @@ impl Room {
         width
     }
 
+    pub fn hidden(&self) -> bool {
+        self.collapse > 0
+    }
+
     pub fn hide(&mut self) {
-        self.hidden = true;
+        self.collapse = 1;
         self.fit = (0, 0);
+    }
+
+    pub fn narrow(&mut self, max: u8) {
+        if self.collapse < max {
+            self.collapse += 1;
+            self.fit = (0, 0);
+        }
+    }
+
+    pub fn widen(&mut self) {
+        self.collapse = self.collapse.saturating_sub(1);
+    }
+
+    pub fn show_all(&mut self) {
+        self.collapse = 0;
     }
 }
 
 /// What is on the screen between the header and the footer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Columns {
-    /// Both, with the divider in this column.
+    /// Three columns (`SidebarListPane`): sidebar ends at `0`, list ends at `1`,
+    /// pane occupies everything after `1`.
+    Three(u16, u16),
+    /// Two columns, with the divider in this column. On `SidebarListPane` this
+    /// represents `List | Pane` (with the sidebar hidden).
     Both(u16),
     /// The left region, or the only one, across the whole window.
     Left,
+    /// The middle (`List`) region across the whole window on `SidebarListPane`.
+    Middle,
     /// The right region across the whole window.
     Right,
 }
 
+fn list_pane_divider(cols: u16) -> u16 {
+    let pane_w = ((cols as u32 * 38 / 100) as u16).clamp(THREE_MIN_PANE, 52);
+    cols.saturating_sub(pane_w + 1).max(32)
+}
+
 impl Columns {
-    /// `left` is the width of the left column when both are drawn. `on_left` and
-    /// `on_right` say which region has the keys, and neither is true on the tab
-    /// strip.
+    /// `left` is the width of the left column when drawn. `collapse` is the
+    /// number of left columns collapsed via `<`. `on_left` and `on_right` say
+    /// which edge region has the keys, and neither is true on the tab strip or
+    /// middle column.
     pub fn of(
         split: &Split,
         cols: u16,
         left: u16,
-        hidden: bool,
+        collapse: u8,
         on_left: bool,
         on_right: bool,
     ) -> Self {
         if matches!(split, Split::Full) {
             return Columns::Left;
         }
-        if hidden {
+        if matches!(split, Split::SidebarListPane) {
+            if collapse >= 2 {
+                return Columns::Right;
+            }
+            if collapse == 1 {
+                if cols >= LIST_AND_PANE {
+                    return Columns::Both(list_pane_divider(cols));
+                }
+                return if on_right {
+                    Columns::Right
+                } else {
+                    Columns::Middle
+                };
+            }
+            let side_w = left.min(34);
+            let rem = cols.saturating_sub(side_w + 1);
+            let pane_w = ((rem as u32 * 38 / 100) as u16).clamp(THREE_MIN_PANE, 48);
+            if rem >= THREE_MIN_LIST + 1 + pane_w {
+                return Columns::Three(side_w, cols.saturating_sub(pane_w + 1));
+            }
+            if cols >= LIST_AND_PANE {
+                return if on_left {
+                    Columns::Left
+                } else {
+                    Columns::Both(list_pane_divider(cols))
+                };
+            }
+            return if on_left {
+                Columns::Left
+            } else if on_right {
+                Columns::Right
+            } else {
+                Columns::Middle
+            };
+        }
+        if collapse > 0 {
             return Columns::Right;
         }
         if !crowded(split, cols, left) {
@@ -95,11 +168,59 @@ impl Columns {
     }
 
     pub fn left(self) -> bool {
-        self != Columns::Right
+        matches!(
+            self,
+            Columns::Three(_, _) | Columns::Both(_) | Columns::Left
+        )
     }
 
     pub fn right(self) -> bool {
-        self != Columns::Left
+        matches!(
+            self,
+            Columns::Three(_, _) | Columns::Both(_) | Columns::Right
+        )
+    }
+
+    pub fn sidebar_span(self, split: &Split, cols: u16) -> Option<(u16, u16)> {
+        match (split, self) {
+            (Split::Sidebar, Columns::Both(at))
+            | (Split::SidebarListPane, Columns::Three(at, _)) => Some((0, at)),
+            (Split::Sidebar | Split::SidebarListPane, Columns::Left) => Some((0, cols)),
+            _ => None,
+        }
+    }
+
+    pub fn list_span(self, split: &Split, cols: u16) -> Option<(u16, u16)> {
+        match (split, self) {
+            (Split::Full, _) => Some((0, cols)),
+            (Split::ListPane, Columns::Both(at)) => Some((0, at)),
+            (Split::ListPane, Columns::Left) => Some((0, cols)),
+            (Split::Sidebar, Columns::Both(at)) => Some((at + 1, cols)),
+            (Split::Sidebar, Columns::Right) => Some((0, cols)),
+            (Split::SidebarListPane, Columns::Three(d1, d2)) => Some((d1 + 1, d2)),
+            (Split::SidebarListPane, Columns::Both(d2)) => Some((0, d2)),
+            (Split::SidebarListPane, Columns::Middle) => Some((0, cols)),
+            _ => None,
+        }
+    }
+
+    pub fn pane_span(self, split: &Split, cols: u16) -> Option<(u16, u16)> {
+        match (split, self) {
+            (Split::ListPane, Columns::Both(at)) => Some((at + 1, cols)),
+            (Split::ListPane, Columns::Right) => Some((1, cols)),
+            (Split::SidebarListPane, Columns::Three(_, d2)) => Some((d2 + 1, cols)),
+            (Split::SidebarListPane, Columns::Both(d2)) => Some((d2 + 1, cols)),
+            (Split::SidebarListPane, Columns::Right) => Some((1, cols)),
+            _ => None,
+        }
+    }
+
+    pub fn dividers(self) -> Vec<u16> {
+        match self {
+            Columns::Three(a, b) => vec![a, b],
+            Columns::Both(a) => vec![a],
+            Columns::Left | Columns::Middle | Columns::Right => Vec::new(),
+        }
     }
 }
 
@@ -109,6 +230,7 @@ pub(crate) fn crowded(split: &Split, cols: u16, left: u16) -> bool {
         Split::Full => false,
         Split::ListPane => cols < LIST_AND_PANE,
         Split::Sidebar => cols < left + 1 + BESIDE_FILTERS,
+        Split::SidebarListPane => cols < LIST_AND_PANE,
     }
 }
 
@@ -211,7 +333,14 @@ mod tests {
     use super::*;
 
     fn pane(cols: u16, hidden: bool, on_right: bool) -> Columns {
-        Columns::of(&Split::ListPane, cols, 36, hidden, !on_right, on_right)
+        Columns::of(
+            &Split::ListPane,
+            cols,
+            36,
+            u8::from(hidden),
+            !on_right,
+            on_right,
+        )
     }
 
     /// Eighty columns is what every screen was laid out for. One fewer and the
@@ -222,7 +351,7 @@ mod tests {
         assert_eq!(pane(79, false, false), Columns::Left);
         assert_eq!(pane(79, false, true), Columns::Right);
         assert_eq!(pane(140, true, true), Columns::Right);
-        let side = |on_left| Columns::of(&Split::Sidebar, 80, 30, false, on_left, !on_left);
+        let side = |on_left| Columns::of(&Split::Sidebar, 80, 30, 0, on_left, !on_left);
         assert_eq!(side(true), Columns::Left);
         assert_eq!(side(false), Columns::Right);
         // On the strip, the list: it is what the tab is about.
@@ -230,8 +359,22 @@ mod tests {
             (Split::ListPane, Columns::Left),
             (Split::Sidebar, Columns::Right),
         ] {
-            assert_eq!(Columns::of(&split, 60, 30, false, false, false), list);
+            assert_eq!(Columns::of(&split, 60, 30, 0, false, false), list);
         }
+    }
+
+    #[test]
+    fn three_pane_collapses_in_two_stages() {
+        let s = Split::SidebarListPane;
+        assert!(matches!(
+            Columns::of(&s, 140, 30, 0, false, false),
+            Columns::Three(30, _)
+        ));
+        assert!(matches!(
+            Columns::of(&s, 140, 30, 1, false, false),
+            Columns::Both(_)
+        ));
+        assert_eq!(Columns::of(&s, 140, 30, 2, false, true), Columns::Right);
     }
 
     /// As wide as its rows, and never more than two fifths of the window.

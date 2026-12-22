@@ -36,6 +36,7 @@ use crate::command::Bar;
 use crate::filter::Place;
 use crate::glide::{Glide, Lift, Places};
 use crate::nav::{Action, Keymap};
+use crate::pty_modal::PtyModal;
 use crate::reticle::Reticle;
 use crate::screen::{Flow, Pane, Row, Screen, Split, Tabs, Tick};
 use crate::term::Terminal;
@@ -101,6 +102,9 @@ struct Frame {
     /// move the cursor you are coming back to.
     side_sel: usize,
     side_top: usize,
+    /// Identity (`Row::moves_as`) of the sidebar row under `side_sel`, so rows
+    /// inserted/removed above it (such as Unreads) never shift what's selected.
+    side_row_id: Option<u64>,
     /// The sidebar's own brackets, for the same reason it has its own cursor.
     /// Sharing the list's put them on whichever sidebar row had the LIST
     /// cursor's number, or on none.
@@ -118,6 +122,8 @@ struct Frame {
     edit: Option<Edit>,
     /// The centered bordered text editor modal, when one has the keyboard.
     textbox: Option<TextBox>,
+    /// An embedded PTY modal (e.g. real `nvim`) over the TUI, when open.
+    pty_modal: Option<PtyModal>,
     /// False until the screen has been asked where to open. A screen seeded
     /// underneath the top one is asked when it is first popped to, not before.
     opened: bool,
@@ -143,11 +149,13 @@ impl Frame {
             pane_top: 0,
             side_sel: 0,
             side_top: 0,
+            side_row_id: None,
             side_reticle: Reticle::new(0),
             filter: String::new(),
             folded: HashMap::new(),
             edit: None,
             textbox: None,
+            pty_modal: None,
             opened: false,
             tab: None,
             rooms: HashMap::new(),
@@ -174,6 +182,7 @@ impl Frame {
             self.filter.clear();
             self.side_sel = 0;
             self.side_top = 0;
+            self.side_row_id = None;
             self.side_reticle = Reticle::new(0);
             if self.folded.contains_key(&tab) {
                 let at = self.screen.initial_sel();
@@ -312,6 +321,7 @@ impl Frame {
         if let Some(row) = self.screen.initial_side_sel() {
             self.side_sel = row;
             self.side_top = 0;
+            self.side_row_id = None;
             self.side_reticle = Reticle::new(row);
         }
         self.opened = true;
@@ -579,6 +589,22 @@ fn apply(
         } => {
             frame.textbox = Some(TextBox::new(title, initial, multiline, masked, max_len));
         }
+        Flow::EditPty {
+            title,
+            argv,
+            result_path,
+        } => {
+            let (cols, screen_rows) = Terminal::size()?;
+            match PtyModal::spawn(title, &argv, result_path, cols, screen_rows) {
+                Ok(pm) => {
+                    frame.pty_modal = Some(pm);
+                }
+                Err(_) => {
+                    let follow = frame.screen.answered(None);
+                    return apply(follow, frame, rows, term, out);
+                }
+            }
+        }
         // Every row was replaced, so clamping the old index would land the
         // cursor somewhere arbitrary. The screen is asked where to open,
         // exactly as it is on a push.
@@ -632,6 +658,37 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
     loop {
         let depth = stack.len();
         let frame = stack.last_mut().expect("stack is never empty");
+        // Drain embedded PTY modal I/O and check if the child (e.g. nvim) exited.
+        if let Some(answer) = frame.pty_modal.as_mut().and_then(PtyModal::poll_io) {
+            frame.pty_modal = None;
+            let flow = frame.screen.answered(answer);
+            let done_outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+            rows = frame.screen.rows();
+            vis_clamp_after_modal(frame, &rows);
+            pane_dirty = true;
+            canvas_at = None;
+            painted.clear();
+            match done_outcome {
+                Outcome::Quit => return Ok(()),
+                Outcome::Push(next) => {
+                    let mut pushed = Frame::new(next);
+                    rows = pushed.screen.rows();
+                    pushed.open(&rows);
+                    stack.push(pushed);
+                }
+                Outcome::Pop if depth > 1 => {
+                    stack.pop();
+                    let back = stack.last_mut().expect("root is never popped");
+                    rows = back.screen.rows();
+                    if !back.opened {
+                        back.open(&rows);
+                    }
+                }
+                _ => {}
+            }
+            last = Instant::now();
+            continue;
+        }
         // `frame.sel` is a POSITION in `vis`, never a row index. The screen is
         // handed `vis[sel]`, which is ITS index -- the translation happens at
         // this boundary and nowhere else, which is why no screen knows a
@@ -664,10 +721,16 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         let cur = under_cursor(&rows, &vis, frame.sel);
         let (cols, screen_rows) = Terminal::size()?;
         let split = frame.screen.split();
-        let sided = matches!(split, Split::Sidebar);
-        // Only `ListPane` has a pane. A `Sidebar` screen's right-hand region
-        // is its list, so there is nothing for `l` to move into from there.
-        let paned = matches!(split, Split::ListPane);
+        let sided = matches!(split, Split::Sidebar | Split::SidebarListPane);
+        let paned = matches!(split, Split::ListPane | Split::SidebarListPane);
+        let three_pane = matches!(split, Split::SidebarListPane);
+        if !paned && frame.focus == Focus::Pane {
+            frame.focus = Focus::List;
+            frame.room().collapse = frame.room().collapse.min(1);
+        }
+        if !three_pane && frame.room().collapse > 1 {
+            frame.room().collapse = 1;
+        }
         // The sidebar's rows, and its own visible list. No filter: the search
         // bar in the mock belongs to the main list, and a column of five
         // filters has nothing to narrow.
@@ -677,9 +740,18 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             Vec::new()
         };
         let svis: Vec<usize> = (0..side.len()).collect();
-        if frame.side_sel >= svis.len() {
-            frame.side_sel = svis.len().saturating_sub(1);
+        // Follow the sidebar row's identity (`Row::moves_as`) if rows were
+        // inserted or removed above the cursor (e.g. a new unread channel).
+        if let Some(id) = frame.side_row_id {
+            if side.get(frame.side_sel).and_then(|r| r.id) != Some(id) {
+                if let Some(pos) = side.iter().position(|r| r.id == Some(id)) {
+                    frame.side_sel = pos;
+                    frame.side_reticle = Reticle::new(pos);
+                }
+            }
         }
+        frame.side_sel = settled(&side, &svis, frame.side_sel);
+        frame.side_row_id = side.get(frame.side_sel).and_then(|r| r.id);
         // The brackets chase their cursor from HERE, once per frame, rather
         // than from each place a cursor can move. A cursor moved by a clamp
         // above -- a refresh that shortened the list -- used to leave them
@@ -693,11 +765,13 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         // `/`, or `j` from the strip. So a column that was put away comes back
         // here and not at each of the places that can move the focus.
         let on_left = match split {
-            Split::Sidebar => frame.focus == Focus::Sidebar,
+            Split::Sidebar | Split::SidebarListPane => frame.focus == Focus::Sidebar,
             _ => frame.focus == Focus::List,
         };
         if on_left {
-            frame.room().hidden = false;
+            frame.room().show_all();
+        } else if three_pane && frame.focus == Focus::List && frame.room().collapse >= 2 {
+            frame.room().collapse = 1;
         }
         let fit = frame.room().fit(if sided { &side } else { &rows }, cols);
         let crowded = crowded(&split, cols, fit);
@@ -705,7 +779,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             &split,
             cols,
             fit,
-            frame.room().hidden,
+            frame.room().collapse,
             on_left,
             frame.focus == Focus::Pane,
         );
@@ -796,6 +870,12 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         // with room for one column, where `h` and `l` are.
         let resize = if crowded || !(sided || paned) {
             None
+        } else if three_pane {
+            match frame.room().collapse {
+                0 => Some("< collapse"),
+                1 => Some("< collapse \u{b7} > expand"),
+                _ => Some("> expand"),
+            }
         } else if columns == Columns::Right {
             Some("> expand")
         } else {
@@ -816,7 +896,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         };
         // The box names its own keys on its border, and the ones below it would
         // be typed. Blank but as tall, so nothing behind the box moves.
-        let boxed = frame.textbox.is_some();
+        let boxed = frame.textbox.is_some() || frame.pty_modal.is_some();
         let (foot, own_keys) = if boxed {
             ("\n".repeat(under.lines.into()), Vec::new())
         } else {
@@ -838,13 +918,10 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         frame.top = scrolled(frame.top, frame.sel, list_h);
         frame.side_top = scrolled(frame.side_top, frame.side_sel, list_h);
 
-        let divider = match columns {
-            Columns::Both(at) => Some(at),
-            _ => None,
-        };
-        // Where the pane starts. A cell in from the edge when there is no
-        // divider for it to be beside.
-        let pane_x = divider.unwrap_or(0) + 1;
+        let dividers = columns.dividers();
+        let side_span = columns.sidebar_span(&split, cols);
+        let list_span = columns.list_span(&split, cols);
+        let pane_span = columns.pane_span(&split, cols);
 
         if pane_dirty {
             let ph = screen_rows.saturating_sub(geo.header_h + geo.footer_h);
@@ -853,24 +930,26 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             // it does not have to implement one it would never draw.
             //
             // Nor while the list has the window to itself.
-            let pane = (paned && columns.right()).then(|| {
-                cur.map_or_else(Pane::default, |row| {
-                    frame.screen.pane(row, cols.saturating_sub(pane_x), ph)
-                })
+            let pane = pane_span.map(|(px0, px1)| {
+                let pw = px1.saturating_sub(px0);
+                cur.map_or_else(Pane::default, |row| frame.screen.pane(row, pw, ph))
             });
             // A canvas takes what the pane's own lines leave. None under the
             // text box: its pictures would go over the box, and a canvas that
             // was never there is drawn whole once the box has closed.
-            let region = pane.as_ref().filter(|_| !boxed).and_then(|pane| {
-                frame.screen.canvas()?;
-                let top = u16::try_from(pane.lines.len()).ok()?;
-                (top < ph).then(|| Region {
-                    x: pane_x,
-                    y: geo.header_h + top,
-                    width: cols.saturating_sub(pane_x),
-                    height: ph - top,
-                })
-            });
+            let region =
+                pane_span
+                    .zip(pane.as_ref().filter(|_| !boxed))
+                    .and_then(|((px0, px1), pane)| {
+                        frame.screen.canvas()?;
+                        let top = u16::try_from(pane.lines.len()).ok()?;
+                        (top < ph).then(|| Region {
+                            x: px0,
+                            y: geo.header_h + top,
+                            width: px1.saturating_sub(px0),
+                            height: ph - top,
+                        })
+                    });
             // The same canvas in the same place stays on the screen, and the
             // frame is drawn around it. Clearing it would mean sending every
             // picture on it again each time the cursor moved in the list.
@@ -885,7 +964,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     focus: frame.focus,
                     cols,
                     rows: screen_rows,
-                    left: divider,
+                    dividers: &dividers,
                     geo: &geo,
                 },
             )?;
@@ -895,16 +974,16 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             if frame.pane_top > pane_room {
                 frame.pane_top = pane_room;
             }
-            if let Some(mut pane) = pane {
+            if let (Some((px0, px1)), Some(mut pane)) = (pane_span, pane) {
                 if boxed {
                     pane.image = None;
                 }
                 draw_pane(
                     &mut buf,
                     &pane,
-                    pane_x,
+                    px0,
                     geo.header_h,
-                    cols.saturating_sub(pane_x),
+                    px1.saturating_sub(px0),
                     region.map_or(ph, |r| r.y - geo.header_h),
                     frame.pane_top,
                 )?;
@@ -922,8 +1001,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         if boxed {
             painted.clear();
         }
-        if sided && columns.left() {
-            // Left: the filters. Right: the list. Both are real lists with
+        if let Some((sx0, sright)) = side_span {
+            // Left: the sidebar. Right: the list. Both are real lists with
             // their own cursor, and only the focused one wears the brackets --
             // two sets on screen would be two answers to "where am I".
             draw_rows(
@@ -931,8 +1010,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 &side,
                 &svis,
                 &View {
-                    x0: 0,
-                    left: divider.unwrap_or(cols),
+                    x0: sx0,
+                    left: sright,
                     top: frame.side_top,
                     sel: frame.side_sel,
                     reticle: (frame.focus == Focus::Sidebar).then_some(&frame.side_reticle),
@@ -945,15 +1024,9 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 &mut painted,
             )?;
         }
-        // The list itself: the left column, or the right of a sidebar, or the
-        // whole width. Or not at all, when the region beside it has that.
-        let listed = if sided {
-            columns
-                .right()
-                .then_some((divider.map_or(0, |at| at + 1), cols))
-        } else {
-            columns.left().then_some((0, divider.unwrap_or(cols)))
-        };
+        // The list itself: the left column, middle column, right of a sidebar,
+        // or the whole width. Or not at all, when another region has that.
+        let listed = list_span;
         // A list on its way to another order is drawn as it stands right now,
         // and everything else about it is already the new one.
         let order = match &frame.glide {
@@ -1008,6 +1081,9 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         if let Some(tb) = frame.textbox.as_mut() {
             tb.draw(&mut buf, cols, screen_rows)?;
         }
+        if let Some(pm) = frame.pty_modal.as_ref() {
+            pm.draw(&mut buf, cols, screen_rows)?;
+        }
         // The terminal is asked to show none of a frame until it has all of it.
         // One write is not enough: over ssh it arrives in pieces, and a screen
         // that was cleared in one and drawn in the next blinks.
@@ -1061,28 +1137,57 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
 
         let animating =
             frame.reticle.moving() || frame.side_reticle.moving() || frame.glide.is_some();
+        let modal_wake = frame
+            .pty_modal
+            .is_some()
+            .then_some(Duration::from_millis(50));
+        let wake = match (wake, modal_wake) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let timeout = poll_timeout(animating || busy, wake);
         busy = false;
 
         if !typing {
             pasted.clear();
         }
+        let also_fd = frame
+            .pty_modal
+            .as_ref()
+            .map(|pm| {
+                let room = if pm.has_unsent() { libc::POLLOUT } else { 0 };
+                (pm.fd(), libc::POLLIN | room)
+            })
+            .or_else(|| {
+                let fd = canvas_at.and(frame.screen.canvas()).and_then(|c| c.fd());
+                fd.map(|fd| (fd, libc::POLLIN))
+            });
         // Nothing is waited for while some of a paste is left to type.
         let ev = if !pasted.is_empty() {
             None
-        } else if wait(
-            timeout,
-            canvas_at.and(frame.screen.canvas()).and_then(|c| c.fd()),
-        )? {
+        } else if wait(timeout, also_fd)? {
             Some(event::read()?)
         } else {
             None
         };
         // A resize moves every region, and only a full redraw puts the
         // divider, the pane and the footer where the new size says they go.
-        if matches!(ev, Some(Event::Resize(..))) {
+        if let Some(Event::Resize(nc, nr)) = ev {
             pane_dirty = true;
             canvas_at = None;
+            if let Some(pm) = frame.pty_modal.as_mut() {
+                pm.resize(nc, nr);
+            }
+        }
+        // Embedded PTY modal receives all raw keystrokes and pastes directly.
+        if let Some(pm) = frame.pty_modal.as_mut() {
+            match ev {
+                Some(Event::Key(k)) if k.kind == KeyEventKind::Press => pm.send_key(k),
+                Some(Event::Paste(text)) => pm.send_paste(&text),
+                _ => {}
+            }
+            last = Instant::now();
+            continue;
         }
         let action = match ev {
             Some(Event::Key(k)) if k.kind == KeyEventKind::Press => keys.resolve(k),
@@ -1244,26 +1349,38 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     // to the list and not past it.
                     Action::Back | Action::Cancel
                         if frame.focus == Focus::Pane
+                            && !three_pane
                             && !columns.left()
                             && (action == Action::Back || frame.filter.is_empty()) =>
                     {
                         frame.focus = Focus::List;
                     }
-                    // ── < and >: the left column, put away and back. A screen
+                    // ── < and >: the left column(s), put away and back. A screen
                     // with one region has nothing to divide ──
                     Action::Narrower | Action::Wider if !sided && !paned => {}
                     Action::Wider => {
-                        frame.room().hidden = false;
-                        // With room for one, the column there is, is the one
-                        // with the keys.
-                        if crowded {
-                            frame.focus = if sided { Focus::Sidebar } else { Focus::List };
+                        if three_pane {
+                            frame.room().widen();
+                        } else {
+                            frame.room().show_all();
+                            // With room for one, the column there is, is the one
+                            // with the keys.
+                            if crowded {
+                                frame.focus = if sided { Focus::Sidebar } else { Focus::List };
+                            }
                         }
                     }
                     // Put away, its keys go to the region that is left. With no
                     // row there is no pane to go to, so it stays.
                     Action::Narrower => {
-                        if sided || cur.is_some() {
+                        if three_pane {
+                            frame.room().narrow(2);
+                            if frame.room().collapse == 1 && frame.focus == Focus::Sidebar {
+                                frame.focus = Focus::List;
+                            } else if frame.room().collapse >= 2 {
+                                frame.focus = Focus::Pane;
+                            }
+                        } else if sided || cur.is_some() {
                             frame.room().hide();
                             frame.focus = if sided { Focus::List } else { Focus::Pane };
                         }
@@ -1279,8 +1396,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                             outcome = Outcome::Pop;
                         }
                     }
-                    // `esc` clears an active filter first, and otherwise goes
-                    // back one screen when below the root.
+                    // `esc` clears an active filter first, lets a three-pane
+                    // screen close its right drawer, and otherwise pops.
                     Action::Cancel => {
                         if !frame.filter.is_empty() {
                             frame.filter.clear();
@@ -1289,6 +1406,12 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                             frame.sel = frame.refold(&mut rows, cur).unwrap_or(0);
                             frame.reticle = Reticle::new(frame.sel);
                             pane_dirty = true;
+                        } else if three_pane {
+                            let flow = frame.screen.on_pane(Action::Cancel, cur.unwrap_or(0));
+                            outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                            if matches!(outcome, Outcome::Nothing) && depth > 1 {
+                                outcome = Outcome::Pop;
+                            }
                         } else if depth > 1 {
                             outcome = Outcome::Pop;
                         }
@@ -1300,7 +1423,10 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                             // screen the filter sidebar is still one `h` away.
                             frame.focus = Focus::List;
                         }
-                        Focus::Sidebar => frame.side_sel = seek(&side, &svis, frame.side_sel, 1),
+                        Focus::Sidebar => {
+                            frame.side_sel = seek(&side, &svis, frame.side_sel, 1);
+                            frame.side_row_id = side.get(frame.side_sel).and_then(|r| r.id);
+                        }
                         // Every motion lands on a SELECTABLE row. Spacers exist
                         // to group things visually; a cursor that can rest in
                         // one turns them into potholes.
@@ -1317,6 +1443,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                                 frame.focus = Focus::Tabs;
                             } else {
                                 frame.side_sel = next;
+                                frame.side_row_id = side.get(frame.side_sel).and_then(|r| r.id);
                             }
                         }
                         Focus::List => {
@@ -1339,6 +1466,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                         match frame.focus {
                             Focus::Sidebar => {
                                 frame.side_sel = jump(&side, &svis, frame.side_sel, action, half);
+                                frame.side_row_id = side.get(frame.side_sel).and_then(|r| r.id);
                             }
                             Focus::Pane if canvas_at.is_some() => scroll_canvas(frame, action),
                             Focus::Pane => {
@@ -1414,15 +1542,34 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                         let flow = frame.screen.on_action(to, cur.unwrap_or(0));
                         outcome = apply(flow, frame, &mut rows, term, &mut out)?;
                     }
-                    // Enter in the pane is about the pane: it gets the window,
-                    // and gives it back. It used to go to the row in the list,
-                    // so on a README it opened the menu that edits the
-                    // repository's description.
+                    // Enter in the pane gives `on_pane` first refusal; when it
+                    // does nothing, Enter toggles full width for the pane.
                     Action::Activate if frame.focus == Focus::Pane => {
-                        if columns.left() {
-                            frame.room().hide();
-                        } else if frame.room().hidden {
-                            frame.room().hidden = false;
+                        let flow = frame.screen.on_pane(Action::Activate, cur.unwrap_or(0));
+                        outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                        if matches!(outcome, Outcome::Nothing) {
+                            if three_pane {
+                                if frame.room().collapse < 2 {
+                                    frame.room().collapse = 2;
+                                } else {
+                                    frame.room().collapse = 1;
+                                }
+                            } else if columns.left() {
+                                frame.room().hide();
+                            } else if frame.room().hidden() {
+                                frame.room().show_all();
+                            }
+                        }
+                    }
+                    // Screen-specific keys pressed while the pane has focus
+                    // reach `on_pane` first, falling back to `on_action` on
+                    // `Flow::Continue` for backward compatibility.
+                    other if frame.focus == Focus::Pane => {
+                        let flow = frame.screen.on_pane(other, cur.unwrap_or(0));
+                        outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                        if matches!(outcome, Outcome::Nothing) {
+                            let flow = on_row(frame, other, cur);
+                            outcome = apply(flow, frame, &mut rows, term, &mut out)?;
                         }
                     }
                     // Enter on the strip commits the tab and drops into it,
@@ -1530,6 +1677,14 @@ fn under_cursor(rows: &[Row], vis: &[usize], sel: usize) -> Option<usize> {
     vis.get(sel).copied().or(rows.is_empty().then_some(0))
 }
 
+/// Put the cursor back on a row it can stop on, after a modal's answer may have
+/// changed the rows.
+fn vis_clamp_after_modal(frame: &mut Frame, rows: &[Row]) {
+    let vis = crate::filter::visible(rows, &frame.filter);
+    let at = frame.sel.min(vis.len().saturating_sub(1));
+    frame.sel = first_selectable(rows, &vis, at, -1);
+}
+
 /// Send the screen a key about the row under the cursor -- or send nothing,
 /// when no row is.
 fn on_row(frame: &mut Frame, action: Action, cur: Option<usize>) -> Flow {
@@ -1543,14 +1698,14 @@ fn scroll_canvas(frame: &mut Frame, action: Action) {
     }
 }
 
-/// Wait for a key, or for `also` to have something to read. True for a key.
+/// Wait for a key, or for one of `also`'s poll events on its descriptor. True for a key.
 ///
 /// crossterm can wait on the terminal and nothing else, so with a canvas the
 /// sleeping is done here, on both descriptors, and crossterm is asked before
 /// and after without waiting: before, because it may be holding a key it has
 /// already read, and after, because the bytes have to become one.
-fn wait(timeout: Duration, also: Option<RawFd>) -> io::Result<bool> {
-    let Some(also) = also else {
+fn wait(timeout: Duration, also: Option<(RawFd, libc::c_short)>) -> io::Result<bool> {
+    let Some((also, also_events)) = also else {
         return event::poll(timeout);
     };
     let stdin = io::stdin();
@@ -1562,12 +1717,12 @@ fn wait(timeout: Duration, also: Option<RawFd>) -> io::Result<bool> {
     if event::poll(Duration::ZERO)? {
         return Ok(true);
     }
-    let on = |fd| libc::pollfd {
+    let on = |fd, events| libc::pollfd {
         fd,
-        events: libc::POLLIN,
+        events,
         revents: 0,
     };
-    let mut fds = [on(stdin.as_raw_fd()), on(also)];
+    let mut fds = [on(stdin.as_raw_fd(), libc::POLLIN), on(also, also_events)];
     // A resize arrives as a signal, which interrupts this wait when the kernel
     // gives it to this thread -- and it may give it to another. So the longest
     // sleep is a second.
@@ -1652,8 +1807,8 @@ struct Chrome<'a> {
     focus: Focus,
     cols: u16,
     rows: u16,
-    /// Where the vertical divider goes, or `None` for a full-width list.
-    left: Option<u16>,
+    /// Where vertical dividers go (0, 1, or 2 columns).
+    dividers: &'a [u16],
     geo: &'a Layout,
 }
 
@@ -1672,7 +1827,7 @@ fn draw_frame(
         focus,
         cols,
         rows,
-        left,
+        dividers,
         geo,
     } = *c;
     let tabs_focused = focus == Focus::Tabs;
@@ -1711,15 +1866,18 @@ fn draw_frame(
             )?;
         }
     }
-    if let Some(left) = left {
-        // The divider lights up when the PANE has the keys. It is the border
-        // between the two regions, so it is the honest place to say which side
-        // you are on -- and it needs no extra row to do it.
-        let colour = if pane_focused { 211 } else { 240 };
+    for (idx, &div) in dividers.iter().enumerate() {
+        // The divider beside the PANE lights up when the PANE has the keys.
+        let is_pane_div = idx + 1 == dividers.len();
+        let colour = if pane_focused && is_pane_div {
+            211
+        } else {
+            240
+        };
         for r in geo.header_h..rows.saturating_sub(geo.footer_h) {
             queue!(
                 out,
-                cursor::MoveTo(left, r),
+                cursor::MoveTo(div, r),
                 style::Print(fg(colour, '\u{2502}'))
             )?;
         }

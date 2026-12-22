@@ -20,6 +20,7 @@ pub mod host;
 pub mod image;
 pub mod nav;
 pub mod probe;
+mod pty_modal;
 pub mod reticle;
 pub mod screen;
 pub mod term;

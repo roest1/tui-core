@@ -10,7 +10,8 @@ were; trim them here.
 - `src/` — the framework. `term` (raw mode, alt screen, restore-on-panic),
   `nav` (the keymap), `columns` (how the width is divided, and what `<` and `>` do to it), `reticle` (the animated brackets), `screen` (what a
   screen provides), `host` (a screen that is several screens — the tab strip's
-  other half), `textbox` (the bordered editor `Flow::Edit` opens), `width` (how many CELLS a string occupies), `app` (the loop),
+  other half), `textbox` (the bordered editor `Flow::Edit` opens), `pty_modal` (a real program, such as Neovim, in a
+  bordered box over the screen, for `Flow::EditPty`), `width` (how many CELLS a string occupies), `app` (the loop),
   `glide` (rows changing places), `image` (pictures, by kitty's graphics protocol, in the pane and on rows), `canvas` (a
   pane another program draws into), `filter` (what
   `/` narrows a list to), `command` (the command behind a screen, in a box in the corner), `probe` (asks the terminal for its cell size, its colors,
@@ -301,6 +302,11 @@ were; trim them here.
   is a second thing to learn, document and keep working. `k` off the top row
   reaches the strip and `h`/`l` move along it. The `Host` footer says so, since
   there is no key to discover.
+- **`Split::SidebarListPane` is a sidebar, the list and a pane, and gives them up from the
+  left.** `<` hides the sidebar, then the list, and `>` brings them back one at a time. A
+  window too narrow for three drops the sidebar by itself. A key in the pane goes to
+  `Screen::on_pane` first, so a screen can give the pane keys of its own; one that answers
+  `Flow::Continue` gets what it always got.
 - **`Split::Sidebar` is TWO row regions, and `hjkl` crosses them.** Filters
   left, list right — the inverse of `ListPane`, and the shape of the Issues and
   PR mocks. `Screen::sidebar()` and `Screen::on_sidebar()` are the second pair;

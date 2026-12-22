@@ -137,32 +137,21 @@ fn kitty_ok(text: &str) -> bool {
     text.contains("\x1b_Gi=31;OK")
 }
 
-/// Whether the terminal supports kitty Unicode placeholders (`U=1` virtual
-/// placements and `U+10EEEE` cells).
+/// Whether the terminal draws kitty's Unicode placeholders (`U=1` placements and
+/// `U+10EEEE` cells). Where it does not, they are missing-glyph boxes.
 ///
-/// Only enabled where we know the terminal understands `U+10EEEE` — otherwise
-/// it falls through to font rendering as missing-glyph boxes.
-fn kitty_placeholders_ok(kitty: bool, term_name: Option<&str>) -> bool {
-    if !kitty {
-        return false;
-    }
-    let Some(n) = term_name else {
+/// kitty and ghostty are known by name. WezTerm is asked by `VIRTUAL`, because
+/// its version cannot say: builds with placeholders and builds without carry the
+/// same dates. `VIRTUAL` alone is not enough for a terminal of another name,
+/// which may leave the cursor where it was for reasons of its own.
+fn kitty_placeholders_ok(kitty: bool, term_name: Option<&str>, stayed: bool) -> bool {
+    let Some(n) = term_name.filter(|_| kitty) else {
         return false;
     };
-    if n.starts_with("kitty(") || n.eq_ignore_ascii_case("ghostty") || n.starts_with("ghostty ") {
-        return true;
-    }
-    // WezTerm gained Unicode placeholder support in PR #7924 (carried in
-    // roest1/wezterm-daily starting 2026-12-21).
-    if let Some(rest) = n.strip_prefix("WezTerm ") {
-        let date: String = rest.chars().take(8).collect();
-        if date.len() == 8 {
-            if let Ok(yyyymmdd) = date.parse::<u32>() {
-                return yyyymmdd >= 20261221;
-            }
-        }
-    }
-    false
+    n.starts_with("kitty(")
+        || n.eq_ignore_ascii_case("ghostty")
+        || n.starts_with("ghostty ")
+        || (n.starts_with("WezTerm ") && stayed)
 }
 
 /// The numbers in `CSI ? 65 ; 4 ; 6 c`.
@@ -184,18 +173,38 @@ fn name(text: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// The columns in the cursor reports, `CSI row ; column R`, in the order asked:
+/// after `SHIELD`, then after `VIRTUAL`.
+fn cursor_columns(text: &str) -> Vec<u16> {
+    text.split("\x1b[")
+        .filter_map(|reply| {
+            let (row, col) = reply.split_once('R')?.0.split_once(';')?;
+            row.parse::<u16>().ok()?;
+            col.parse().ok()
+        })
+        .collect()
+}
+
 /// Whether `SHIELD`, written from column one, left the cursor on column three.
 fn wide_fe0f(text: &str) -> bool {
-    text.split("\x1b[").any(|reply| {
-        reply
-            .split_once('R')
-            .and_then(|(at, _)| at.split_once(';'))
-            .is_some_and(|(row, col)| row.parse::<u16>().is_ok() && col == "3")
-    })
+    cursor_columns(text).first() == Some(&3)
+}
+
+/// Whether `VIRTUAL`, sent from column one, left the cursor there.
+fn virtual_stayed(text: &str) -> bool {
+    cursor_columns(text).get(1) == Some(&1)
 }
 
 /// A one-cell symbol and the selector that asks for its color emoji.
 const SHIELD: &str = "\u{1f6e1}\u{fe0f}";
+
+/// One transparent pixel, placed for placeholders (`U=1`) in a box four cells
+/// wide. A terminal that knows `U` draws nothing and leaves the cursor alone; one
+/// that does not takes it for an ordinary picture and moves the cursor past it.
+/// `q=2` because an answer to it would be one more reply to tell apart.
+const VIRTUAL: &str = "\x1b_Ga=T,U=1,i=32,f=32,s=1,v=1,c=4,r=1,t=d,q=2;AAAAAA==\x1b\\";
+/// Takes `VIRTUAL` back, its data too.
+const VIRTUAL_GONE: &str = "\x1b_Ga=d,d=I,i=32,q=2\x1b\\";
 
 /// Must be called with the terminal already in raw mode, so the replies are
 /// readable rather than being line-buffered into the void.
@@ -217,6 +226,9 @@ pub fn probe(indices: &[u8]) -> TermInfo {
     // How wide it draws the pair cannot be asked, only measured: write it, ask
     // where the cursor is, and clear the line before the first frame.
     query.push_str(&format!("\r{SHIELD}\x1b[6n\r\x1b[K"));
+    // Nor is there a question for placeholders. The same way: after `SHIELD`,
+    // which is how `cursor_columns` tells the two answers apart.
+    query.push_str(&format!("{VIRTUAL}\x1b[6n{VIRTUAL_GONE}\r\x1b[K"));
     // A primary-device-attributes request goes LAST and is the finish line:
     // every terminal answers it, and it cannot overtake the replies queued
     // before it. Without a known-final reply the only options are waiting the
@@ -281,7 +293,8 @@ pub fn probe(indices: &[u8]) -> TermInfo {
     info.kitty = kitty_ok(&text);
     info.attributes = attributes(&text);
     info.name = name(&text);
-    info.kitty_placeholders = kitty_placeholders_ok(info.kitty, info.name.as_deref());
+    info.kitty_placeholders =
+        kitty_placeholders_ok(info.kitty, info.name.as_deref(), virtual_stayed(&text));
     info.wide_fe0f = wide_fe0f(&text);
 
     for part in text.split("\x1b]4;").skip(1) {
@@ -300,24 +313,32 @@ pub fn probe(indices: &[u8]) -> TermInfo {
 #[cfg(test)]
 mod tests {
     use super::{
-        attributes, da1_arrived, kitty_ok, kitty_placeholders_ok, name, parse_rgb, wide_fe0f,
+        attributes, da1_arrived, kitty_ok, kitty_placeholders_ok, name, parse_rgb, virtual_stayed,
+        wide_fe0f,
     };
 
     #[test]
     fn kitty_placeholders_only_on_terminals_that_implement_them() {
-        assert!(!kitty_placeholders_ok(false, Some("kitty(0.48.2)")));
-        assert!(kitty_placeholders_ok(true, Some("kitty(0.48.2)")));
-        assert!(kitty_placeholders_ok(true, Some("ghostty 1.1.0")));
-        assert!(!kitty_placeholders_ok(
-            true,
-            Some("WezTerm 20261209-123456")
-        ));
-        assert!(kitty_placeholders_ok(true, Some("WezTerm 20261221-150500")));
-        assert!(kitty_placeholders_ok(
-            true,
-            Some("WezTerm 20261221_100355_a699eb69")
-        ));
-        assert!(!kitty_placeholders_ok(true, None));
+        assert!(!kitty_placeholders_ok(false, Some("kitty(0.48.2)"), true));
+        assert!(kitty_placeholders_ok(true, Some("kitty(0.48.2)"), false));
+        assert!(kitty_placeholders_ok(true, Some("ghostty 1.1.0"), false));
+        // The same version, with placeholders and without.
+        let wezterm = Some("WezTerm 20261221_100355_a699eb69");
+        assert!(kitty_placeholders_ok(true, wezterm, true));
+        assert!(!kitty_placeholders_ok(true, wezterm, false));
+        assert!(!kitty_placeholders_ok(true, Some("other 1.0"), true));
+        assert!(!kitty_placeholders_ok(true, None, true));
+    }
+
+    /// The second report is the picture's, and silence is a no.
+    #[test]
+    fn a_virtual_placement_is_one_the_cursor_did_not_move_for() {
+        assert!(virtual_stayed("\x1b[1;3R\x1b[1;1R\x1b[?65;4c"));
+        assert!(!virtual_stayed("\x1b[1;3R\x1b[1;5R\x1b[?65;4c"));
+        assert!(!virtual_stayed("\x1b[1;1R\x1b[?65;4c"));
+        assert!(!virtual_stayed(""));
+        // A picture that left the cursor on column three is not a wide symbol.
+        assert!(!wide_fe0f("\x1b[1;2R\x1b[1;3R"));
     }
 
     /// The answer wezterm gave, measured, and the silence everything else

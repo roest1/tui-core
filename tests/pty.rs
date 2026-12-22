@@ -357,7 +357,8 @@ fn a_picture_scrolls_with_the_text_it_is_in() -> Result<(), String> {
     t.wait("the question about pictures", |t| {
         contains(&t.raw, b"\x1b_Gi=31") && contains(&t.raw, b"\x1b[c")
     })?;
-    t.send("\x1b_Gi=31;OK\x1b\\\x1bP>|WezTerm 20261221-1\x1b\\\x1b[?65;1c")?;
+    // The two cursor reports: the symbol took one cell, the placement none.
+    t.send("\x1b_Gi=31;OK\x1b\\\x1bP>|WezTerm 1\x1b\\\x1b[1;2R\x1b[1;1R\x1b[?65;1c")?;
     t.wait("the first frame", |t| t.shows("line-0"))?;
     let first = |t: &Term, what: &[u8]| t.raw.windows(what.len()).position(|w| w == what);
     const SENT: &[u8] = b"\x1b_Ga=t,";

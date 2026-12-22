@@ -491,6 +491,10 @@ were; trim them here.
   half-drawn frame over the panic message.
 - **Only time spent animating steps the reticle.** Counting the wait for a key spent four
   frames of travel at once, so a single keypress never showed the spread opening.
+- **WezTerm is asked whether it draws placeholders, not judged by its date**
+  (`probe::VIRTUAL`). It was the date, and the stock nightly of 2026-12-21, which cannot
+  draw them, has the same one as the first fork build that can. The test is a placement
+  with `U=1`: only a terminal that does not know `U` moves the cursor for it.
 - **The probe's deadline is a second, and DA1 ends it early.** A reply that arrives after
   the deadline is read by the event loop as keystrokes.
 - **A tab that answers `Flow::Retarget` gets its mark dropped.** `Host::initial_sel`

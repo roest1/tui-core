@@ -44,6 +44,9 @@ pub enum Action {
     /// learn, document and keep working.
     NextTab,
     PrevTab,
+    /// Go to one tab, by its place in `Tabs::names`: what a click on its name
+    /// sends. Bound to no key, for the reason `NextTab` is not.
+    Tab(usize),
     Help,
     /// `-` — go back one screen (like oil.nvim going up a directory).
     Back,

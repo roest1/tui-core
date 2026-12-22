@@ -17,6 +17,7 @@ pub mod filter;
 mod glide;
 pub mod host;
 pub mod image;
+mod mouse;
 pub mod nav;
 pub mod probe;
 pub mod reticle;

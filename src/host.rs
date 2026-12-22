@@ -112,15 +112,23 @@ impl Host {
         flow
     }
 
-    fn step(&mut self, by: isize) -> Flow {
-        if self.screens.len() < 2 {
+    /// Leave this tab, with its cursor on `sel`, for another.
+    fn go(&mut self, to: usize, sel: usize) -> Flow {
+        self.marks[self.active] = Some(sel);
+        if to == self.active || to >= self.screens.len() {
             return Flow::Continue;
         }
-        let n = self.screens.len() as isize;
-        // Wraps. A strip is a ring in every other tabbed thing on the machine,
-        // and stopping at the ends makes the last tab awkward to reach.
-        self.active = (self.active as isize + by).rem_euclid(n) as usize;
+        self.active = to;
         Flow::Retarget
+    }
+
+    /// The tab `by` places along.
+    ///
+    /// Wraps. A strip is a ring in every other tabbed thing on the machine,
+    /// and stopping at the ends makes the last tab awkward to reach.
+    fn along(&self, by: isize) -> usize {
+        let n = self.screens.len() as isize;
+        (self.active as isize + by).rem_euclid(n) as usize
     }
 }
 
@@ -252,10 +260,9 @@ impl Screen for Host {
 
     fn on_action(&mut self, action: Action, sel: usize) -> Flow {
         match action {
-            Action::NextTab | Action::PrevTab => {
-                self.marks[self.active] = Some(sel);
-                self.step(if action == Action::NextTab { 1 } else { -1 })
-            }
+            Action::NextTab => self.go(self.along(1), sel),
+            Action::PrevTab => self.go(self.along(-1), sel),
+            Action::Tab(to) => self.go(to, sel),
             other => {
                 let flow = self.current().on_action(other, sel);
                 self.answer_of_tab(flow)
@@ -307,6 +314,20 @@ mod tests {
         h.on_action(Action::NextTab, 0);
         assert_eq!(h.rows().len(), 5);
         assert!(h.footer().starts_with("o keys"));
+    }
+
+    /// Straight there: a tab passed on the way would be told the cursor of the
+    /// one before it, and come back on the wrong row.
+    #[test]
+    fn a_tab_can_be_gone_to_by_its_place() {
+        let mut h = host();
+        assert!(matches!(h.on_action(Action::Tab(2), 7), Flow::Retarget));
+        assert_eq!((h.active, h.initial_sel()), (2, 0));
+        assert!(matches!(h.on_action(Action::Tab(2), 1), Flow::Continue));
+        assert!(matches!(h.on_action(Action::Tab(9), 1), Flow::Continue));
+        h.on_action(Action::Tab(0), 1);
+        assert_eq!(h.initial_sel(), 7);
+        assert_eq!(h.marks, [Some(7), None, Some(1)]);
     }
 
     /// A tab can move its own cursor with no key to answer, and the place the

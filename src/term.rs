@@ -12,14 +12,10 @@
 //! `reset` into. Restoring first, then printing the panic, means the message is
 //! readable when it arrives.
 //!
-//! The mouse is NOT captured. Nothing here reads it, and asking for it cost
-//! three things: every pointer movement over the window woke the loop and
-//! redrew the list, text could not be selected without holding shift, and the
-//! wheel did nothing. Left alone, a terminal on the alternate screen turns the
-//! wheel into arrow keys, which the keymap already understands.
+//! The mouse is asked for its buttons and its wheel, and not for where it is:
+//! see `mouse`, which also has what that costs.
 //!
-//! Pastes ARE bracketed, and that follows from the mouse being left alone: a
-//! middle click now pastes, and unbracketed its text arrives as keystrokes --
+//! Pastes are bracketed. Unbracketed, the text of one arrives as keystrokes --
 //! each letter a single-key action on whatever row the cursor is on.
 //! Bracketed, it arrives as one event that `app` can type into a field or
 //! drop. A terminal that does not know the mode ignores the request.
@@ -31,8 +27,11 @@ use crossterm::{
     cursor,
     event::{DisableBracketedPaste, EnableBracketedPaste},
     execute,
+    style::Print,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
+
+use crate::mouse;
 
 pub struct Terminal {
     restored: bool,
@@ -51,6 +50,7 @@ impl Terminal {
             io::stdout(),
             EnterAlternateScreen,
             EnableBracketedPaste,
+            Print(mouse::ON),
             cursor::Hide
         )?;
 
@@ -84,6 +84,7 @@ impl Terminal {
         io::stdout().write_all(&crate::image::leaving())?;
         execute!(
             io::stdout(),
+            Print(mouse::OFF),
             DisableBracketedPaste,
             cursor::Show,
             LeaveAlternateScreen
@@ -100,6 +101,7 @@ impl Terminal {
             io::stdout(),
             EnterAlternateScreen,
             EnableBracketedPaste,
+            Print(mouse::ON),
             cursor::Hide
         )
     }
@@ -119,6 +121,7 @@ fn restore_now() -> io::Result<()> {
     let _ = out.write_all(&crate::image::leaving());
     let _ = execute!(
         out,
+        Print(mouse::OFF),
         DisableBracketedPaste,
         cursor::Show,
         LeaveAlternateScreen

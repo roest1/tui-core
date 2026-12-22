@@ -154,8 +154,26 @@ const CHECKS: &[(&str, Check)] = &[
         a_detached_child_starts_where_it_is_told,
     ),
     (
-        "the_mouse_is_left_alone_and_pastes_are_bracketed",
-        the_mouse_is_left_alone_and_pastes_are_bracketed,
+        "the_mouse_is_asked_for_clicks_and_not_movement",
+        the_mouse_is_asked_for_clicks_and_not_movement,
+    ),
+    ("the_mouse_is_given_back", the_mouse_is_given_back),
+    (
+        "a_click_moves_and_a_double_click_opens",
+        a_click_moves_and_a_double_click_opens,
+    ),
+    ("a_double_click_is_on_one_row", a_double_click_is_on_one_row),
+    (
+        "the_wheel_moves_what_is_under_it",
+        the_wheel_moves_what_is_under_it,
+    ),
+    (
+        "a_click_on_a_tab_goes_into_it",
+        a_click_on_a_tab_goes_into_it,
+    ),
+    (
+        "a_field_keeps_the_keys_from_a_click",
+        a_field_keeps_the_keys_from_a_click,
     ),
     (
         "a_paste_is_typed_into_a_field_and_dropped_outside_one",
@@ -950,18 +968,174 @@ fn a_detached_child_starts_where_it_is_told() -> Result<(), String> {
     t.wait("the screen to come back", |t| t.shows("plain-0"))
 }
 
-/// Nothing reads the mouse, so it is not asked for. And because it is not, a
-/// middle click pastes -- so pastes are asked to arrive bracketed.
-fn the_mouse_is_left_alone_and_pastes_are_bracketed() -> Result<(), String> {
+/// Clicks and the wheel, and never movement: with that, a pointer crossing the
+/// window redraws the list for every cell. Pastes are asked to arrive bracketed.
+fn the_mouse_is_asked_for_clicks_and_not_movement() -> Result<(), String> {
     let mut t = Term::open("plain", 24, 100)?;
     t.wait("the first frame", |t| t.shows("plain-0"))?;
-    if t.wrote(b"\x1b[?1000h") || t.wrote(b"\x1b[?1003h") {
-        return Err("  mouse reporting was requested".into());
+    if !t.wrote(b"\x1b[?1000h") || !t.wrote(b"\x1b[?1006h") {
+        return Err("  clicks were not asked for".into());
+    }
+    if t.wrote(b"\x1b[?1002h") || t.wrote(b"\x1b[?1003h") {
+        return Err("  the pointer's movement was asked for".into());
     }
     if !t.wrote(b"\x1b[?2004h") {
         return Err("  bracketed paste was not requested".into());
     }
     Ok(())
+}
+
+/// A shell left with it on prints a line of digits at every click.
+fn the_mouse_is_given_back() -> Result<(), String> {
+    let mut t = Term::open("plain", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("plain-0"))?;
+    t.send("d")?;
+    t.wait("the child to have the terminal", |t| t.wrote(b"ready"))?;
+    let off = t
+        .last(b"\x1b[?1000l")
+        .ok_or("  a child was started with it")?;
+    if off > t.last(b"ready").unwrap_or(0) {
+        return Err("  the child started before it was given back".into());
+    }
+    t.send("\x03")?;
+    t.wait("the child to stop", |t| t.wrote(b"enter to go back"))?;
+    t.send("\r")?;
+    t.wait("it to be asked for again", |t| {
+        t.last(b"\x1b[?1000h") > Some(off)
+    })?;
+    t.send("\x03")?;
+    t.wait("it to be given back at the end", |t| {
+        t.last(b"\x1b[?1000l") > t.last(b"\x1b[?1000h")
+    })
+}
+
+/// One click is the cursor going there. Two are `enter`, and two that are not a
+/// double click are one and one: the row they are on may delete something.
+fn a_click_moves_and_a_double_click_opens() -> Result<(), String> {
+    let mut t = Term::open("side", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("alpha-0"))?;
+    let at = t.find("alpha-2")?;
+    t.click(at)?;
+    t.wait("the cursor on the row", |t| {
+        t.bracketed().as_deref() == Some("alpha-2")
+    })?;
+    std::thread::sleep(Duration::from_millis(600));
+    t.click(at)?;
+    // `h` crosses to the sidebar from the list, and does nothing on a screen
+    // that was opened.
+    t.send("h")?;
+    t.wait("the list still there", |t| {
+        t.footer().contains("enter pick")
+    })?;
+    // The other region, by its row, and then what `enter` does there.
+    let at = t.find("pick-bravo")?;
+    t.click(at)?;
+    t.click(at)?;
+    t.wait("the sidebar's pick", |t| t.shows("bravo-0"))?;
+    let at = t.find("bravo-3")?;
+    t.click(at)?;
+    t.click(at)?;
+    t.wait("the row that was clicked", |t| t.shows("opened bravo-3"))
+}
+
+/// The list sorted itself between two clicks on one place, and the second is on
+/// a row that was never clicked.
+fn a_double_click_is_on_one_row() -> Result<(), String> {
+    let mut t = Term::open("race", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("car-04"))?;
+    let at = t.find("car-04")?;
+    t.click(at)?;
+    t.send("s")?; // the last to the front, and the rest one down
+    t.click(at)?;
+    t.send("/")?;
+    t.wait("a filter over the list, which nothing opened", |t| {
+        t.shows("filter: \u{2588}") && t.shows("car-03") && !t.shows("opened")
+    })?;
+    t.send("\x1b")?;
+    t.quiet()?;
+    let at = t.find("car-07")?;
+    t.click(at)?;
+    t.click(at)?;
+    t.wait("the row that was clicked twice", |t| {
+        t.shows("opened car-07")
+    })
+}
+
+/// It scrolls what the pointer is on, and the keys stay where they were.
+fn the_wheel_moves_what_is_under_it() -> Result<(), String> {
+    let mut t = Term::open("plain", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("pane 0 line 0"))?;
+    let (row, col) = t.find("pane 0 line 5")?;
+    t.wheel((row, col), 1)?;
+    t.wait(
+        "the pane three lines down, and the list with the keys",
+        |t| t.line(1).contains("pane 0 line 3") && t.bracketed().as_deref() == Some("plain-0"),
+    )?;
+    let at = t.find("plain-4")?;
+    t.wheel(at, 1)?;
+    t.wait(
+        "the cursor three rows down, and its pane from the top",
+        |t| t.bracketed().as_deref() == Some("plain-3") && t.line(1).contains("pane 3 line 0"),
+    )?;
+    t.click((row, col))?;
+    t.wait("the pane with the keys", |t| {
+        t.footer().contains("j/k scroll")
+    })
+}
+
+/// `k` off the top row goes to the tabs. The wheel turned past the top does not.
+fn a_click_on_a_tab_goes_into_it() -> Result<(), String> {
+    let mut t = Term::open("tabs", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("one-0"))?;
+    let at = t.find("one-2")?;
+    t.click(at)?;
+    t.wait("the cursor on a row", |t| {
+        t.grid.to_string().contains("[ one-2 ]")
+    })?;
+    let two = t.find("Two")?;
+    t.click(two)?;
+    t.wait("its rows", |t| t.shows("two-0"))?;
+    let at = t.find("two-4")?;
+    t.wheel(at, -1)?;
+    t.send("j")?;
+    t.wait("the list still with the keys", |t| {
+        t.grid.to_string().contains("[ two-1 ]")
+    })?;
+    let one = t.find("One")?;
+    t.click(one)?;
+    t.wait("the first, as it was left", |t| {
+        t.grid.to_string().contains("[ one-2 ]")
+    })
+}
+
+/// A field has the keyboard, and what it is about must not change under it.
+fn a_field_keeps_the_keys_from_a_click() -> Result<(), String> {
+    let mut t = Term::open("tabs", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("one-0"))?;
+    let (two, pane, row) = (t.find("Two")?, t.find("line 5")?, t.find("one-3")?);
+    t.send("a")?;
+    t.wait("the question", |t| t.shows("first:"))?;
+    t.click(row)?;
+    t.click(two)?;
+    t.send("x")?;
+    t.wait("only the key to have reached it", |t| {
+        t.shows("first: x\u{2588}") && t.shows("[ one-0 ]")
+    })?;
+    t.send("\x1b")?;
+    t.wait("the question to be gone", |t| !t.shows("first:"))?;
+    t.send("/one-1")?;
+    t.wait("the same tab, on the row it was on", |t| {
+        t.shows("filter: one-1\u{2588}") && t.shows("one-19") && !t.shows("two-0")
+    })?;
+    // A filter is about the list, so a click in that is an arrow key.
+    t.click(pane)?;
+    let at = t.find("one-11")?;
+    t.click(at)?;
+    t.click(at)?;
+    t.send("\r")?;
+    t.wait("the filter kept, and the cursor on the row", |t| {
+        t.shows("filtering on \"one-1\"") && t.grid.to_string().contains("[ one-11 ]")
+    })
 }
 
 /// Outside a field a paste is dropped: here its `a` would open a question,
@@ -1243,6 +1417,30 @@ impl Term {
             .map_err(|e| format!("  could not type {keys:?}: {e}"))
     }
 
+    /// Press and let go of the left button on a cell, both counted from 0.
+    fn click(&mut self, (row, col): (usize, usize)) -> Result<(), String> {
+        let at = format!("{};{}", col + 1, row + 1);
+        self.send(&format!("\x1b[<0;{at}M\x1b[<0;{at}m"))
+    }
+
+    /// One notch of the wheel over a cell: down for 1, up for -1.
+    fn wheel(&mut self, (row, col): (usize, usize), by: i8) -> Result<(), String> {
+        let button = if by < 0 { 64 } else { 65 };
+        self.send(&format!("\x1b[<{button};{};{}M", col + 1, row + 1))
+    }
+
+    /// The first cell `text` is drawn in.
+    fn find(&self, text: &str) -> Result<(usize, usize), String> {
+        let wanted: Vec<char> = text.chars().collect();
+        let rows = self.grid.cells.iter().enumerate();
+        rows.filter_map(|(row, cells)| {
+            let col = cells.windows(wanted.len()).position(|w| w == wanted)?;
+            Some((row, col))
+        })
+        .next()
+        .ok_or_else(|| format!("  {text:?} is not on the screen:\n{}", self.grid))
+    }
+
     fn resize(&mut self, rows: u16, cols: u16) -> Result<(), String> {
         let size = winsize(rows, cols);
         // SAFETY: a valid fd and a valid size. The kernel sends the child its
@@ -1319,6 +1517,11 @@ impl Term {
 
     fn wrote(&self, bytes: &[u8]) -> bool {
         contains(&self.raw, bytes)
+    }
+
+    /// Where in everything the child wrote `bytes` last were.
+    fn last(&self, bytes: &[u8]) -> Option<usize> {
+        self.raw.windows(bytes.len()).rposition(|w| w == bytes)
     }
 
     fn line(&self, row: usize) -> String {
@@ -1923,9 +2126,15 @@ impl Screen for Race {
             None => Tick::Idle,
         }
     }
-    fn on_action(&mut self, action: Action, _: usize) -> Flow {
+    fn on_action(&mut self, action: Action, sel: usize) -> Flow {
         match action {
             Action::Key(c @ ('m' | 'f')) => self.next = Some(c),
+            // At once, with nothing seen passing.
+            Action::Key('s') => self.cars.rotate_right(1),
+            Action::Activate => {
+                let car = self.cars[sel];
+                return Flow::Push(Box::new(Plain::named(format!("opened car-{car:02}"))));
+            }
             _ => return Flow::Continue,
         }
         Flow::Dirty

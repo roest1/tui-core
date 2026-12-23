@@ -1427,6 +1427,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 screen_rows.saturating_sub(under.height),
                 under.cols,
                 under.own_rows(),
+                frame.screen.footer_strip(),
             )?,
         }
         bar.draw(&mut buf, cols, screen_rows, under.down)?;
@@ -5069,7 +5070,7 @@ mod tests {
         let keys = super::framework_keys(false, None, None, 1);
         let lines = crate::footer::alone(&lines, &keys, 78);
         let mut out = Vec::new();
-        crate::footer::draw(&mut out, &lines, 23, 80, 1).unwrap();
+        crate::footer::draw(&mut out, &lines, 23, 80, 1, true).unwrap();
         let drawn = String::from_utf8(out).unwrap();
         // The escapes a word is drawn with: every piece starts from a reset.
         let style = |word: &str| -> String {

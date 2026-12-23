@@ -136,7 +136,9 @@ were; trim them here.
   *The strip's colors come from the terminal's two*, the key in the foreground and the
   rest part of the way to the surface: a grey picked from the 256 for a dark theme is white
   on white in a light one. *Items wrap whole*, where a string footer is cut, and the
-  framework's are still on the last line and whole or not there.
+  framework's are still on the last line and whole or not there. *A screen can refuse the
+  strip* (`Screen::footer_strip`): the keys are then on its own background, which is the
+  terminal's default and no color of ours.
 - **The two redraws are deliberate.** `app` redraws the row list per frame and
   the right-hand pane only when the *selection* changes, because a pane
   redraw is a full-screen clear and repaint. At 60fps that is megabytes a
@@ -376,6 +378,9 @@ were; trim them here.
   second thing to learn and to keep working, and whoever wants an editor has one: a stop
   that answers `Flow::EditPty`. `j` past the last row comes in NOT typing, or a `j` held
   down would write `jjjj`.
+
+  *An `alt` chord is never text*, in a dock or in any field: while typing it is told to the
+  screen (`DockEvent::Key`), so a shortcut for an emoji works in the middle of a sentence.
 
 - **`Split::SidebarListPane` is a sidebar, the list and a pane, and gives them up from the
   left.** `<` hides the sidebar, then the list, and `>` brings them back one at a time. A

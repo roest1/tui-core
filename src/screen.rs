@@ -388,6 +388,11 @@ pub enum DockEvent {
     /// A key pressed in the box while nobody is typing, that the box has no
     /// use for. Answered with `Flow::Continue` it goes on to the column's own
     /// handler, so a key that works everywhere needs no arm.
+    ///
+    /// Also an `alt` chord pressed while typing, the one kind of key that is
+    /// not text there. That one goes no further than this, whatever is
+    /// answered: the column's handler acts on the row under the cursor, which
+    /// is not what somebody writing is looking at.
     Key(Action),
 }
 
@@ -621,6 +626,12 @@ pub trait Screen {
     /// `footer` drawn as it always was.
     fn footer_items(&self) -> Option<Vec<FooterItem>> {
         None
+    }
+    /// Whether `footer_items` are on the darker strip. `false` draws them on
+    /// the screen's own background: for a screen whose columns are cards, where
+    /// a strip is a second kind of box under the first.
+    fn footer_strip(&self) -> bool {
+        true
     }
     /// Build the right-hand pane for the current selection.
     fn pane(&mut self, sel: usize, cols: u16, rows: u16) -> Pane;

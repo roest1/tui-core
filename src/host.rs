@@ -294,6 +294,10 @@ impl Screen for Host {
         self.answer_of_tab(flow)
     }
 
+    fn footer_strip(&self) -> bool {
+        self.active().footer_strip()
+    }
+
     fn dock_edit(&mut self, column: Column) -> Option<DockEdit> {
         self.current().dock_edit(column)
     }
@@ -623,6 +627,9 @@ mod tests {
             fn footer_items(&self) -> Option<Vec<FooterItem>> {
                 Some(vec![FooterItem::new("enter", "open")])
             }
+            fn footer_strip(&self) -> bool {
+                false
+            }
             fn dock(&self, column: Column) -> Option<Dock> {
                 (column == Column::List).then(Dock::default)
             }
@@ -655,6 +662,7 @@ mod tests {
         assert!(!h.searched(true, None));
         assert_eq!(h.title_end(), "");
         assert!(h.footer_items().is_none());
+        assert!(h.footer_strip());
         assert!(h.name().ends_with("Fake"), "{}", h.name());
         assert!(h.header(Column::List).is_none());
         let on_stop = h.on_header(Column::List, 0, Action::Activate);
@@ -708,6 +716,7 @@ mod tests {
         assert!(h.narrowed(Some(&[])));
         assert!(h.searched(true, None));
         assert_eq!(h.title_end(), "end");
+        assert!(!h.footer_strip());
         assert_eq!(
             h.footer_items(),
             Some(vec![

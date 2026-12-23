@@ -163,6 +163,9 @@ impl Docked {
             Action::Up => self.text.move_up(wrap),
             Action::Down => self.text.move_down(wrap),
             Action::Save => return Typed::Tell(DockEvent::Submit(self.text.text.clone())),
+            // The screen's own shortcut, which has to work where the text is
+            // written: an emoji is wanted in the middle of a sentence.
+            Action::Alt(_) => return Typed::Tell(DockEvent::Key(action)),
             Action::Cancel => return Typed::Stop,
             Action::Quit => return Typed::Quit,
             _ => {}
@@ -643,6 +646,17 @@ mod tests {
         assert_eq!(slot.as_ref().unwrap().text(), "second");
         Docked::hold(&mut slot, None);
         assert!(slot.is_none());
+    }
+
+    #[test]
+    fn an_alt_chord_while_typing_is_told_to_the_screen() {
+        let mut d = Docked::of(1, "");
+        d.typed(Action::Type('a'), 20);
+        assert_eq!(
+            d.typed(Action::Alt('e'), 20),
+            Typed::Tell(DockEvent::Key(Action::Alt('e')))
+        );
+        assert_eq!(d.text.text, "a");
     }
 
     #[test]

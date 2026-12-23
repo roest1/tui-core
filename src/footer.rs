@@ -158,12 +158,19 @@ impl Tones {
     /// picked there for a dark theme, 252 for a key, is white on white in a
     /// light one. The key is the foreground itself, and the rest are that
     /// color part of the way to the surface.
-    fn of(fg: [u8; 3], bg: [u8; 3]) -> Self {
-        let surface = crate::app::shade(fg, bg);
+    ///
+    /// Without `strip` the surface is the screen's own background, asked for
+    /// as the terminal's default and not written as a color: a terminal with
+    /// a picture or a see-through background has no one color there.
+    fn of(fg: [u8; 3], bg: [u8; 3], strip: bool) -> Self {
+        let surface = if strip { crate::app::shade(fg, bg) } else { bg };
         let color = |[r, g, b]: [u8; 3]| format!("38;2;{r};{g};{b}");
         let [r, g, b] = surface;
         Self {
-            surface: format!("\x1b[48;2;{r};{g};{b}m"),
+            surface: match strip {
+                true => format!("\x1b[48;2;{r};{g};{b}m"),
+                false => "\x1b[49m".to_string(),
+            },
             key: format!("\x1b[1;{}m", color(fg)),
             label: format!("\x1b[22;{}m", color(mix(fg, surface, QUIET))),
             dot: format!("\x1b[22;{}m", color(mix(fg, surface, FAINT))),
@@ -224,15 +231,17 @@ fn line(items: &[FooterItem], tones: &Tones) -> String {
 /// Every one of those cells gets the surface, with a line on it or not, and a
 /// line keeps a cell clear on each side as the footer of one string does.
 /// `lines` are fitted already (`alone`, `beside`); one that is not is cut.
+/// `strip` is `Screen::footer_strip`.
 pub(crate) fn draw(
     out: &mut impl Write,
     lines: &[Vec<FooterItem>],
     top: u16,
     cols: u16,
     rows: u16,
+    strip: bool,
 ) -> io::Result<()> {
     let info = crate::term_info();
-    let tones = Tones::of(info.fg, info.bg);
+    let tones = Tones::of(info.fg, info.bg, strip);
     for i in 0..rows {
         let y = top + i;
         let text = lines.get(usize::from(i)).map_or(String::new(), |l| {
@@ -331,10 +340,10 @@ mod tests {
 
     #[test]
     fn every_cell_of_its_rows_has_the_surface() {
-        let tones = Tones::of([0xe0, 0xde, 0xf4], [0x23, 0x21, 0x36]);
+        let tones = Tones::of([0xe0, 0xde, 0xf4], [0x23, 0x21, 0x36], true);
         let lines = [vec![key("enter", "open")], vec![key("ctrl-c", "quit")]];
         let mut out = Vec::new();
-        draw(&mut out, &lines, 21, 40, 3).unwrap();
+        draw(&mut out, &lines, 21, 40, 3, true).unwrap();
         let drawn = String::from_utf8(out.clone()).unwrap();
         // Three rows from the left edge, each blanked on the surface first.
         for y in 22..=24 {
@@ -345,9 +354,25 @@ mod tests {
         assert!(plain(&out).contains(" ctrl-c quit"), "{drawn:?}");
     }
 
+    /// A screen that wants no strip gets none: no color is written behind the
+    /// keys, and they are told from their labels as on a strip.
+    #[test]
+    fn without_the_strip_the_keys_are_on_the_screens_own_background() {
+        let lines = [vec![key("enter", "open")]];
+        let mut out = Vec::new();
+        draw(&mut out, &lines, 23, 40, 1, false).unwrap();
+        let drawn = String::from_utf8(out.clone()).unwrap();
+        assert!(!drawn.contains("\x1b[48;"), "{drawn:?}");
+        assert!(drawn.contains(&format!("\x1b[24;1H\x1b[49m{}", " ".repeat(40))));
+        assert!(plain(&out).contains(" enter open"), "{drawn:?}");
+        let tones = Tones::of([0xe0, 0xde, 0xf4], [0x23, 0x21, 0x36], false);
+        assert_ne!(tones.key, tones.label);
+        assert_ne!(tones.label, tones.dot);
+    }
+
     #[test]
     fn a_key_is_bright_and_its_label_quiet() {
-        let tones = Tones::of([0xe0, 0xde, 0xf4], [0x23, 0x21, 0x36]);
+        let tones = Tones::of([0xe0, 0xde, 0xf4], [0x23, 0x21, 0x36], true);
         assert_ne!(tones.key, tones.label);
         let drawn = line(&[key("enter", "open"), FooterItem::note("offline")], &tones);
         let on = |tone: &str, text: &str| format!("\x1b[0m{}{tone}{text}", tones.surface);

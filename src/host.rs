@@ -272,6 +272,10 @@ impl Screen for Host {
         self.active().name()
     }
 
+    fn block_step(&self) -> bool {
+        self.active().block_step()
+    }
+
     fn chrome(&self) -> Chrome {
         self.active().chrome()
     }
@@ -577,6 +581,9 @@ mod tests {
             fn on_header(&mut self, _: Column, _: usize, _: Action) -> Flow {
                 Flow::Quit
             }
+            fn block_step(&self) -> bool {
+                false
+            }
             fn chrome(&self) -> Chrome {
                 Chrome::Ruled
             }
@@ -606,6 +613,7 @@ mod tests {
         assert!(h.header(Column::List).is_none());
         let on_stop = h.on_header(Column::List, 0, Action::Activate);
         assert!(matches!(on_stop, Flow::Continue));
+        assert!(h.block_step());
         assert_eq!(h.chrome(), Chrome::Flat);
 
         h.on_action(Action::NextTab, 0);
@@ -640,6 +648,7 @@ mod tests {
         assert!(h.searched(true, None));
         assert_eq!(h.title_end(), "end");
         assert!(h.name().ends_with("Wide"), "{}", h.name());
+        assert!(!h.block_step());
         assert_eq!(h.chrome(), Chrome::Ruled, "the look came from the host");
     }
 

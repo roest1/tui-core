@@ -750,7 +750,11 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         // group that closed -- the cursor rests on one that can be selected.
         // A screen that answered `Flow::Dirty` after closing a group used to
         // leave it on the blank row that took the place of what it was on.
-        let rested = settled(&rows, &vis, frame.sel);
+        let stepping = frame.screen.block_step();
+        let mut rested = settled(&rows, &vis, frame.sel);
+        if stepping {
+            rested = rest(&rows, &vis, rested);
+        }
         if rested != frame.sel {
             frame.sel = rested;
             // And the screen is told, as it is when a key moves the cursor:
@@ -805,6 +809,14 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         // nothing.
         frame.reticle.aim(frame.sel);
         frame.side_reticle.aim(frame.side_sel);
+        // A block has a bar and no brackets, and brackets that are not drawn
+        // must not keep the loop awake on their way to it.
+        if blocked(&rows, &vis, frame.sel) {
+            frame.reticle = Reticle::new(frame.sel);
+        }
+        if blocked(&side, &svis, frame.side_sel) {
+            frame.side_reticle = Reticle::new(frame.side_sel);
+        }
         let tabs = frame.screen.tabs();
         frame.tab = tabs.as_ref().map(|t| t.active);
         // A region with the keys is on the screen, however it came by them: `h`,
@@ -1004,14 +1016,21 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         let [side_seat, list_seat, pane_seat] = seats;
         let list_h = list_seat.map_or(geo.list_h, |s| usize::from(s.h));
         let side_h = side_seat.map_or(list_h, |s| usize::from(s.h));
-        frame.top = filled(&rows, &vis, frame.top, frame.sel, list_h);
-        frame.side_top = filled(&side, &svis, frame.side_top, frame.side_sel, side_h);
+        // What the cursor is on: its row, or every row of its block.
+        let held = if stepping {
+            item(&rows, &vis, frame.sel)
+        } else {
+            (frame.sel, frame.sel)
+        };
+        frame.top = filled(&rows, &vis, frame.top, held, list_h);
+        let side_held = (frame.side_sel, frame.side_sel);
+        frame.side_top = filled(&side, &svis, frame.side_top, side_held, side_h);
 
         // Keep each cursor on screen.
         if std::mem::take(&mut frame.sent) {
-            frame.top = landed(frame.top, frame.sel, list_h, vis.len());
+            frame.top = landed(frame.top, held.0, list_h, vis.len());
         }
-        frame.top = scrolled(frame.top, frame.sel, list_h);
+        frame.top = kept(&rows, &vis, frame.top, held, list_h);
         frame.side_top = scrolled(frame.side_top, frame.side_sel, side_h);
 
         let dividers = columns.dividers();
@@ -1160,6 +1179,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     lifts: &[],
                     marks: frame.side_reticle.row(),
                     pictures: !boxed,
+                    stepping: false,
                 },
                 y,
                 side_h,
@@ -1200,6 +1220,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                         at => at,
                     },
                     pictures: !boxed,
+                    stepping,
                 },
                 y,
                 list_h,
@@ -1452,8 +1473,11 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     // Arrows move through the filtered list without leaving
                     // the field: type a bit, arrow down, enter.
                     match action {
-                        Action::Down => frame.sel = seek(&rows, &vis, frame.sel, 1),
-                        Action::Up => frame.sel = seek(&rows, &vis, frame.sel, -1),
+                        Action::Down | Action::Up => {
+                            let dir = if action == Action::Down { 1 } else { -1 };
+                            let at = (frame.sel, frame.top);
+                            (frame.sel, frame.top) = stride(&rows, &vis, at, list_h, dir, stepping);
+                        }
                         _ => {}
                     }
                 }
@@ -1590,7 +1614,10 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                         // Every motion lands on a SELECTABLE row. Spacers exist
                         // to group things visually; a cursor that can rest in
                         // one turns them into potholes.
-                        Focus::List => frame.sel = seek(&rows, &vis, frame.sel, 1),
+                        Focus::List => {
+                            let at = (frame.sel, frame.top);
+                            (frame.sel, frame.top) = stride(&rows, &vis, at, list_h, 1, stepping);
+                        }
                         Focus::Pane if canvas_at.is_some() => scroll_canvas(frame, action),
                         Focus::Pane => frame.pane_top = (frame.pane_top + 1).min(pane_room),
                     },
@@ -1615,14 +1642,16 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                             }
                         }
                         Focus::List => {
-                            let next = seek(&rows, &vis, frame.sel, -1);
+                            let at = (frame.sel, frame.top);
+                            let next = stride(&rows, &vis, at, list_h, -1, stepping);
                             let stop = first_stop(&reach, Column::List);
                             let door = stop.is_some() || tabs.is_some();
                             // Already at the first selectable row, so `k` had
                             // nothing to do here -- that is the door: to this
-                            // column's header, or past it to the strip.
-                            if next != frame.sel && !(topped && door) {
-                                frame.sel = next;
+                            // column's header, or past it to the strip. A `k`
+                            // that only scrolled a tall block had something.
+                            if next != at && !(topped && door) {
+                                (frame.sel, frame.top) = next;
                             } else if let Some(stop) = stop {
                                 frame.stop = stop;
                                 frame.focus = Focus::Header(Column::List);
@@ -1671,7 +1700,9 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                                 if matches!(action, Action::Top | Action::Bottom) {
                                     frame.focus = Focus::List;
                                 }
-                                frame.sel = jump(&rows, &vis, frame.sel, action, half);
+                                let at = (frame.sel, frame.top);
+                                (frame.sel, frame.top) =
+                                    leap(&rows, &vis, at, list_h, action, stepping);
                                 frame.topped = action == Action::Top;
                             }
                         }
@@ -1994,15 +2025,57 @@ fn jump(rows: &[Row], vis: &[usize], sel: usize, action: Action, half: usize) ->
 /// got taller, was drawn from the old offset with empty lines under it. And a
 /// heading over the first row that can be picked, or a note under the last, is
 /// nowhere a cursor can go to bring it back.
-fn filled(rows: &[Row], vis: &[usize], top: usize, sel: usize, height: usize) -> usize {
+///
+/// `held` is what the cursor is on, from its first position to its last: one
+/// row, or all the rows of a block.
+fn filled(
+    rows: &[Row],
+    vis: &[usize],
+    top: usize,
+    (first, last): (usize, usize),
+    height: usize,
+) -> usize {
     let end = vis.len().saturating_sub(height);
-    if sel < height && scan(rows, vis, sel as isize - 1, -1).is_none() {
+    if last < height && scan(rows, vis, first as isize - 1, -1).is_none() {
         0
-    } else if sel >= end && scan(rows, vis, sel as isize + 1, 1).is_none() {
+    } else if first >= end && scan(rows, vis, last as isize + 1, 1).is_none() {
         end
     } else {
         top.min(end)
     }
+}
+
+/// `scrolled`, for what the cursor is on from `first` to `last`: one row, or
+/// all the rows of a block, which are kept in view together.
+///
+/// A block taller than the window cannot be. The window stays on it then, and
+/// goes past one of its ends only where there is no row beyond for a cursor to
+/// go to, since what is there could not be brought into view otherwise.
+fn kept(
+    rows: &[Row],
+    vis: &[usize],
+    top: usize,
+    (first, last): (usize, usize),
+    height: usize,
+) -> usize {
+    if last - first < height.max(1) {
+        return if first < top {
+            first
+        } else if height > 0 && last >= top + height {
+            last + 1 - height
+        } else {
+            top
+        };
+    }
+    let lowest = match scan(rows, vis, first as isize - 1, -1) {
+        Some(_) => first,
+        None => 0,
+    };
+    let highest = match scan(rows, vis, last as isize + 1, 1) {
+        Some(_) => last + 1 - height,
+        None => vis.len().saturating_sub(height),
+    };
+    top.clamp(lowest, highest)
 }
 
 /// The scroll offset that keeps `sel` among the `height` rows drawn.
@@ -2460,6 +2533,10 @@ struct View<'a> {
     lifts: &'a [Option<Lift>],
     /// The position the brackets are on.
     marks: usize,
+    /// Whether `j` and `k` go item by item here (`Screen::block_step`). The
+    /// bar is then all that marks a block under the cursor: the band would
+    /// pick out one row of it, and no key is about one row.
+    stepping: bool,
 }
 
 /// The bytes last written for each row of each region, by its first cell. A row
@@ -2496,6 +2573,7 @@ fn draw_rows(
         pictures,
         lifts,
         marks,
+        stepping,
     } = *view;
     // `x0` is where this region starts and `left` where it ends, so one
     // function draws the narrow column, the full width, or the right-hand list
@@ -2509,11 +2587,15 @@ fn draw_rows(
     // One row's pieces, held back so the band can be put behind all of them.
     let mut line: Vec<u8> = Vec::new();
     let gone = dropped(rows, left.saturating_sub(x0));
+    // The block under the cursor, which wears a bar down all its rows.
+    let held = blocked(rows, vis, sel).then(|| item(rows, vis, sel));
+    let bar = fg(if reticle.is_some() { BAR_KEYS } else { BAR }, '\u{2503}');
 
     for i in 0..height {
         let y = y0 + i as u16;
         let row = vis.get(top + i).map(|&r| &rows[r]);
-        let picked = top + i == sel && row.is_some_and(|r| r.selectable);
+        let barred = held.is_some_and(|(first, last)| (first..=last).contains(&(top + i)));
+        let picked = top + i == sel && row.is_some_and(|r| r.selectable) && !(stepping && barred);
         let lift = lifts.get(top + i).copied().flatten();
         let band = match lift {
             _ if picked => Some(band.clone()),
@@ -2528,9 +2610,16 @@ fn draw_rows(
         }
         let Some(row) = row.filter(|r| r.selectable || !r.label.is_empty() || r.rule.is_some())
         else {
+            if barred {
+                queue!(whole, cursor::MoveTo(x0 + BAR_AT, y), style::Print(&bar))?;
+            }
             send(out, painted, (x0, y), whole)?;
             continue;
         };
+        if barred {
+            // With the row's own pieces, so a band goes behind it too.
+            queue!(line, cursor::MoveTo(x0 + BAR_AT, y), style::Print(&bar))?;
+        }
 
         if let Some(color) = row.rule {
             let from = x0 + indent(row);
@@ -2541,6 +2630,7 @@ fn draw_rows(
                 cursor::MoveTo(from, y),
                 style::Print(fg(color, ruled(&row.label, cells)))
             )?;
+            whole.append(&mut line);
             send(out, painted, (x0, y), whole)?;
             continue;
         }
@@ -2649,7 +2739,10 @@ fn draw_rows(
             queue!(line, cursor::MoveTo(bx, y), style::Print(fg(color, badge)))?;
         }
 
-        if let Some(r) = reticle.filter(|_| marks == top + i && row.selectable) {
+        // Never on a row of a block, under the cursor or passed on the way to
+        // another row: a block's mark is its bar.
+        let bracketed = marks == top + i && row.selectable && row.block.is_none();
+        if let Some(r) = reticle.filter(|_| bracketed) {
             let spread = r.spread();
             let open = indent.saturating_sub(spread + 1).max(x0);
             // Held at the last free cell rather than dropped when the spread
@@ -2698,6 +2791,15 @@ fn ruled(label: &str, cells: u16) -> String {
 }
 
 pub(crate) const SPREAD_ROOM: u16 = 5;
+
+/// Where a block's bar is, from the left edge of its region: the cell the
+/// opening bracket rests in, with a space on each side of it as that has.
+const BAR_AT: u16 = 1;
+/// The bar's color in the region with the keys: the brackets', which say the
+/// same thing.
+const BAR_KEYS: u8 = 211;
+/// The bar's color in a region without the keys: the divider's grey.
+const BAR: u8 = 240;
 
 /// The cells before a label: the opening bracket, a space on each side of it.
 ///
@@ -3051,6 +3153,130 @@ fn seek(rows: &[Row], vis: &[usize], from: usize, dir: isize) -> usize {
     scan(rows, vis, from as isize + dir, dir).unwrap_or(from)
 }
 
+/// Whether the row at position `at` is one of a block's (`Row::block`).
+fn blocked(rows: &[Row], vis: &[usize], at: usize) -> bool {
+    vis.get(at).is_some_and(|&r| rows[r].block.is_some())
+}
+
+/// The positions of the item at `at`, first and last: all the rows of its
+/// block that are next to each other, or `at` alone.
+fn item(rows: &[Row], vis: &[usize], at: usize) -> (usize, usize) {
+    let Some(id) = vis.get(at).and_then(|&r| rows[r].block) else {
+        return (at, at);
+    };
+    let same = |r: &&usize| rows[**r].block == Some(id);
+    let before = vis[..at].iter().rev().take_while(same).count();
+    let after = vis[at + 1..].iter().take_while(same).count();
+    (at - before, at + after)
+}
+
+/// Where a cursor at `at` rests while `j` and `k` go item by item: on the
+/// first row of its block that can be picked. That is the row the screen is
+/// handed, so every key about a message is about the same row of it.
+fn rest(rows: &[Row], vis: &[usize], at: usize) -> usize {
+    let (first, last) = item(rows, vis, at);
+    (first..=last)
+        .find(|&p| vis.get(p).is_some_and(|&r| rows[r].selectable))
+        .unwrap_or(at)
+}
+
+/// The cursor and the scroll offset after `j` (`dir` 1) or `k` (-1), from the
+/// two at `from`, in a window of `height` rows.
+///
+/// Row by row, and the offset as it was, unless the screen is `stepping`
+/// (`Screen::block_step`) and a block is in the way. Then the cursor goes to
+/// the next item, and a block taller than the window is scrolled a row at a
+/// time first, until the end it is being left by is in view: going straight
+/// on would leave the rest of a long message unread, with no key to show it.
+/// The same at the ends of the list, where there is no item to go on to but
+/// there may be rows.
+///
+/// Answers `from` when there is nothing that way.
+fn stride(
+    rows: &[Row],
+    vis: &[usize],
+    from: (usize, usize),
+    height: usize,
+    dir: isize,
+    stepping: bool,
+) -> (usize, usize) {
+    let (sel, top) = from;
+    if !stepping {
+        return (seek(rows, vis, sel, dir), top);
+    }
+    let (first, last) = item(rows, vis, sel);
+    if blocked(rows, vis, sel) {
+        if dir > 0 && last >= top + height {
+            return (sel, top + 1);
+        }
+        if dir < 0 && first < top {
+            return (sel, top - 1);
+        }
+    }
+    let edge = if dir > 0 { last } else { first } as isize;
+    let Some(next) = scan(rows, vis, edge + dir, dir) else {
+        // Only past a block too tall for the window. Past any other, `filled`
+        // has brought in what there is.
+        if !blocked(rows, vis, sel) || last - first < height {
+            return from;
+        }
+        let end = vis.len().saturating_sub(height);
+        return if dir > 0 {
+            (sel, (top + 1).min(end))
+        } else {
+            (sel, top.saturating_sub(1))
+        };
+    };
+    let next = rest(rows, vis, next);
+    let (first, last) = item(rows, vis, next);
+    // One too tall to be shown whole is shown from the end it was come in at.
+    let top = if last - first < height {
+        top
+    } else if dir > 0 {
+        first
+    } else {
+        last + 1 - height
+    };
+    (next, top)
+}
+
+/// `jump`, with the scroll offset, from the two at `from`.
+///
+/// While the screen is `stepping`, a jump comes to rest where `j` and `k` do.
+/// In a block taller than the window a page scrolls it, as far as the end it
+/// is going toward, and `gg` and `G` show the end of the list they went to:
+/// such a block would otherwise be shown from wherever the window had been.
+fn leap(
+    rows: &[Row],
+    vis: &[usize],
+    from: (usize, usize),
+    height: usize,
+    action: Action,
+    stepping: bool,
+) -> (usize, usize) {
+    let (sel, top) = from;
+    let half = height / 2;
+    let to = jump(rows, vis, sel, action, half);
+    if !stepping {
+        return (to, top);
+    }
+    let to = rest(rows, vis, to);
+    let (first, last) = item(rows, vis, sel);
+    let here = blocked(rows, vis, sel);
+    match action {
+        Action::Top if blocked(rows, vis, to) => (to, 0),
+        Action::Bottom if blocked(rows, vis, to) => (to, vis.len().saturating_sub(height)),
+        Action::PageDown if here && last >= top + height => {
+            (sel, (top + half.max(1)).min(last + 1 - height))
+        }
+        Action::PageUp if here && first < top => (sel, top.saturating_sub(half.max(1)).max(first)),
+        // Half a window away is still this block: on to the next item.
+        Action::PageDown if here && to == sel => stride(rows, vis, from, height, 1, true),
+        Action::PageUp if here && to == sel => stride(rows, vis, from, height, -1, true),
+        _ => (to, top),
+    }
+}
+
 /// Two regions with a rule between them: the picture on top, the numbers below.
 ///
 /// The picture is placed in a box of cells worked out from its own pixel size
@@ -3209,12 +3435,13 @@ pub(crate) fn truncate(s: &str, width: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        band, draw_rows, first_selectable, footer_lines, full_label_cells, jump, landed, layout,
-        on_band, poll_timeout, ruled, scrolled, seek, settled, title_line, under_cursor, Duration,
-        View, FRAME,
+        band, draw_rows, fg, filled, first_selectable, footer_lines, full_label_cells, item, jump,
+        kept, landed, layout, leap, on_band, poll_timeout, rest, ruled, scrolled, seek, settled,
+        stride, title_line, under_cursor, Duration, View, BAR, BAR_KEYS, FRAME,
     };
     use super::{place, seat, Placed, COLUMNS, MARGIN};
     use crate::nav::Action;
+    use crate::reticle::Reticle;
     use crate::screen::Column;
     use crate::screen::Row;
     use crate::screen::{Header, HeaderItem};
@@ -3294,6 +3521,7 @@ mod tests {
                 pictures: false,
                 lifts: &[],
                 marks: 0,
+                stepping: false,
             };
             let mut out = Vec::new();
             let mut painted = super::Painted::new();
@@ -3330,6 +3558,7 @@ mod tests {
                 pictures: false,
                 lifts: &[],
                 marks: 0,
+                stepping: false,
             };
             let mut out = Vec::new();
             let mut painted = super::Painted::new();
@@ -3372,24 +3601,23 @@ mod tests {
     /// once no row that can be picked is left on that side.
     #[test]
     fn no_line_is_empty_while_rows_are_hidden() {
-        use super::filled;
         let mut rows: Vec<Row> = (0..40).map(|i| Row::leaf(format!("row-{i}"))).collect();
         rows[0].selectable = false;
         rows[39].selectable = false;
         let all: Vec<usize> = (0..40).collect();
         // In the middle, the offset is left alone.
-        assert_eq!(filled(&rows, &all, 12, 15, 10), 12);
+        assert_eq!(filled(&rows, &all, 12, (15, 15), 10), 12);
         // Taller than what is left under the offset.
-        assert_eq!(filled(&rows, &all, 25, 30, 20), 20);
+        assert_eq!(filled(&rows, &all, 25, (30, 30), 20), 20);
         // On the first row that can be picked, and on the last.
-        assert_eq!(filled(&rows, &all, 1, 1, 10), 0);
-        assert_eq!(filled(&rows, &all, 29, 38, 10), 30);
+        assert_eq!(filled(&rows, &all, 1, (1, 1), 10), 0);
+        assert_eq!(filled(&rows, &all, 29, (38, 38), 10), 30);
         // The cursor comes first where a window has no room for both.
-        assert_eq!(filled(&rows, &all, 1, 1, 1), 1);
-        assert_eq!(filled(&rows, &all, 38, 38, 1), 38);
+        assert_eq!(filled(&rows, &all, 1, (1, 1), 1), 1);
+        assert_eq!(filled(&rows, &all, 38, (38, 38), 1), 38);
         // Fewer than fit, and none.
-        assert_eq!(filled(&rows, &all[..5], 3, 4, 10), 0);
-        assert_eq!(filled(&rows, &[], 3, 0, 10), 0);
+        assert_eq!(filled(&rows, &all[..5], 3, (4, 4), 10), 0);
+        assert_eq!(filled(&rows, &[], 3, (0, 0), 10), 0);
     }
 
     /// The offset only moves when the cursor would otherwise leave the rows
@@ -3652,6 +3880,270 @@ mod tests {
         let all: Vec<usize> = (0..rows.len()).collect();
         assert_eq!(seek(&rows, &all, 0, -1), 0);
         assert_eq!(seek(&rows, &all, 4, 1), 4);
+    }
+
+    /// A conversation: a day, two messages, a draft, a message of twenty rows,
+    /// a row after it and a note no cursor stops on.
+    ///
+    /// ```text
+    ///  0 rule            4 ravi    (2)      8 draft
+    ///  1 mika    (1)     5 photo   (2) -    9..=28 long (3)
+    ///  2 text    (1)     6 text    (2)     29 after
+    ///  3 spacer          7 spacer          30 note -
+    /// ```
+    fn talk() -> (Vec<Row>, Vec<usize>) {
+        let fixed = |label: &str| {
+            let mut r = Row::leaf(label);
+            r.selectable = false;
+            r
+        };
+        let mut rows = vec![
+            Row::rule("Today", 240),
+            Row::leaf("mika").block(1),
+            Row::leaf("the tide is in").block(1),
+            Row::spacer(),
+            Row::leaf("ravi").block(2),
+            fixed("photo").block(2),
+            Row::leaf("low water at six").block(2),
+            Row::spacer(),
+            Row::leaf("draft"),
+        ];
+        rows.extend((0..20).map(|i| Row::leaf(format!("long-{i}")).block(3)));
+        rows.push(Row::leaf("after"));
+        rows.push(fixed("note"));
+        let all = (0..rows.len()).collect();
+        (rows, all)
+    }
+
+    #[test]
+    fn a_block_is_the_rows_next_to_each_other_with_its_id() {
+        let (rows, all) = talk();
+        assert_eq!(item(&rows, &all, 2), (1, 2));
+        assert_eq!(item(&rows, &all, 5), (4, 6));
+        assert_eq!(item(&rows, &all, 8), (8, 8));
+        assert_eq!(item(&rows, &all, 20), (9, 28));
+        // The cursor rests on the first row of it that can be picked.
+        assert_eq!(rest(&rows, &all, 6), 4);
+        assert_eq!(rest(&rows, &all, 28), 9);
+        assert_eq!(rest(&rows, &all, 8), 8);
+        // A filter can leave the pieces of two blocks side by side.
+        assert_eq!(item(&rows, &[2, 4, 6], 1), (1, 2));
+        // Nothing listed.
+        assert_eq!(item(&rows, &[], 0), (0, 0));
+        assert_eq!(rest(&rows, &[], 0), 0);
+    }
+
+    #[test]
+    fn j_and_k_go_from_item_to_item() {
+        let (rows, all) = talk();
+        let go = |from, dir| stride(&rows, &all, (from, 0), 30, dir, true).0;
+        assert_eq!([go(1, 1), go(4, 1), go(8, 1), go(9, 1)], [4, 8, 9, 29]);
+        assert_eq!([go(29, -1), go(9, -1), go(8, -1), go(4, -1)], [9, 8, 4, 1]);
+        // Nothing that way.
+        assert_eq!(go(1, -1), 1);
+        assert_eq!(go(29, 1), 29);
+        // Row by row for a screen that asked for that: the picture and the
+        // spacers are passed over, as they always were.
+        let go = |from, dir| stride(&rows, &all, (from, 0), 30, dir, false).0;
+        assert_eq!([go(1, 1), go(2, 1), go(4, 1), go(6, -1)], [2, 4, 6, 4]);
+    }
+
+    #[test]
+    fn a_block_taller_than_the_window_is_read_before_it_is_left() {
+        let (rows, all) = talk();
+        let step = |from, dir| stride(&rows, &all, from, 10, dir, true);
+        // Come in at from above, it is shown from its first row.
+        assert_eq!(step((8, 0), 1), (9, 9));
+        // A row at a key, until its last row is the last in the window.
+        let mut at = (9, 9);
+        for top in 10..=19 {
+            at = step(at, 1);
+            assert_eq!(at, (9, top));
+        }
+        assert_eq!(step(at, 1), (29, 19));
+        // From below it is shown from its last row, and read upward.
+        assert_eq!(step((29, 21), -1), (9, 19));
+        let mut at = (9, 19);
+        for top in (9..=18).rev() {
+            at = step(at, -1);
+            assert_eq!(at, (9, top));
+        }
+        assert_eq!(step(at, -1), (8, 9));
+        // Row by row, nothing scrolls but for the cursor.
+        assert_eq!(stride(&rows, &all, (9, 9), 10, 1, false), (10, 9));
+    }
+
+    /// With no item to go on to there may still be rows: a day's name over the
+    /// first message, a note under the last.
+    #[test]
+    fn a_tall_block_at_an_end_scrolls_to_the_end_of_the_list() {
+        let (mut rows, _) = talk();
+        rows.truncate(29);
+        rows.push(Row::spacer());
+        rows.push(Row::spacer());
+        let all: Vec<usize> = (0..rows.len()).collect();
+        // The last of it is in view at 19, and the list ends at 21.
+        assert_eq!(stride(&rows, &all, (9, 19), 10, 1, true), (9, 20));
+        assert_eq!(stride(&rows, &all, (9, 20), 10, 1, true), (9, 21));
+        assert_eq!(stride(&rows, &all, (9, 21), 10, 1, true), (9, 21));
+        assert_eq!(kept(&rows, &all, 21, (9, 28), 10), 21);
+        // And the first: a rule and then one long message.
+        let mut rows = vec![Row::rule("Today", 240)];
+        rows.extend((0..20).map(|i| Row::leaf(format!("long-{i}")).block(3)));
+        let all: Vec<usize> = (0..rows.len()).collect();
+        assert_eq!(stride(&rows, &all, (1, 1), 10, -1, true), (1, 0));
+        // Which is what `k` reads as the door to the tabs.
+        assert_eq!(stride(&rows, &all, (1, 0), 10, -1, true), (1, 0));
+        assert_eq!(kept(&rows, &all, 0, (1, 20), 10), 0);
+    }
+
+    #[test]
+    fn a_block_is_kept_in_view_whole() {
+        let (rows, all) = talk();
+        // Its last row comes in from under the window, its first from over it.
+        assert_eq!(kept(&rows, &all, 0, (4, 6), 5), 2);
+        assert_eq!(kept(&rows, &all, 6, (4, 6), 5), 4);
+        assert_eq!(kept(&rows, &all, 3, (4, 6), 5), 3);
+        // Too tall for that, the window stays on it.
+        assert_eq!(kept(&rows, &all, 0, (9, 28), 10), 9);
+        assert_eq!(kept(&rows, &all, 14, (9, 28), 10), 14);
+        assert_eq!(kept(&rows, &all, 21, (9, 28), 10), 19);
+        // One row is followed as it always was.
+        for (top, sel, height) in [(0, 3, 10), (0, 10, 10), (5, 2, 10), (4, 30, 1), (3, 1, 0)] {
+            assert_eq!(
+                kept(&rows, &all, top, (sel, sel), height),
+                scrolled(top, sel, height)
+            );
+        }
+        // A note under the last message is shown with it.
+        let last = &all[..8];
+        assert_eq!(filled(&rows, last, 0, (4, 6), 5), 3);
+        assert_eq!(kept(&rows, last, 3, (4, 6), 5), 3);
+    }
+
+    #[test]
+    fn the_four_jumps_rest_where_a_step_does() {
+        let (rows, all) = talk();
+        let go = |from, action| leap(&rows, &all, from, 10, action, true);
+        // Half a window on is the middle of the second message.
+        assert_eq!(go((1, 0), Action::PageDown), (4, 0));
+        assert_eq!(go((8, 0), Action::PageUp), (4, 0));
+        // In a window of four it is still the second message from its first
+        // row, and a page that went nowhere would be a dead key.
+        assert_eq!(leap(&rows, &all, (4, 4), 4, Action::PageDown, true), (8, 4));
+        // A page scrolls a block too tall for the window, as far as its end.
+        assert_eq!(go((9, 9), Action::PageDown), (9, 14));
+        assert_eq!(go((9, 14), Action::PageDown), (9, 19));
+        assert_eq!(go((9, 19), Action::PageDown), (29, 19));
+        assert_eq!(go((9, 12), Action::PageUp), (9, 9));
+        // The ends of the list, where the cursor's own row is not enough to
+        // say which end of a block to show.
+        assert_eq!(go((29, 21), Action::Top), (1, 0));
+        let short = &all[..29];
+        assert_eq!(
+            leap(&rows, short, (1, 0), 10, Action::Bottom, true),
+            (9, 19)
+        );
+        // Unasked for, a jump is the old jump.
+        for action in [
+            Action::Top,
+            Action::Bottom,
+            Action::PageDown,
+            Action::PageUp,
+        ] {
+            assert_eq!(
+                leap(&rows, &all, (9, 9), 10, action, false),
+                (jump(&rows, &all, 9, action, 5), 9)
+            );
+        }
+    }
+
+    /// A screen that marks no block gets what it always got, whatever
+    /// `block_step` answers: that is the default, and every screen has it.
+    #[test]
+    fn a_list_without_blocks_moves_as_it_always_did() {
+        let mut rows: Vec<Row> = (0..40).map(|i| Row::leaf(format!("row-{i}"))).collect();
+        for i in [0, 7, 8, 39] {
+            rows[i].selectable = false;
+        }
+        let all: Vec<usize> = (0..40).collect();
+        for sel in 0..40 {
+            for top in [0, 5, 30] {
+                for dir in [1, -1] {
+                    assert_eq!(
+                        stride(&rows, &all, (sel, top), 10, dir, true),
+                        (seek(&rows, &all, sel, dir), top)
+                    );
+                }
+                for action in [
+                    Action::Top,
+                    Action::Bottom,
+                    Action::PageDown,
+                    Action::PageUp,
+                ] {
+                    assert_eq!(
+                        leap(&rows, &all, (sel, top), 10, action, true),
+                        (jump(&rows, &all, sel, action, 5), top)
+                    );
+                }
+                assert_eq!(rest(&rows, &all, sel), sel);
+                assert_eq!(item(&rows, &all, sel), (sel, sel));
+            }
+        }
+    }
+
+    /// The bar is on every row of the block under the cursor, the picture
+    /// included, and the brackets on none of them.
+    #[test]
+    fn a_block_under_the_cursor_wears_a_bar_and_no_brackets() {
+        let (rows, all) = talk();
+        let reticle = Reticle::new(4);
+        let draw = |keys: bool, stepping: bool, sel: usize| {
+            let view = View {
+                x0: 0,
+                left: 60,
+                top: 0,
+                sel,
+                reticle: keys.then_some(&reticle),
+                pictures: false,
+                lifts: &[],
+                marks: 4,
+                stepping,
+            };
+            let mut out = Vec::new();
+            let mut painted = super::Painted::new();
+            draw_rows(&mut out, &rows, &all, &view, 0, 9, &mut painted).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        // Where each bar was put: the row, counted from one as the escape does.
+        let bars = |drawn: &str, color: u8| -> Vec<usize> {
+            let bar = fg(color, '\u{2503}');
+            (1..=9)
+                .filter(|y| drawn.contains(&format!("\x1b[{y};2H{bar}")))
+                .collect()
+        };
+        let banded = |drawn: &str| drawn.contains("\x1b[48;2;");
+
+        let drawn = draw(true, true, 4);
+        assert_eq!(bars(&drawn, BAR_KEYS), [5, 6, 7]);
+        assert!(!drawn.contains(&fg(211, '[')), "brackets on a block");
+        assert!(!banded(&drawn), "the bar is the mark, not a band");
+
+        // Without the keys it is still marked, in grey.
+        let drawn = draw(false, true, 4);
+        assert_eq!(bars(&drawn, BAR), [5, 6, 7]);
+        assert!(bars(&drawn, BAR_KEYS).is_empty());
+
+        // Row by row, the cursor's own row keeps its band under the bar.
+        let drawn = draw(true, false, 6);
+        assert_eq!(bars(&drawn, BAR_KEYS), [5, 6, 7]);
+        assert!(banded(&drawn));
+        assert!(!drawn.contains(&fg(211, '[')));
+
+        // A row that is no block's is drawn as it always was.
+        let drawn = draw(true, true, 8);
+        assert!(bars(&drawn, BAR_KEYS).is_empty() && bars(&drawn, BAR).is_empty());
+        assert!(banded(&drawn));
     }
 
     /// G aims at the last row, which is not necessarily a selectable one.

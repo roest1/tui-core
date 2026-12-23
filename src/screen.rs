@@ -269,6 +269,11 @@ pub enum Chrome {
     /// row. Costs one cell a divider and nothing else.
     #[default]
     Flat,
+    /// `Flat`, with a line under the columns' headers (`Screen::header`), as
+    /// a tab strip has one. A header is then a thing of its own and not the
+    /// first of the rows under it. Costs every column one row, and is `Flat`
+    /// on a screen with no headers.
+    Ruled,
     /// Each column in a card of its own, `╭─╮ │ ╰─╯`, and the card of the
     /// column with the keys lit.
     ///
@@ -370,6 +375,10 @@ pub struct Dock {
     /// Draw `tools` in the box's bottom border, which costs the column one row
     /// less. Otherwise they have a row of their own inside it.
     pub tools_in_border: bool,
+    /// Fill the box with a tone of the screen's background that is nearer the
+    /// foreground: lighter in a dark theme. It then reads as standing over
+    /// the messages, where a border alone is an outline drawn on them.
+    pub raised: bool,
 }
 
 /// What happened in a `Dock`, for `Screen::on_dock`.

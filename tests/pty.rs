@@ -4101,6 +4101,7 @@ impl Screen for Docked {
                     right: vec![HeaderItem::stop("Send")],
                 },
                 tools_in_border: false,
+                raised: false,
             }),
             Column::Pane if self.paned => Some(Dock {
                 key: 7,
@@ -4111,6 +4112,7 @@ impl Screen for Docked {
                     right: vec![HeaderItem::stop("Reply")],
                 },
                 tools_in_border: true,
+                raised: false,
                 ..Dock::default()
             }),
             _ => None,

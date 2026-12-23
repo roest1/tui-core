@@ -351,6 +351,10 @@ were; trim them here.
   keeps every row it had and a pane gives up one. Under a tab strip the top border is a row
   more. `HeaderAt::Inside` is two more: the header and the line under it.
 
+  *`Chrome::Ruled` is flat with a line under the headers*, from edge to edge as under a tab
+  strip, for one row of every column. Without it a flat header is the first line of what
+  is under it, and is read as one of the rows.
+
   *`app::seat` is the one place that knows a card has a border.* Rows, a pane and its
   picture, a canvas and a header are each given their cells from it. Anything new that is
   drawn in a column, or takes rows from one, takes them from its `inner` there: a second
@@ -366,6 +370,11 @@ were; trim them here.
   second owner of it with no caret, and one of the two copies would be wrong after each key.
   What the screen wants changed it asks for (`Screen::dock_edit`): an emoji at the caret,
   nothing left after a send.
+
+  *`Dock::raised` fills the box* with the background part of the way to the foreground
+  (`RAISED`), lighter in a dark theme, so it stands over the rows where a border alone is
+  an outline on them. The border's cells are filled too, which leaves half a cell of the
+  surface outside the line.
 
   *`enter` is a new line.* A message is as often three lines as one, and without a keyboard
   protocol this never turns on, a terminal sends the same byte for shift-enter as for

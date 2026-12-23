@@ -1089,7 +1089,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         let geo = match look {
             Chrome::Framed { header } => geo.framed(screen_rows, tabs.is_some(), header),
             Chrome::Flat if headed => geo.headed(screen_rows, tabs.is_some()),
-            Chrome::Flat => geo,
+            Chrome::Ruled if headed => geo.headed(screen_rows, tabs.is_some()).ruled(),
+            Chrome::Flat | Chrome::Ruled => geo,
         };
         // Where each column on the screen is, and the part of it that is its
         // own to draw in. Whatever draws in a column, or counts its rows, is
@@ -1402,6 +1403,13 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 },
                 lit: BAR_KEYS,
                 dim: BAR,
+                surface: match dock.raised {
+                    true => {
+                        let info = crate::term_info();
+                        tint(info.fg, info.bg, RAISED)
+                    }
+                    false => String::new(),
+                },
             };
             // Through `painted` like the rows above it, so a key typed in the
             // box sends the line it changed and no other.
@@ -2544,6 +2552,16 @@ fn draw_frame(
             }
         }
     }
+    // Flat headers with a line under them: from edge to edge, as under a tab
+    // strip. The dividers cross it below.
+    let flat_rule = geo.rule.filter(|_| geo.card.is_none());
+    if let Some(y) = flat_rule {
+        queue!(
+            out,
+            cursor::MoveTo(0, y),
+            style::Print(fg(240, "\u{2500}".repeat(cols as usize)))
+        )?;
+    }
     // A header in a border is cut out of it: a cell clear on each side.
     let in_border = geo.card.is_some() && geo.rule.is_none();
     for (idx, &div) in dividers.iter().enumerate() {
@@ -2556,11 +2574,12 @@ fn draw_frame(
         };
         // Beside the headers too: each is the first line of its own column.
         for r in geo.head.unwrap_or(geo.header_h)..rows.saturating_sub(geo.footer_h) {
-            queue!(
-                out,
-                cursor::MoveTo(div, r),
-                style::Print(fg(colour, '\u{2502}'))
-            )?;
+            let line = if flat_rule == Some(r) {
+                '\u{253c}'
+            } else {
+                '\u{2502}'
+            };
+            queue!(out, cursor::MoveTo(div, r), style::Print(fg(colour, line)))?;
         }
     }
     if let Some(y) = geo.head {
@@ -3200,6 +3219,12 @@ fn band(fg: [u8; 3], bg: [u8; 3], focused: bool) -> String {
     tint(fg, bg, if focused { 18 } else { 9 })
 }
 
+/// How far a raised surface (`Dock::raised`) is from the background toward the
+/// foreground, in percent. Half of the unfocused cursor's band: it is there
+/// all the time, and has to be seen as a surface without being taken for
+/// something picked.
+const RAISED: u32 = 7;
+
 /// The background, `pct` of the way to the foreground.
 fn tint(fg: [u8; 3], bg: [u8; 3], pct: u32) -> String {
     let [r, g, b] =
@@ -3295,7 +3320,7 @@ fn on_band(line: &[u8], band: &str) -> Vec<u8> {
 
 /// `line` on the background `band`, put back after every reset in it, with its
 /// greys `lift` steps brighter.
-fn laid(line: &[u8], band: &str, lift: u8) -> Vec<u8> {
+pub(crate) fn laid(line: &[u8], band: &str, lift: u8) -> Vec<u8> {
     let mut out = Vec::from(band);
     let mut rest = line;
     while let Some(at) = rest.windows(2).position(|w| w == b"\x1b[") {
@@ -3364,7 +3389,8 @@ struct Layout {
     head: Option<u16>,
     /// The rows the cards' top and bottom borders are on, on a framed screen.
     card: Option<(u16, u16)>,
-    /// The row of the line under a header that is inside its card.
+    /// The row of the line under the headers: of a header inside its card, or
+    /// of flat ones that asked for it.
     rule: Option<u16>,
 }
 
@@ -3381,6 +3407,20 @@ impl Layout {
                 .saturating_sub(header_h + self.footer_h + 1)
                 .max(1) as usize,
             head: Some(header_h - 1),
+            ..self
+        }
+    }
+
+    /// A headed window with a line under the headers, which every column
+    /// gives up a row for.
+    fn ruled(self) -> Self {
+        let Some(head) = self.head else {
+            return self;
+        };
+        Self {
+            header_h: self.header_h + 1,
+            list_h: self.list_h.saturating_sub(1).max(1),
+            rule: Some(head + 1),
             ..self
         }
     }
@@ -4352,6 +4392,22 @@ mod tests {
             (3, 43, Some(2))
         );
         assert_eq!(layout(48, true, 1).head, None);
+    }
+
+    /// A line under flat headers is one row of every column, and only where
+    /// there are headers for it to be under.
+    #[test]
+    fn a_line_under_the_headers_costs_a_row() {
+        let ruled = layout(48, false, 1).headed(48, false).ruled();
+        assert_eq!(
+            (ruled.header_h, ruled.list_h, ruled.head, ruled.rule),
+            (2, 44, Some(0), Some(1))
+        );
+        assert_eq!(ruled.card, None);
+        let list = seat(Column::List, (0, 80), &ruled, 48);
+        assert_eq!((list.inner.y, list.inner.h), (2, 44));
+        let bare = layout(48, false, 1).ruled();
+        assert_eq!((bare.header_h, bare.list_h, bare.rule), (1, 45, None));
     }
 
     /// Every column that a three-column screen 24 cells wide on its left has

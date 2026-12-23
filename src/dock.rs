@@ -281,6 +281,15 @@ impl Docked {
         let gap = " ".repeat(INSET.into());
         let mut out = Vec::with_capacity(bodies.len());
         for (i, body) in bodies.iter().enumerate() {
+            // The border's cells too: a line with the screen's background on
+            // its outer half is a frame around the surface, and two edges.
+            let body = match look.surface.is_empty() {
+                true => body.clone(),
+                false => {
+                    let laid = crate::app::laid(body.as_bytes(), &look.surface, 0);
+                    String::from_utf8_lossy(&laid).into_owned()
+                }
+            };
             let mut row = Vec::new();
             queue!(
                 row,
@@ -428,6 +437,9 @@ pub(crate) struct Look {
     pub lit: u8,
     /// The color of a border that does not.
     pub dim: u8,
+    /// The background of the box, as an escape sequence (`Dock::raised`), or
+    /// nothing for the screen's own.
+    pub surface: String,
 }
 
 /// What a cell of a toolbar is drawn in.
@@ -545,6 +557,7 @@ mod tests {
                 right: vec![HeaderItem::stop("Send")],
             },
             tools_in_border: false,
+            raised: false,
         }
     }
 
@@ -821,6 +834,7 @@ mod tests {
             at,
             lit: 211,
             dim: 240,
+            surface: String::new(),
         };
         let rows = d.rows(dock, &berth, &tools, &look).unwrap();
         assert_eq!(rows.len(), usize::from(berth.height()));
@@ -866,6 +880,37 @@ mod tests {
         assert_eq!(rows[2], " \u{2570}── 3 files ─────── Send ──\u{256f} ");
     }
 
+    /// A raised box is its surface from one border to the other, on every
+    /// row, and the screen's own background again after it.
+    #[test]
+    fn a_raised_box_is_filled_border_and_all() {
+        let dock = dock("hi", 3);
+        let mut d = held(&dock);
+        let berth = berth(&dock, &d, (0, 40), 10, 20).unwrap();
+        let surface = "\x1b[48;2;18;18;18m";
+        let look = Look {
+            at: None,
+            lit: 211,
+            dim: 240,
+            surface: surface.into(),
+        };
+        for row in d.rows(&dock, &berth, &[], &look).unwrap() {
+            let row = String::from_utf8(row).unwrap();
+            let from = row.find(surface).expect("the surface");
+            // Put back after every reset inside the box, so no cell of it is
+            // left on the screen's background.
+            let after = format!("\x1b[0m\x1b[0m{}", " ".repeat(INSET.into()));
+            let inside = row[from..].strip_suffix(&after).expect("reset after it");
+            for (at, _) in inside.match_indices("\x1b[0m") {
+                assert!(inside[at + 4..].starts_with(surface), "{row:?}");
+            }
+            for (at, _) in inside.match_indices("\x1b[0;") {
+                let end = at + inside[at..].find('m').unwrap() + 1;
+                assert!(inside[end..].starts_with(surface), "{row:?}");
+            }
+        }
+    }
+
     #[test]
     fn an_empty_box_says_what_it_is_for_until_it_is_typed_in() {
         let dock = dock("", 4);
@@ -887,6 +932,7 @@ mod tests {
                 at,
                 lit: 211,
                 dim: 240,
+                surface: String::new(),
             };
             let rows = d.rows(&dock, &berth, &[], &look).unwrap();
             String::from_utf8(rows[1].clone()).unwrap()

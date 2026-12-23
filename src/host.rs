@@ -30,7 +30,7 @@
 use crate::canvas::Canvas;
 use crate::command::CommandLine;
 use crate::nav::Action;
-use crate::screen::{Flow, Pane, Row, Screen, Split, Tabs, Tick};
+use crate::screen::{Flow, FooterItem, Pane, Row, Screen, Split, Tabs, Tick};
 
 pub struct Host {
     label: Option<String>,
@@ -217,6 +217,20 @@ impl Screen for Host {
         } else {
             format!("{child}\nk at the top row reaches the tabs")
         }
+    }
+
+    /// The tab's own, with the way to the strip said after them as `footer`
+    /// says it. A tab that names no items is left to `footer`.
+    fn footer_items(&self) -> Option<Vec<FooterItem>> {
+        let mut items = self.active().footer_items()?;
+        if self.screens.len() >= 2 {
+            let label = match items.is_empty() {
+                true => "for the tabs",
+                false => "at the top row reaches the tabs",
+            };
+            items.push(FooterItem::new("k", label));
+        }
+        Some(items)
     }
 
     fn pane(&mut self, sel: usize, cols: u16, rows: u16) -> Pane {
@@ -558,6 +572,9 @@ mod tests {
             fn command(&self) -> Option<CommandLine> {
                 Some(CommandLine::new(["ls"]))
             }
+            fn footer_items(&self) -> Option<Vec<FooterItem>> {
+                Some(vec![FooterItem::new("enter", "open")])
+            }
         }
         let mut h = Host::new(
             None,
@@ -580,6 +597,7 @@ mod tests {
         assert!(!h.narrowed(Some(&[])));
         assert!(!h.searched(true, None));
         assert_eq!(h.title_end(), "");
+        assert!(h.footer_items().is_none());
         assert!(h.name().ends_with("Fake"), "{}", h.name());
 
         h.on_action(Action::NextTab, 0);
@@ -606,6 +624,13 @@ mod tests {
         assert!(h.narrowed(Some(&[])));
         assert!(h.searched(true, None));
         assert_eq!(h.title_end(), "end");
+        assert_eq!(
+            h.footer_items(),
+            Some(vec![
+                FooterItem::new("enter", "open"),
+                FooterItem::new("k", "at the top row reaches the tabs"),
+            ])
+        );
         assert!(h.name().ends_with("Wide"), "{}", h.name());
     }
 

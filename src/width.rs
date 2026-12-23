@@ -104,7 +104,8 @@ pub fn char_width(c: char) -> usize {
         // Combining marks: drawn on top of the previous cell, so they add
         // nothing. A variation selector (FE0F) is in here: whether it widens
         // the character before it is the terminal's choice, see `drawn`.
-        0x0300..=0x036F | 0x20D0..=0x20FF | 0xFE00..=0xFE0F | 0x200D => 0,
+        // The tags are the letters that make a black flag into Scotland's.
+        0x0300..=0x036F | 0x20D0..=0x20FF | 0xFE00..=0xFE0F | 0x200D | 0xE0020..=0xE007F => 0,
         // The same in East Asian text: the vowel and the final of a Hangul
         // syllable written in pieces, tone marks, and the voiced marks of kana.
         // Before the wide ranges, which the last two are inside.
@@ -207,12 +208,46 @@ pub fn char_width(c: char) -> usize {
 /// Terminals disagree about that pair: by Unicode 14's rules it is two cells,
 /// and by older ones, wezterm's default among them, it stays one. `two` is
 /// what this terminal does, as `probe` measured it.
+///
+/// What is part of the emoji before it adds nothing (`joined`), except that a
+/// skin tone makes a hand that is one cell without it, such as `✌`, two.
 fn drawn(c: char, before: Option<char>, two: bool) -> usize {
     let widens = |b: char| char_width(b) == 1 && !b.is_ascii_alphabetic() && b != ' ';
-    if c == '\u{fe0f}' && two && before.is_some_and(widens) {
-        return 1;
+    match before {
+        Some(b) if c == '\u{fe0f}' && two && widens(b) => 1,
+        Some(b) if TONES.contains(&c) && joined(c, before) => 2 - char_width(b).min(2),
+        _ if joined(c, before) => 0,
+        _ => char_width(c),
     }
-    char_width(c)
+}
+
+/// What makes one emoji of the one before it and the one after.
+const JOINER: char = '\u{200d}';
+
+/// The skin tones, which are emoji of their own where no hand is before them.
+const TONES: std::ops::RangeInclusive<char> = '\u{1f3fb}'..='\u{1f3ff}';
+
+/// Whether `c` is drawn as part of the character before it.
+///
+/// Emoji joined by U+200D are one picture as wide as the first of them, such
+/// as a family or a heart on fire, and a skin tone colors the hand before it:
+/// two cells for each of the 251 joined ones Slack has a name for, asked of
+/// wezterm on 2026-12-23.
+pub(crate) fn joined(c: char, before: Option<char>) -> bool {
+    match before {
+        Some(JOINER) => {
+            matches!(c, '\u{2190}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}') || char_width(c) == 0
+        }
+        Some('\u{261d}'..='\u{270d}' | '\u{1f385}'..='\u{1faff}') if TONES.contains(&c) => true,
+        _ => char_width(c) == 0,
+    }
+}
+
+/// What `c` is to the character after it. One joined to an emoji is no
+/// character of its own: U+FE0F after the `♀` of `🤷‍♀️` does not widen it.
+fn after(c: char, before: Option<char>) -> Option<char> {
+    let part = before == Some(JOINER) && joined(c, before);
+    (!part).then_some(c)
 }
 
 /// Whether `c` belongs to the piece of a picture before it (`image::tiles`).
@@ -246,7 +281,7 @@ fn width_where(s: &str, two: bool) -> usize {
             continue;
         }
         total += drawn(c, before, two);
-        before = Some(c);
+        before = after(c, before);
     }
     total
 }
@@ -332,7 +367,7 @@ fn truncate_where(s: &str, cells: usize, two: bool) -> String {
         }
         out.push(c);
         used += w;
-        before = Some(c);
+        before = after(c, before);
     }
     out.push('\u{2026}');
     if styled {
@@ -475,6 +510,32 @@ mod tests {
             assert_eq!(width_where(s, false), one, "{s:?} in one cell");
             assert_eq!(width_where(s, true), two, "{s:?} in two cells");
         }
+    }
+
+    #[test]
+    fn emoji_joined_into_one_picture_are_as_wide_as_one() {
+        for (emoji, what) in [
+            ("\u{2764}\u{fe0f}\u{200d}\u{1f525}", "heart on fire"),
+            ("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", "family"),
+            ("\u{1f937}\u{200d}\u{2640}\u{fe0f}", "woman shrugging"),
+            ("\u{1f44b}\u{1f3fd}", "a hand with a skin tone"),
+            ("\u{270c}\u{1f3fd}", "one that is a cell wide without"),
+            (
+                "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+                "Scotland's flag",
+            ),
+            ("\u{1f1ec}\u{1f1e7}", "a flag of two letters"),
+        ] {
+            assert_eq!(width_where(emoji, true), 2, "{what}");
+            // And what is after it is counted as ever.
+            assert_eq!(width_where(&format!("{emoji} ab"), true), 5, "{what}");
+            assert_eq!(truncate_where(emoji, 2, true), emoji, "{what}");
+        }
+        // A joiner between letters is nothing, and takes nothing with it.
+        assert_eq!(width_where("a\u{200d}b", true), 2);
+        assert_eq!(width_where("a\u{200d} ", true), 2);
+        // A skin tone on its own is an emoji.
+        assert_eq!(width_where("a\u{1f3fd}", true), 3);
     }
 
     /// A cut never draws past its budget, whichever half of the pair it lands

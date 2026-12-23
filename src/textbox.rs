@@ -207,18 +207,14 @@ impl TextBox {
     /// Where the character before `idx` starts, with whatever is drawn on top
     /// of it: an accent is not a place a cursor can be.
     fn prev_char_boundary(&self, idx: usize) -> usize {
-        let mut at = idx;
-        for (i, c) in self.text[..idx].char_indices().rev() {
-            // A line break has nothing drawn on it.
-            if c == '\n' && at != idx {
-                break;
-            }
-            at = i;
-            if !joins(c) {
-                break;
-            }
+        // From the start of the line, since what an emoji is joined to is only
+        // known by what is before it.
+        let line = self.line_start(idx);
+        match clusters(&self.text[line..idx]).last() {
+            Some((at, _)) => line + at,
+            // The line break before it, or the start of the text.
+            None => idx.saturating_sub(1),
         }
-        at
     }
 
     fn next_char_boundary(&self, idx: usize) -> usize {
@@ -605,10 +601,14 @@ fn cluster_len(s: &str, c: char) -> usize {
     if c == '\n' {
         return first;
     }
-    s[first..]
-        .char_indices()
-        .find(|(_, c)| !joins(*c))
-        .map_or(s.len(), |(i, _)| first + i)
+    let mut before = c;
+    for (i, c) in s[first..].char_indices() {
+        if !crate::width::joined(c, Some(before)) {
+            return first + i;
+        }
+        before = c;
+    }
+    s.len()
 }
 
 /// `s` a character at a time, each with what is drawn on top of it. Every
@@ -841,6 +841,25 @@ mod tests {
     }
 
     #[test]
+    fn a_joined_emoji_is_moved_over_and_deleted_whole() {
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        for emoji in [
+            family,
+            "\u{1f44b}\u{1f3fd}",
+            "\u{1f937}\u{200d}\u{2640}\u{fe0f}",
+        ] {
+            let text = format!("a{emoji}b");
+            let mut tb = TextBox::new("B".into(), text, false, false, None);
+            tb.move_left();
+            tb.move_left();
+            assert_eq!(tb.cursor, 1, "{emoji}");
+            tb.move_right();
+            tb.backspace();
+            assert_eq!(tb.text, "ab", "{emoji}");
+        }
+    }
+
+    #[test]
     fn up_and_down_visit_every_line_of_one_long_word() {
         let mut tb = TextBox::new("B".into(), "x".repeat(100), true, false, None);
         for want in (0..4).rev() {
@@ -874,6 +893,9 @@ mod tests {
             '\u{301}',
             '\u{200d}',
             '\u{fe0f}',
+            '\u{1f3fd}',
+            '\u{270c}',
+            '\u{2640}',
             '-',
         ];
         let mut seed: u64 = 7;

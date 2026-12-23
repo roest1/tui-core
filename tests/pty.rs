@@ -148,6 +148,10 @@ const CHECKS: &[(&str, Check)] = &[
     ),
     ("a_resize_redraws_the_frame", a_resize_redraws_the_frame),
     (
+        "a_closed_terminal_ends_the_program",
+        a_closed_terminal_ends_the_program,
+    ),
+    (
         "a_taller_window_is_filled_with_rows",
         a_taller_window_is_filled_with_rows,
     ),
@@ -1216,6 +1220,33 @@ fn ctrl_c_stops_the_child_and_not_the_tui() -> Result<(), String> {
     t.wait("the screen to come back", |t| t.shows("plain-0"))
 }
 
+/// A program whose terminal is gone has to end by itself: SIGHUP does not reach
+/// one that ignores it or that is not in the foreground, and crossterm reads a
+/// closed terminal again and again without returning.
+///
+/// The second case is a key cut short, which holds crossterm inside its read. A
+/// check made between keys would pass the first case and miss this one.
+fn a_closed_terminal_ends_the_program() -> Result<(), String> {
+    for (state, typed) in [
+        ("waiting for a key", ""),
+        ("part-way through one", "\x1b[1"),
+    ] {
+        let mut t = Term::open("deaf", 24, 100)?;
+        t.wait("the first frame", |t| t.shows("deaf-0"))?;
+        t.send(typed)?;
+        t.quiet()?;
+        t.master = File::open("/dev/null").map_err(|e| format!("  /dev/null: {e}"))?;
+        let start = Instant::now();
+        while t.alive() {
+            if start.elapsed() > DEADLINE {
+                return Err(format!("  still running without a terminal, {state}"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    Ok(())
+}
+
 /// `Flow::DetachIn` runs the child in the directory it names, whatever
 /// directory this process was started in.
 fn a_detached_child_starts_where_it_is_told() -> Result<(), String> {
@@ -1943,6 +1974,11 @@ fn show(which: &str) {
         "three" => Box::new(ThreePane::new()),
         "portrait" => Box::new(Portrait),
         "album" => Box::new(Album),
+        "deaf" => {
+            // SAFETY: `SIG_IGN` is a valid disposition, and no other thread is running.
+            unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
+            Box::new(Plain::named("deaf"))
+        }
         "long" => Box::new(Plain::named(
             "a-label-that-is-much-longer-than-the-left-column-can-possibly-hold",
         )),

@@ -373,8 +373,14 @@ were; trim them here.
 
   *`Dock::raised` fills the box* with the background part of the way to the foreground
   (`RAISED`), lighter in a dark theme, so it stands over the rows where a border alone is
-  an outline on them. The border's cells are filled too, which leaves half a cell of the
-  surface outside the line.
+  an outline on them. Its line is an eighth of a cell along the OUTER side of the cells a
+  border has (`▔ ▁ ▏ ▕`), and those cells are surface: the room inside the box, for no row
+  more. A box-drawing line is in the middle of its cell, so a surface either stops short of
+  it or runs half a cell past it. The four corners are from Symbols for Legacy Computing
+  (U+1FB7C to U+1FB7F), which WezTerm draws itself (seen 2026-12-23) and a terminal that
+  leaves them to a font without them shows as missing.
+
+  *On a flat screen a box ends on the row above the footer*, which a list leaves blank.
 
   *`enter` is a new line.* A message is as often three lines as one, and without a keyboard
   protocol this never turns on, a terminal sends the same byte for shift-enter as for

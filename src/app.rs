@@ -1100,9 +1100,14 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             std::array::from_fn(|i| spans[i].map(|span| seat(COLUMNS[i], span, &geo, screen_rows)));
         let [side_seat, list_seat, pane_seat] = seats;
         // Each dock is across the bottom of what is its column's own, inside a
-        // card's border, and the two are level: the pane's ends where the
-        // list's does, a row above the footer on a flat screen.
-        let level = u16::try_from(geo.list_h).unwrap_or(u16::MAX);
+        // card's border, and the two are level. On a flat screen that is the
+        // row above the footer, which a list leaves blank and a pane has: a
+        // box ends in a line, and that with a blank row under it was two rows
+        // of nothing where a message could be.
+        let spare = u16::from(geo.card.is_none());
+        let level = u16::try_from(geo.list_h)
+            .unwrap_or(u16::MAX)
+            .saturating_add(spare);
         let berths = COLUMNS.map(|column| {
             let i = column as usize;
             if column == Column::Sidebar {
@@ -1110,7 +1115,11 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             }
             let (dock, docked) = (docks[i].as_ref()?, frame.docks[i].as_ref()?);
             let Rect { x, y, w, h } = seats[i]?.inner;
-            let rows = h.min(level);
+            let own = match column {
+                Column::List => h.saturating_add(spare),
+                _ => h,
+            };
+            let rows = own.min(level);
             crate::dock::berth(dock, docked, (x, x + w), y + rows, rows)
         });
         // A box that grew a line took it from the rows above.

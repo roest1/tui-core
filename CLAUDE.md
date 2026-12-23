@@ -311,6 +311,27 @@ were; trim them here.
   is a second thing to learn, document and keep working. `k` off the top row
   reaches the strip and `h`/`l` move along it. The `Host` footer says so, since
   there is no key to discover.
+- **A column can have a header, and its stops are walked like tabs.** `Screen::header` puts a
+  line above each column where the title was, so a screen names each column in that column
+  and does not have to work out where the divider is. A `HeaderItem::stop` is something
+  `enter` acts on: `k` from a column's first row reaches its header, `h` and `l` go along
+  the stops of every column as one line, `j` comes back down. It is the tab strip's model,
+  for the same reason: a thing reached by direction and `enter` needs no key of its own to
+  learn. A stop is drawn whole or not at all, and one that is not drawn cannot have the keys.
+
+  *`gg` then `k` is the header, whatever came in between.* A screen that reads older rows
+  near the top lists them above the cursor as soon as `gg` lands, so by itself `k` went to
+  one of those, and a long conversation had to be read to its start to reach its header.
+  Any other key in between and `k` is a row again.
+
+  *`0` and `$` are the ends*: the first and last stop on a header, the leftmost and
+  rightmost column anywhere else. With `gg` and `G` any corner is two keys away. They are
+  the framework's, so a screen cannot bind them.
+
+  *`Chrome::Ruled` is flat with a line under the headers*, from edge to edge as under a tab
+  strip, for one row of every column. Without it a flat header is the first line of what
+  is under it, and is read as one of the rows.
+
 - **A program that fails keeps its box until a key.** `Flow::EditPty` closed the box when the
   program ended, whatever it ended with, so a Neovim that could not start was a key that did
   nothing. One that ends with an error before it was given a key, or cannot be started, now

@@ -4,6 +4,9 @@
 //! Replaces cramped single-line footer prompts for longer text such as
 //! repository descriptions, PR titles/bodies, and comments — without ever
 //! detaching out of the TUI to an external shell prompt.
+//!
+//! The text, the caret and the wrapping are also what a box docked under a
+//! column is made of (`crate::dock`), which draws its own border around them.
 
 use std::io::{self, Write};
 
@@ -202,6 +205,102 @@ impl TextBox {
         if row + 1 < lines.len() {
             self.cursor = self.byte_at_visual_col(&lines[row + 1], want_col);
         }
+    }
+
+    /// The line the cursor is on as the text wraps at `inner_w` cells, and how
+    /// many lines there are.
+    pub fn row_of(&self, inner_w: usize) -> (usize, usize) {
+        let lines = self.wrap_lines(inner_w);
+        (self.cursor_visual(&lines).0, lines.len())
+    }
+
+    /// One character along the line as it is drawn, `right` or left. False,
+    /// and nothing moved, at the end of the line that way: where a box that is
+    /// walked through with `h` and `l` is left by them.
+    pub fn step(&mut self, inner_w: usize, right: bool) -> bool {
+        let lines = self.wrap_lines(inner_w);
+        let (row, _) = self.cursor_visual(&lines);
+        let was = self.cursor;
+        if right {
+            self.move_right();
+        } else {
+            self.move_left();
+        }
+        if self.cursor != was && self.cursor_visual(&lines).0 == row {
+            return true;
+        }
+        self.cursor = was;
+        false
+    }
+
+    /// To the start of the line as it is drawn, or to its `end`.
+    pub fn move_edge(&mut self, inner_w: usize, end: bool) {
+        let lines = self.wrap_lines(inner_w);
+        let line = &lines[self.cursor_visual(&lines).0];
+        self.cursor = if end {
+            self.byte_at_visual_col(line, usize::MAX)
+        } else {
+            line.start
+        };
+        self.preferred_col = None;
+    }
+
+    /// To the first line as the text is drawn, or the `last`, in the column
+    /// the cursor is in.
+    pub fn move_to_end(&mut self, inner_w: usize, last: bool) {
+        let lines = self.wrap_lines(inner_w);
+        let (row, col) = self.cursor_visual(&lines);
+        let want_col = *self.preferred_col.get_or_insert(col);
+        let to = if last { lines.len() - 1 } else { 0 };
+        if to != row {
+            self.cursor = self.byte_at_visual_col(&lines[to], want_col);
+        }
+    }
+
+    /// Scroll so that the cursor's line, `row`, is one of the `shown` drawn.
+    pub(crate) fn follow(&mut self, row: usize, shown: usize) {
+        if row < self.scroll {
+            self.scroll = row;
+        } else if row >= self.scroll + shown {
+            self.scroll = row + 1 - shown;
+        }
+    }
+
+    /// One line of the text as it is drawn, and the cells it takes.
+    ///
+    /// `caret` is given for the line the cursor is on: what to send before the
+    /// character it is on and after it. At the end of a line the cursor is on
+    /// a space of its own, where there is `room` for one.
+    pub(crate) fn drawn(
+        &self,
+        line: &VisualLine,
+        caret: Option<(&str, &str)>,
+        room: usize,
+    ) -> (String, usize) {
+        let mut rendered = String::new();
+        let mut used_cells = 0usize;
+        let mut drew_cursor = false;
+        for (rel, cluster) in clusters(&self.text[line.start..line.end]) {
+            let text = if self.masked {
+                "\u{2022}".into()
+            } else {
+                shown(cluster)
+            };
+            let abs = line.start + rel;
+            match caret {
+                Some((on, off)) if (abs..abs + cluster.len()).contains(&self.cursor) => {
+                    rendered.push_str(&format!("{on}{text}{off}"));
+                    drew_cursor = true;
+                }
+                _ => rendered.push_str(&text),
+            }
+            used_cells += self.cells(cluster);
+        }
+        if let Some((on, off)) = caret.filter(|_| !drew_cursor && used_cells < room) {
+            rendered.push_str(&format!("{on} {off}"));
+            used_cells += 1;
+        }
+        (rendered, used_cells)
     }
 
     /// Where the character before `idx` starts, with whatever is drawn on top
@@ -445,11 +544,7 @@ impl TextBox {
 
         let lines = self.wrap_lines(inner_w);
         let (cur_row, _) = self.cursor_visual(&lines);
-        if cur_row < self.scroll {
-            self.scroll = cur_row;
-        } else if cur_row >= self.scroll + vis_lines {
-            self.scroll = cur_row + 1 - vis_lines;
-        }
+        self.follow(cur_row, vis_lines);
 
         const BG: &str = "\x1b[48;5;235m";
         const BORDER: &str = "\x1b[38;5;110m";
@@ -525,32 +620,13 @@ impl TextBox {
         for row_idx in 0..vis_lines {
             let y = (y0 + 2 + row_idx) as u16;
             let line_idx = self.scroll + row_idx;
-            let mut rendered = String::new();
-            let mut used_cells = 0usize;
-
-            if let Some(vl) = lines.get(line_idx) {
-                let at_cursor = line_idx == cur_row;
-                let mut drew_cursor = false;
-                for (rel, cluster) in clusters(&self.text[vl.start..vl.end]) {
-                    let text = if self.masked {
-                        "\u{2022}".into()
-                    } else {
-                        shown(cluster)
-                    };
-                    let abs = vl.start + rel;
-                    if at_cursor && (abs..abs + cluster.len()).contains(&self.cursor) {
-                        rendered.push_str(&format!("\x1b[7m{text}\x1b[27m"));
-                        drew_cursor = true;
-                    } else {
-                        rendered.push_str(&text);
-                    }
-                    used_cells += self.cells(cluster);
+            let (rendered, used_cells) = match lines.get(line_idx) {
+                Some(vl) => {
+                    let caret = (line_idx == cur_row).then_some(BLOCK);
+                    self.drawn(vl, caret, content_cells)
                 }
-                if at_cursor && !drew_cursor && used_cells < content_cells {
-                    rendered.push_str("\x1b[7m \x1b[27m");
-                    used_cells += 1;
-                }
-            }
+                None => Default::default(),
+            };
             let pad = content_cells.saturating_sub(used_cells);
             queue!(
                 out,
@@ -589,6 +665,9 @@ impl TextBox {
         Ok(())
     }
 }
+
+/// The cursor of a box that is being typed in: the cell it is on, reversed.
+pub(crate) const BLOCK: (&str, &str) = ("\x1b[7m", "\x1b[27m");
 
 /// Is `c` drawn on the character before it, with no cell of its own?
 fn joins(c: char) -> bool {

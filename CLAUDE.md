@@ -12,6 +12,8 @@ were; trim them here.
   screen provides), `host` (a screen that is several screens — the tab strip's
   other half), `textbox` (the bordered editor `Flow::Edit` opens), `pty_modal` (a real program, such as Neovim, in a
   bordered box over the screen, for `Flow::EditPty`), `width` (how many CELLS a string occupies), `app` (the loop),
+  `dock` (the box under a column that `Screen::dock` asks
+  for), `edge` (the line and surface of a box, and the rounded button `pill` makes),
   `glide` (rows changing places), `image` (pictures, by kitty's graphics protocol, in the pane and on rows), `canvas` (a
   pane another program draws into), `filter` (what
   `/` narrows a list to), `command` (the command behind a screen, in a box in the corner), `footer` (the footer of a screen that names its keys one by one), `probe` (asks the terminal for its cell size, its colors,
@@ -348,6 +350,68 @@ were; trim them here.
   *`Chrome::Ruled` is flat with a line under the headers*, from edge to edge as under a tab
   strip, for one row of every column. Without it a flat header is the first line of what
   is under it, and is read as one of the rows.
+
+- **A column can have a box to write in under it, and the framework owns what is written.**
+  `Screen::dock` puts a text box across the bottom of the list or the pane, and the column's
+  own rows end where it begins: `app::above` is the one place that says so. The box has the
+  bottom of the column's cells (`app::seat`). The text and the caret are the loop's, one of each to a `Dock::key`. The screen says what the box opens on
+  when the key is new, is told every change (`DockEvent::Changed`) and so keeps the draft
+  without ever handing it back. A screen that returned the text on every frame would be a
+  second owner of it with no caret, and one of the two copies would be wrong after each key.
+  What the screen wants changed it asks for (`Screen::dock_edit`): an emoji at the caret,
+  nothing left after a send.
+
+  *A column at its end stays at its end while the keys are in its box* (`app::followed`).
+  A list scrolls for its cursor, and the cursor is on the message that was last when the
+  keys went down to the box, so the answer to what was sent from it came in behind it. The
+  cursor goes on to what came after, by `Row::moves_as`, and only then: with the keys in the
+  list the next one is about the row under the cursor, and a reaction meant for one message
+  would land on another. Rows without an identity are left where they are.
+
+  *`Dock::raised` fills the box* with the background part of the way to the foreground
+  (`app::RAISED`), lighter in a dark theme, so it stands over the rows where a border
+  alone is an outline on them. The surface ends at the line exactly, which a border drawn
+  through the middle of its cells cannot do: filled with the box, half a cell of the
+  surface is outside the line, and filled between the lines only, the gap is the screen's.
+  So the line is block elements on the edges of cells (`edge::RAISED`): the inner quarter
+  of the border's cell down each side, and the outer eighth of a row of the surface across
+  the top and bottom, which come out one thickness because a cell is twice as tall as
+  wide. Rejected (Riley, 2026-12-23): the filled border, for the band outside the line,
+  and an eighth on every side, a hair down the sides and a bar across. The left side is
+  U+1FB87 from Symbols for Legacy Computing, which WezTerm draws itself (seen 2026-12-23).
+
+  *Where the terminal draws pictures in text the whole line is pictures* (`edge::Pictured`).
+  A rounded corner is three colors in a cell too, the screen outside the curve, the line
+  and the surface inside, and a picture has them. Each corner is two cells of text
+  (`image::tiles`) and each side one cell repeated, drawn here pixel by pixel and sent as
+  a PNG `image::png` writes, so a piece is erased and redrawn with its row like any other
+  text. The sides are pictures as well as the corners because glyphs do not keep one
+  thickness: at a cell 10 pixels wide WezTerm draws a quarter block from the right as 2
+  pixels and from the left as 3 (seen 2026-12-23), and the corners made the step plain. A
+  picture's line is an eighth of the cell's height on every side. A terminal without
+  pictures in text has the glyphs and square corners.
+
+  *`pill` is a button with rounded ends*, two pictures of one cell each made the same way.
+  It is as wide without pictures, where its ends are square, so a toolbar is laid out once.
+
+  *A faint line parts the text from the toolbar* where the column has `dock::RULED_FROM`
+  rows. In a shorter one the row it takes is worth more to the messages over the box.
+
+  *`enter` is a new line.* A message is as often three lines as one, and without a keyboard
+  protocol this never turns on, a terminal sends the same byte for shift-enter as for
+  enter, so one of the two had to be reached another way. Sending is `enter` on a stop of
+  the toolbar, where `j` from the last line lands, and has no key of its own (Riley,
+  2026-12-23): a chord that does what two keys already do is one more thing to learn.
+
+  *There is no vim in it.* With nobody typing, the box has the keys everything else has:
+  `h j k l` move the caret and leave at the edges of the text, `gg G 0 $` are its ends, `i`
+  or `enter` types and `esc` stops. A second set of motions (`w`, `b`, `dd`) would be a
+  second thing to learn and to keep working, and whoever wants an editor has one: a stop
+  that answers `Flow::EditPty`. `j` past the last row comes in NOT typing, or a `j` held
+  down would write `jjjj`.
+
+  *An `alt` chord is never text*, in a dock or in any field: while typing it is told to the
+  screen (`DockEvent::Key`), so a shortcut for an emoji works in the middle of a sentence.
 
 - **A program that fails keeps its box until a key.** `Flow::EditPty` closed the box when the
   program ended, whatever it ended with, so a Neovim that could not start was a key that did

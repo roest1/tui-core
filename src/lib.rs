@@ -14,6 +14,8 @@ pub mod app;
 pub mod canvas;
 mod columns;
 mod command;
+mod dock;
+mod edge;
 pub mod filter;
 mod footer;
 mod glide;
@@ -52,9 +54,10 @@ pub(crate) fn set_term_info(info: probe::TermInfo) {
 
 pub use canvas::{Canvas, Paint};
 pub use command::CommandLine;
+pub use edge::pill;
 pub use host::Host;
 pub use nav::Action;
 pub use screen::{
-    Chrome, Column, Flow, FooterItem, Header, HeaderItem, Image, Pane, Row, Screen, Split, Tabs,
-    Tick,
+    Chrome, Column, Dock, DockEdit, DockEvent, Flow, FooterItem, Header, HeaderItem, Image, Pane,
+    Row, Screen, Split, Tabs, Tick,
 };

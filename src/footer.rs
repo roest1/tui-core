@@ -225,11 +225,22 @@ fn line(items: &[FooterItem], tones: &Tones) -> String {
     out
 }
 
+/// The cells kept clear at each end of a row of items. One more than a footer
+/// of one string keeps: the strip is drawn to the edge of the window, and in
+/// a terminal with no padding of its own the window's rounded corner cuts
+/// into the first cell (Riley, 2026-12-23).
+pub(crate) const MARGIN: u16 = 2;
+
+/// The cells of items on a row `cols` wide, with `MARGIN` clear at each end.
+pub(crate) fn cells(cols: u16) -> usize {
+    cols.saturating_sub(2 * MARGIN).max(1).into()
+}
+
 /// Draw `lines` from row `top` down, one a row, on `rows` rows of the surface
 /// that are `cols` wide from the left edge of the window.
 ///
 /// Every one of those cells gets the surface, with a line on it or not, and a
-/// line keeps a cell clear on each side as the footer of one string does.
+/// line keeps `MARGIN` cells clear at each end.
 /// `lines` are fitted already (`alone`, `beside`); one that is not is cut.
 /// `strip` is `Screen::footer_strip`.
 pub(crate) fn draw(
@@ -244,14 +255,14 @@ pub(crate) fn draw(
     let tones = Tones::of(info.fg, info.bg, strip);
     for i in 0..rows {
         let y = top + i;
-        let text = lines.get(usize::from(i)).map_or(String::new(), |l| {
-            truncate(&line(l, &tones), cols.saturating_sub(2).into())
-        });
+        let text = lines
+            .get(usize::from(i))
+            .map_or(String::new(), |l| truncate(&line(l, &tones), cells(cols)));
         queue!(
             out,
             cursor::MoveTo(0, y),
             style::Print(format!("{}{}", tones.surface, " ".repeat(cols.into()))),
-            cursor::MoveTo(1, y),
+            cursor::MoveTo(MARGIN, y),
             style::Print(format!("{text}\x1b[0m"))
         )?;
     }

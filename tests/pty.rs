@@ -2516,7 +2516,8 @@ fn a_footer_of_items_is_a_strip_across_the_window() -> Result<(), String> {
     t.wait("the strip beside the box", |t| {
         let lined = |row| t.line(row).chars().nth(59) == Some('\u{2502}');
         t.shows("$ make")
-            && t.line(22).starts_with(" enter open")
+            // Two cells in from the edge the strip is drawn to.
+            && t.line(22).starts_with("  enter open")
             && t.line(23).contains("ctrl-c quit")
             && (22..24).all(|row| lined(row) && strip(t, row, 59))
     })

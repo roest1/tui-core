@@ -127,7 +127,8 @@ were; trim them here.
   five with `…`, it was agreed to by somebody who had not read the end of it.
 - **A key in the footer is one the screen named, never a word cut out of its string.**
   `Screen::footer_items` is for a screen that wants its keys bright and what they do quiet,
-  on a strip that is black in a dark theme (`app::shade`), and one that names none is drawn as it
+  on a strip that is black in a dark theme (`app::shade`), two cells in from each end of it
+  (`footer::MARGIN`), and one that names none is drawn as it
   always was, to the byte. The first word of each piece of a footer string is a key in
   `enter open` and is not in `could not send`, so the string is never taken apart. The
   framework's own keys are items too (`framework_keys`, `region_keys`), drawn like the

@@ -1066,7 +1066,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 }
             }
             (Said::Items(lines), Some(size)) => {
-                let cells = Foot::text_cells(Foot::room(size, cols));
+                let cells = crate::footer::cells(Foot::room(size, cols));
                 let lines = crate::footer::beside(&lines, &own_keys, cells);
                 (
                     Foot::by_the_box(rows_of(&lines), size, cols),
@@ -1074,7 +1074,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 )
             }
             (Said::Items(lines), None) => {
-                let lines = crate::footer::alone(&lines, &own_keys, Foot::text_cells(cols));
+                let lines = crate::footer::alone(&lines, &own_keys, crate::footer::cells(cols));
                 (Foot::of(rows_of(&lines), cols), Shown::Items(lines))
             }
         };

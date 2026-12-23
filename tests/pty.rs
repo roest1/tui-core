@@ -78,6 +78,10 @@ type Check = fn() -> Result<(), String>;
 
 const CHECKS: &[(&str, Check)] = &[
     (
+        "a_program_that_fails_says_why_until_a_key",
+        a_program_that_fails_says_why_until_a_key,
+    ),
+    (
         "the_band_is_on_the_row_under_the_cursor",
         the_band_is_on_the_row_under_the_cursor,
     ),
@@ -325,6 +329,23 @@ fn three_pane_collapses_in_two_stages_and_esc_closes_pane() -> Result<(), String
     t.wait("esc closes the thread drawer", |t| {
         t.shows("side-chan") && t.shows("chat-msg") && !t.shows("thread-reply")
     })
+}
+
+fn a_program_that_fails_says_why_until_a_key() -> Result<(), String> {
+    for (key, why) in [("f", "no such tool"), ("n", "no-such-program-here")] {
+        let mut t = Term::open("three", 24, 100)?;
+        t.wait("the list", |t| t.shows("chat-msg"))?;
+        t.send(key)?;
+        t.wait("what it said, and how to leave", |t| {
+            t.shows(why) && t.shows("any key closes")
+        })?;
+        t.send("x")?;
+        t.wait("the box is gone", |t| !t.shows(why) && t.shows("chat-msg"))?;
+        // And the keys are the list's again.
+        t.send("i")?;
+        t.wait("another opens", |t| t.shows("inside-modal"))?;
+    }
+    Ok(())
 }
 
 fn a_sidebar_cursor_follows_its_row_id() -> Result<(), String> {
@@ -2918,6 +2939,17 @@ impl Screen for ThreePane {
                     self.tmp.display().to_string(),
                 ],
                 result_path: Some(self.tmp.clone()),
+            };
+        }
+        if let Action::Key(key @ ('f' | 'n')) = action {
+            let fails = ["sh", "-c", "echo 'no such tool' >&2; exit 1"];
+            return Flow::EditPty {
+                title: "Fails".into(),
+                argv: match key {
+                    'f' => fails.map(String::from).into(),
+                    _ => vec!["no-such-program-here".into()],
+                },
+                result_path: None,
             };
         }
         if action == Action::Key('u') {

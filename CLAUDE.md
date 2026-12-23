@@ -311,6 +311,12 @@ were; trim them here.
   is a second thing to learn, document and keep working. `k` off the top row
   reaches the strip and `h`/`l` move along it. The `Host` footer says so, since
   there is no key to discover.
+- **A program that fails keeps its box until a key.** `Flow::EditPty` closed the box when the
+  program ended, whatever it ended with, so a Neovim that could not start was a key that did
+  nothing. One that ends with an error before it was given a key, or cannot be started, now
+  leaves what it said on the screen (`pty_modal::State`). After a key an error is an answer:
+  `:cq` closes it, as before.
+
 - **`Split::SidebarListPane` is a sidebar, the list and a pane, and gives them up from the
   left.** `<` hides the sidebar, then the list, and `>` brings them back one at a time. A
   window too narrow for three drops the sidebar by itself. A key in the pane goes to

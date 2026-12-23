@@ -260,7 +260,10 @@ impl VtScreen {
                     self.csi_buf.clear();
                     self.state = ParseState::Csi;
                 }
-                b']' => self.state = ParseState::Osc,
+                b']' => {
+                    self.csi_buf.clear();
+                    self.state = ParseState::Osc;
+                }
                 b'P' | b'_' | b'^' | b'X' => self.state = ParseState::StringSkip,
                 b'(' | b')' | b'*' | b'+' | b'#' | b' ' => {
                     self.state = ParseState::EscIntermediate;
@@ -316,12 +319,17 @@ impl VtScreen {
                 }
             }
             ParseState::Osc => match b {
-                0x07 => self.state = ParseState::Ground,
+                0x07 => {
+                    self.asked();
+                    self.state = ParseState::Ground;
+                }
                 0x1b => self.state = ParseState::OscEsc,
+                _ if self.csi_buf.len() < 128 => self.csi_buf.push(b),
                 _ => {}
             },
             ParseState::OscEsc => {
                 self.state = if b == b'\\' {
+                    self.asked();
                     ParseState::Ground
                 } else {
                     ParseState::Osc
@@ -615,6 +623,20 @@ impl VtScreen {
         }
     }
 
+    /// Answer a program that asks for a color of the terminal, in the string
+    /// that just ended. Neovim asks what is behind it to choose between a light
+    /// and a dark theme, and waits: unanswered, it opens late and says so.
+    fn asked(&mut self) {
+        let info = crate::term_info();
+        let (which, [r, g, b]) = match self.csi_buf.as_slice() {
+            b"10;?" => (10, info.fg),
+            b"11;?" => (11, info.bg),
+            _ => return,
+        };
+        let answer = format!("\x1b]{which};rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}\x1b\\");
+        self.replies.extend_from_slice(answer.as_bytes());
+    }
+
     fn handle_private_csi(&mut self, params: &str, final_byte: u8) {
         let on = match final_byte {
             b'h' => true,
@@ -768,8 +790,9 @@ impl VtScreen {
 /// Interactive child process hosted on a PTY inside a centered bordered modal.
 pub(crate) struct PtyModal {
     title: String,
+    /// Not a descriptor, -1, when the program was never started.
     master_fd: RawFd,
-    child: Child,
+    child: Option<Child>,
     result_path: Option<PathBuf>,
     screen: VtScreen,
     exited: Option<bool>,
@@ -777,6 +800,23 @@ pub(crate) struct PtyModal {
     /// paste outruns a program that is slow to read. Waiting for it here would
     /// freeze the loop that also has to read what the program prints.
     unsent: VecDeque<u8>,
+    state: State,
+}
+
+/// How far a program has got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    /// Running, and given nothing from the keyboard yet.
+    Untouched,
+    /// Running, and a key has gone to it. An error it ends with is then an
+    /// answer: `:cq` in Neovim is how a person says never mind.
+    Used,
+    /// Ended with an error before it was given a key, or never started. What
+    /// it said is left on the screen until a key is pressed: closed at once,
+    /// the box is not seen and the key that opened it looks broken.
+    Failed,
+    /// A key was pressed after that.
+    Dismissed,
 }
 
 impl PtyModal {
@@ -886,12 +926,37 @@ impl PtyModal {
         Ok(Self {
             title,
             master_fd: master,
-            child,
+            child: Some(child),
             result_path,
             screen: VtScreen::new(inner_w, inner_h),
             exited: None,
             unsent: VecDeque::new(),
+            state: State::Untouched,
         })
+    }
+
+    /// The box of a program that could not be started, with `why` in it.
+    pub fn not_started(title: String, why: &str, cols: u16, rows: u16) -> Self {
+        let (_, _, box_w, box_h) = Self::modal_rect(cols, rows);
+        let mut screen = VtScreen::new(box_w.saturating_sub(2), box_h.saturating_sub(2));
+        screen.feed(why.as_bytes());
+        screen.cursor_visible = false;
+        Self {
+            title,
+            master_fd: -1,
+            child: None,
+            result_path: None,
+            screen,
+            exited: Some(false),
+            unsent: VecDeque::new(),
+            state: State::Failed,
+        }
+    }
+
+    /// Whether the program is gone and the box is there only to be read.
+    /// There is nothing to wait for from it but a key.
+    pub fn failed(&self) -> bool {
+        self.state == State::Failed
     }
 
     pub fn fd(&self) -> RawFd {
@@ -909,15 +974,25 @@ impl PtyModal {
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
+        // A program that has ended has no process group, and its number may be
+        // another's by now.
+        let Some(child) = self.child.as_ref().filter(|_| self.exited.is_none()) else {
+            return;
+        };
         unsafe {
             libc::ioctl(self.master_fd, libc::TIOCSWINSZ as _, &ws);
-            libc::kill(-(self.child.id() as libc::pid_t), libc::SIGWINCH);
+            libc::kill(-(child.id() as libc::pid_t), libc::SIGWINCH);
         }
     }
 
     /// Drain pending PTY output and check whether the child has exited.
     /// Returns `Some(answer)` once the child terminates, or `None` while running.
     pub fn poll_io(&mut self) -> Option<Option<String>> {
+        match self.state {
+            State::Failed => return None,
+            State::Dismissed => return Some(None),
+            State::Untouched | State::Used => {}
+        }
         let mut buf = [0u8; 8192];
         let mut saw_eof = false;
         loop {
@@ -949,11 +1024,11 @@ impl PtyModal {
         }
         self.flush();
 
-        if self.exited.is_none() {
-            match self.child.try_wait() {
+        if let (None, Some(child)) = (self.exited, self.child.as_mut()) {
+            match child.try_wait() {
                 Ok(Some(status)) => self.exited = Some(status.success()),
                 Ok(None) if saw_eof => {
-                    if let Ok(status) = self.child.wait() {
+                    if let Ok(status) = child.wait() {
                         self.exited = Some(status.success());
                     }
                 }
@@ -963,6 +1038,11 @@ impl PtyModal {
 
         let success = self.exited?;
         if !success {
+            if self.state == State::Untouched {
+                self.state = State::Failed;
+                self.screen.cursor_visible = false;
+                return None;
+            }
             return Some(None);
         }
         match &self.result_path {
@@ -975,6 +1055,10 @@ impl PtyModal {
     }
 
     pub fn send_key(&mut self, ev: KeyEvent) {
+        self.state = match self.state {
+            State::Failed | State::Dismissed => State::Dismissed,
+            State::Untouched | State::Used => State::Used,
+        };
         if let Some(bytes) = encode_key(ev, self.screen.app_cursor) {
             self.queue(&bytes);
             self.flush();
@@ -982,6 +1066,10 @@ impl PtyModal {
     }
 
     pub fn send_paste(&mut self, text: &str) {
+        if self.failed() {
+            return;
+        }
+        self.state = State::Used;
         if self.screen.bracketed_paste {
             self.queue(b"\x1b[200~");
             self.queue(text.as_bytes());
@@ -1093,7 +1181,10 @@ impl PtyModal {
         }
 
         // Bottom border with hint
-        let hint = " :wq save \u{b7} :q! cancel ";
+        let hint = match self.failed() {
+            true => " it ended with an error \u{b7} any key closes ",
+            false => " :wq save \u{b7} :q! cancel ",
+        };
         let hint_w = width(hint);
         let (left_fill, shown_hint) = if inner_w >= hint_w + 2 {
             (inner_w - hint_w - 1, hint)
@@ -1119,12 +1210,14 @@ impl PtyModal {
 
 impl Drop for PtyModal {
     fn drop(&mut self) {
-        if self.exited.is_none() {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+        if let (None, Some(child)) = (self.exited, self.child.as_mut()) {
+            let _ = child.kill();
+            let _ = child.wait();
         }
-        unsafe {
-            libc::close(self.master_fd);
+        if self.master_fd >= 0 {
+            unsafe {
+                libc::close(self.master_fd);
+            }
         }
     }
 }
@@ -1270,6 +1363,19 @@ mod tests {
         assert_eq!(vt.row_text(2), "ccc");
         vt.feed(b"\x1b[6n");
         assert_eq!(vt.replies, b"\x1b[3;4R");
+    }
+
+    #[test]
+    fn a_program_that_asks_for_the_background_is_told() {
+        let [r, g, b] = crate::term_info().bg;
+        let want = format!("\x1b]11;rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}\x1b\\");
+        // Ended either way a string can be, and after a title, which is not
+        // a question.
+        for ask in ["\x1b]11;?\x07", "\x1b]0;a title\x07\x1b]11;?\x1b\\"] {
+            let mut vt = VtScreen::new(20, 4);
+            vt.feed(ask.as_bytes());
+            assert_eq!(String::from_utf8_lossy(&vt.replies), want);
+        }
     }
 
     #[test]

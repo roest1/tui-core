@@ -7,7 +7,7 @@ were; trim them here.
 
 ## Layout
 
-- `src/` — the framework. `term` (raw mode, alt screen, restore-on-panic),
+- `src/` — the framework. `term` (raw mode, alt screen, restore-on-panic, exit when the terminal closes),
   `nav` (the keymap), `columns` (how the width is divided, and what `<` and `>` do to it), `reticle` (the animated brackets), `screen` (what a
   screen provides), `host` (a screen that is several screens — the tab strip's
   other half), `textbox` (the bordered editor `Flow::Edit` opens), `pty_modal` (a real program, such as Neovim, in a

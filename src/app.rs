@@ -33,11 +33,13 @@ use crate::canvas::Region;
 pub use crate::columns::list_label_cells;
 use crate::columns::{badges_width, crowded, dropped, is_dropped, Columns, Room};
 use crate::command::Bar;
+use crate::dock::{At, Berth, Docked, Look, Tool, Typed, Walked};
 use crate::filter::Place;
 use crate::glide::{Glide, Lift, Places};
 use crate::nav::{Action, Keymap};
 use crate::pty_modal::PtyModal;
 use crate::reticle::Reticle;
+use crate::screen::DockEvent;
 use crate::screen::{
     Column, Flow, FooterItem, Header, HeaderItem, Pane, Row, Screen, Split, Tabs, Tick,
 };
@@ -140,6 +142,10 @@ struct Frame {
     /// The stop the cursor is on while a header has the keys, as
     /// `HeaderItem::stop` counts them.
     stop: usize,
+    /// The text of the box under each column that has one (`Screen::dock`),
+    /// by `Column as usize`. Here and not with the screen, because the caret
+    /// is in it and the screen is never told where that is.
+    docks: [Option<Docked>; 3],
 }
 
 impl Frame {
@@ -167,6 +173,7 @@ impl Frame {
             glide: None,
             carried: false,
             stop: 0,
+            docks: [None, None, None],
         }
     }
 
@@ -210,7 +217,8 @@ impl Frame {
         let now = places(rows, &vis);
         // Someone reading the pane is reading about ONE row, wherever the list
         // has put it.
-        if self.focus == Focus::Pane {
+        // Or writing under it: what is written is about that row too.
+        if matches!(self.focus, Focus::Pane | Focus::Dock(Column::Pane, _)) {
             if let Some(at) = now.iter().position(|&id| id == Some(had)) {
                 self.sel = at;
                 self.reticle = Reticle::new(at);
@@ -466,6 +474,9 @@ enum Focus {
     /// The line above a column, on one of its stops (`Frame::stop`). `h`/`l`
     /// go along the stops of every column, `j` drops into this one.
     Header(Column),
+    /// The box under a column (`Screen::dock`), and where in it. `j` past the
+    /// column's last row comes in on the text, and `k` goes back.
+    Dock(Column, At),
 }
 
 impl Focus {
@@ -478,6 +489,7 @@ impl Focus {
             Focus::List => Some(Column::List),
             Focus::Pane => Some(Column::Pane),
             Focus::Header(column) => Some(column),
+            Focus::Dock(column, _) => Some(column),
         }
     }
 
@@ -690,6 +702,12 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
     // divided between it and the footer when last drawn.
     let mut bar = Bar::default();
     let mut drawn_foot: Option<Foot> = None;
+    // Where each column's dock was when it was last drawn.
+    let mut berthed: [Option<Berth>; 3] = [None; 3];
+    // What the screen answered when it was told that a dock's text changed
+    // with no key pressed: an edit of its own, or a paste. Acted on where a
+    // key's answer is.
+    let mut told: Option<Flow> = None;
 
     loop {
         let depth = stack.len();
@@ -829,6 +847,40 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             if !there {
                 frame.focus = Focus::List;
             } else if stops == 0 {
+                frame.focus = Focus::under(column);
+            }
+        }
+        // The box under each column, and the text held for it. A change the
+        // screen wants made to that is made before anything is measured: the
+        // box is as tall as its text.
+        let docks = COLUMNS.map(|column| match column {
+            Column::Sidebar => None,
+            column => frame.screen.dock(column),
+        });
+        for (i, dock) in docks.iter().enumerate() {
+            Docked::hold(&mut frame.docks[i], dock.as_ref());
+            let Some(docked) = frame.docks[i].as_mut() else {
+                continue;
+            };
+            // One answer at a time is waiting to be acted on, and under a
+            // program that has the whole keyboard none would be.
+            if told.is_none() && pasted.is_empty() && frame.pty_modal.is_none() {
+                if let Some(edit) = frame.screen.dock_edit(COLUMNS[i]) {
+                    told = Some(frame.screen.on_dock(COLUMNS[i], docked.edit(edit)));
+                }
+            }
+        }
+        // A dock with the keys is on the screen, as a header is. One the
+        // screen no longer has gives them to the column it was under.
+        if let Focus::Dock(column, _) = frame.focus {
+            let there = match column {
+                Column::Sidebar => sided,
+                Column::List => true,
+                Column::Pane => paned,
+            };
+            if !there {
+                frame.focus = Focus::List;
+            } else if docks[column as usize].is_none() {
                 frame.focus = Focus::under(column);
             }
         }
@@ -976,7 +1028,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             (frame.focus != Focus::Pane).then_some(vec![narrower])
         };
         bar.show(frame.screen.command());
-        let own_keys = if frame.edit.is_some() {
+        let writing = matches!(frame.focus, Focus::Dock(_, At::Typing));
+        let own_keys = if frame.edit.is_some() || writing {
             Vec::new()
         } else {
             framework_keys(frame.filter.is_empty(), bar.key(), resize, depth)
@@ -1025,6 +1078,36 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             geo
         };
         let list_h = geo.list_h;
+        // Each dock is across the bottom of its column, and the two are level:
+        // the pane's ends where the list's does, a row above the footer.
+        let berths = COLUMNS.map(|column| {
+            let span = match column {
+                Column::Sidebar => None,
+                Column::List => columns.list_span(&split, cols),
+                Column::Pane => columns.pane_span(&split, cols),
+            };
+            let i = column as usize;
+            let (dock, docked) = (docks[i].as_ref()?, frame.docks[i].as_ref()?);
+            let rows = list_h as u16;
+            crate::dock::berth(dock, docked, span?, geo.header_h + rows, rows)
+        });
+        // A box that grew a line took it from the rows above.
+        if berthed != berths {
+            berthed = berths;
+            pane_dirty = true;
+        }
+        // The window has no room for the box the keys were in.
+        if let Focus::Dock(column, _) = frame.focus {
+            if berths[column as usize].is_none() {
+                frame.focus = Focus::under(column);
+                pane_dirty = true;
+            }
+        }
+        let list_h = usize::from(above(
+            berths[Column::List as usize].as_ref(),
+            geo.header_h,
+            list_h as u16,
+        ));
         // What the cursor is on: its row, or every row of its block.
         let held = if stepping {
             item(&rows, &vis, frame.sel)
@@ -1033,14 +1116,14 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         };
         frame.top = filled(&rows, &vis, frame.top, held, list_h);
         let side_held = (frame.side_sel, frame.side_sel);
-        frame.side_top = filled(&side, &svis, frame.side_top, side_held, list_h);
+        frame.side_top = filled(&side, &svis, frame.side_top, side_held, geo.list_h);
 
         // Keep each cursor on screen.
         if std::mem::take(&mut frame.sent) {
             frame.top = landed(frame.top, held.0, list_h, vis.len());
         }
         frame.top = kept(&rows, &vis, frame.top, held, list_h);
-        frame.side_top = scrolled(frame.side_top, frame.side_sel, list_h);
+        frame.side_top = scrolled(frame.side_top, frame.side_sel, geo.list_h);
 
         let dividers = columns.dividers();
         let side_span = columns.sidebar_span(&split, cols);
@@ -1098,8 +1181,41 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             }
         }
 
+        // A toolbar is placed as a header is, and what is drawn of it is what
+        // can be reached.
+        let tools: [Vec<Tool>; 3] = std::array::from_fn(|i| {
+            let (Some(dock), Some(span), Some(_)) = (&docks[i], spans[i], berths[i]) else {
+                return Vec::new();
+            };
+            let (x0, x1, margin) = crate::dock::tools_span(span);
+            let placed = place(&dock.tools, x0, x1, margin).into_iter();
+            placed
+                .map(|p| Tool {
+                    x: p.x,
+                    text: p.text,
+                    cells: p.cells,
+                    stop: p.stop,
+                })
+                .collect()
+        });
+        if let Focus::Dock(column, At::Tools) = frame.focus {
+            let i = column as usize;
+            let reach = crate::dock::stops(&tools[i]);
+            if let Some(docked) = frame.docks[i].as_mut() {
+                match reach.iter().min_by_key(|stop| stop.abs_diff(docked.stop)) {
+                    Some(&stop) => docked.stop = stop,
+                    // The window has no room for any of them.
+                    None => {
+                        frame.focus = Focus::Dock(column, At::Text);
+                        pane_dirty = true;
+                    }
+                }
+            }
+        }
+
         if pane_dirty {
             let ph = screen_rows.saturating_sub(geo.header_h + geo.footer_h);
+            let ph = above(berths[Column::Pane as usize].as_ref(), geo.header_h, ph);
             // Built BEFORE the frame is cleared only when there is one -- a
             // `Full` or `Sidebar` screen is never asked for a pane at all, so
             // it does not have to implement one it would never draw.
@@ -1198,7 +1314,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     stepping: false,
                 },
                 geo.header_h,
-                list_h,
+                geo.list_h,
                 &mut painted,
             )?;
         }
@@ -1244,7 +1360,29 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 &mut painted,
             )?;
         }
-        let typing = frame.edit.is_some() || boxed;
+        for (i, berth) in berths.iter().enumerate() {
+            let (Some(berth), Some(dock), Some(docked)) =
+                (berth, &docks[i], frame.docks[i].as_mut())
+            else {
+                continue;
+            };
+            let look = Look {
+                at: match frame.focus {
+                    Focus::Dock(column, at) if column == COLUMNS[i] => Some(at),
+                    _ => None,
+                },
+                lit: BAR_KEYS,
+                dim: BAR,
+            };
+            // Through `painted` like the rows above it, so a key typed in the
+            // box sends the line it changed and no other.
+            let lines = docked.rows(dock, berth, &tools[i], &look)?;
+            for (n, line) in lines.into_iter().enumerate() {
+                send(&mut buf, &mut painted, (berth.x, berth.y + n as u16), line)?;
+            }
+        }
+        let typing =
+            frame.edit.is_some() || boxed || matches!(frame.focus, Focus::Dock(_, At::Typing));
         match &shown {
             Shown::Text(foot, own_keys) => draw_footer(
                 &mut buf,
@@ -1350,8 +1488,9 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 let fd = canvas_at.and(frame.screen.canvas()).and_then(|c| c.fd());
                 fd.map(|fd| (fd, libc::POLLIN))
             });
-        // Nothing is waited for while some of a paste is left to type.
-        let ev = if !pasted.is_empty() {
+        // Nothing is waited for while some of a paste is left to type, or an
+        // answer about a dock is still to be acted on.
+        let ev = if !pasted.is_empty() || told.is_some() {
             None
         } else if wait(timeout, also_fd)? {
             Some(event::read()?)
@@ -1401,10 +1540,23 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 pasted.extend(line.chars().filter(|c| !c.is_control()).take(PASTE_MAX));
                 pasted.pop_front().map(Action::Type)
             }
+            // Into a dock that is being typed in, whole: its line breaks are
+            // lines there.
+            Some(Event::Paste(text)) if matches!(frame.focus, Focus::Dock(_, At::Typing)) => {
+                if let Focus::Dock(column, _) = frame.focus {
+                    if let Some(docked) = frame.docks[column as usize].as_mut() {
+                        told = Some(frame.screen.on_dock(column, docked.paste(&text)));
+                    }
+                }
+                None
+            }
             _ => pasted.pop_front().map(Action::Type),
         };
 
         let mut outcome = Outcome::Nothing;
+        if let Some(flow) = told.take() {
+            outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+        }
         if let Some(action) = action {
             bar.pressed();
             let before = frame.sel;
@@ -1531,11 +1683,29 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 let at = frame.sel.min(vis.len().saturating_sub(1));
                 frame.sel = first_selectable(&rows, &vis, at, -1);
                 pane_dirty = true;
+            } else if let Focus::Dock(column, At::Typing) = frame.focus {
+                // A dock that is being typed in has every key, as the box over
+                // the screen does. The screen is told what the text became.
+                let i = column as usize;
+                let wrap = berths[i].map_or(0, |berth| berth.wrap());
+                let typed = frame.docks[i].as_mut().map(|d| d.typed(action, wrap));
+                match typed {
+                    Some(Typed::Nothing) => {}
+                    Some(Typed::Quit) => return Ok(()),
+                    Some(Typed::Stop) | None => frame.focus = Focus::Dock(column, At::Text),
+                    Some(Typed::Tell(event)) => {
+                        let flow = frame.screen.on_dock(column, event);
+                        outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                    }
+                }
             } else {
                 // `<` and `>` are about a column, and a header goes with its
-                // own: from above it they do what they do from inside it.
-                if let (Action::Narrower | Action::Wider, Focus::Header(column)) =
-                    (action, frame.focus)
+                // own: from above it they do what they do from inside it. So
+                // does a dock, from under it.
+                if let (
+                    Action::Narrower | Action::Wider,
+                    Focus::Header(column) | Focus::Dock(column, _),
+                ) = (action, frame.focus)
                 {
                     frame.focus = Focus::under(column);
                 }
@@ -1545,8 +1715,13 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     // A pane with the window to itself looks like a screen on
                     // top of the list, so the keys that leave a screen go back
                     // to the list and not past it.
+                    //
+                    // From the box under such a pane `-` is the same. `esc`
+                    // there has the box to leave first.
                     Action::Back | Action::Cancel
-                        if frame.focus == Focus::Pane
+                        if (frame.focus == Focus::Pane
+                            || (action == Action::Back
+                                && matches!(frame.focus, Focus::Dock(Column::Pane, _))))
                             && !three_pane
                             && !columns.left()
                             && (action == Action::Back || frame.filter.is_empty()) =>
@@ -1592,6 +1767,42 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     Action::Back => {
                         if depth > 1 {
                             outcome = Outcome::Pop;
+                        }
+                    }
+                    // ── In a dock the keys that move are the caret's, or go
+                    // along its toolbar, and the edges of the text are its
+                    // doors: up to the column, across to the one beside it,
+                    // down to the toolbar ──
+                    _ if matches!(frame.focus, Focus::Dock(_, at) if crate::dock::walks(at, action)) =>
+                    {
+                        let Focus::Dock(column, at) = frame.focus else {
+                            unreachable!("the arm is guarded on it");
+                        };
+                        let i = column as usize;
+                        let wrap = berths[i].map_or(0, |berth| berth.wrap());
+                        let reach = crate::dock::stops(&tools[i]);
+                        let walked = match frame.docks[i].as_mut() {
+                            Some(docked) => docked.walked(at, action, wrap, &reach),
+                            None => Walked::Up,
+                        };
+                        match walked {
+                            Walked::Stayed => {}
+                            Walked::Up => frame.focus = Focus::under(column),
+                            Walked::Text => frame.focus = Focus::Dock(column, At::Text),
+                            Walked::Typing => frame.focus = Focus::Dock(column, At::Typing),
+                            Walked::Tools => frame.focus = Focus::Dock(column, At::Tools),
+                            // A column that was put away comes back for
+                            // these, as it does for `h` and `l` from the rows.
+                            Walked::Left if column == Column::Pane => frame.focus = Focus::List,
+                            Walked::Left if sided => frame.focus = Focus::Sidebar,
+                            Walked::Right if column == Column::List && paned && cur.is_some() => {
+                                frame.focus = Focus::Pane;
+                            }
+                            Walked::Left | Walked::Right => {}
+                            Walked::Tell(event) => {
+                                let flow = frame.screen.on_dock(column, event);
+                                outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                            }
                         }
                     }
                     // `esc` on a header is `j`: it leaves the header, and nothing
@@ -1645,10 +1856,28 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                         // one turns them into potholes.
                         Focus::List => {
                             let at = (frame.sel, frame.top);
-                            (frame.sel, frame.top) = stride(&rows, &vis, at, list_h, 1, stepping);
+                            let next = stride(&rows, &vis, at, list_h, 1, stepping);
+                            // Nothing further down, which is the door to the
+                            // dock, as the first row is to the header. Onto
+                            // its text and not into it: a `j` held down must
+                            // not start typing `j`.
+                            if next == at && berths[Column::List as usize].is_some() {
+                                frame.focus = Focus::Dock(Column::List, At::Text);
+                            } else {
+                                (frame.sel, frame.top) = next;
+                            }
                         }
                         Focus::Pane if canvas_at.is_some() => scroll_canvas(frame, action),
+                        // Scrolled to its end, the pane has the same door.
+                        Focus::Pane
+                            if frame.pane_top >= pane_room
+                                && berths[Column::Pane as usize].is_some() =>
+                        {
+                            frame.focus = Focus::Dock(Column::Pane, At::Text);
+                        }
                         Focus::Pane => frame.pane_top = (frame.pane_top + 1).min(pane_room),
+                        // Its own arm has the key.
+                        Focus::Dock(..) => {}
                     },
                     // ── k: up, and off the top row into the strip ──
                     Action::Up => match frame.focus {
@@ -1695,6 +1924,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                             }
                             _ => frame.pane_top = frame.pane_top.saturating_sub(1),
                         },
+                        // Its own arm has the key.
+                        Focus::Dock(..) => {}
                     },
                     // ── gg, G, ctrl-d, ctrl-u: the same four jumps in whichever
                     // region has the keys ──
@@ -1706,8 +1937,15 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                         if let (Action::Bottom, Focus::Header(column)) = (action, frame.focus) {
                             frame.focus = Focus::under(column);
                         }
-                        match frame.focus {
-                            Focus::Header(_) => {}
+                        // A page from a dock turns what is above it, and the
+                        // keys stay in the box: what is written is often an
+                        // answer to something further up.
+                        let paged = match frame.focus {
+                            Focus::Dock(column, _) => Focus::under(column),
+                            focus => focus,
+                        };
+                        match paged {
+                            Focus::Header(_) | Focus::Dock(..) => {}
                             Focus::Sidebar => {
                                 frame.side_sel = jump(&side, &svis, frame.side_sel, action, half);
                                 frame.side_row_id = side.get(frame.side_sel).and_then(|r| r.id);
@@ -1792,6 +2030,24 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                         if matches!(outcome, Outcome::Nothing) && other != Action::Activate {
                             let flow = match column {
                                 Column::Sidebar => frame.screen.on_sidebar(other, frame.side_sel),
+                                Column::List => on_row(frame, other, cur),
+                                Column::Pane => frame.screen.on_pane(other, cur.unwrap_or(0)),
+                            };
+                            outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                        }
+                    }
+                    // A key the box has no use for is the screen's, told as the
+                    // dock's. One it has no use for there goes to the column
+                    // the dock is under, as from a header.
+                    other if matches!(frame.focus, Focus::Dock(..)) => {
+                        let Focus::Dock(column, _) = frame.focus else {
+                            unreachable!("the arm is guarded on it");
+                        };
+                        let flow = frame.screen.on_dock(column, DockEvent::Key(other));
+                        outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                        if matches!(outcome, Outcome::Nothing) {
+                            let flow = match column {
+                                Column::Sidebar => Flow::Continue,
                                 Column::List => on_row(frame, other, cur),
                                 Column::Pane => frame.screen.on_pane(other, cur.unwrap_or(0)),
                             };
@@ -3462,7 +3718,31 @@ fn region_keys(focus: Focus, widens: bool, at: Option<(usize, usize)>) -> Option
             keys.extend(at.map(|(line, of)| FooterItem::note(format!("line {line} of {of}"))));
             Some(keys)
         }
+        Focus::Dock(_, At::Text) => Some(vec![
+            key("h/j/k/l", "move, and leave at an edge"),
+            key("i", "type"),
+            key("esc", "back up"),
+        ]),
+        Focus::Dock(_, At::Typing) => Some(vec![
+            key("enter", "new line"),
+            key("ctrl-s", "send"),
+            key("esc", "stop typing"),
+        ]),
+        Focus::Dock(_, At::Tools) => Some(vec![
+            key("h/l", "along the tools"),
+            key("enter", "picks"),
+            key("k", "back to the text"),
+        ]),
     }
+}
+
+/// The rows of a column that are its own: the `rows` it has from the row
+/// `top` down, or those of them above its dock.
+///
+/// The one place a dock changes where a column ends. The list's rows and the
+/// pane's lines are counted, scrolled and drawn from what this answers.
+fn above(dock: Option<&Berth>, top: u16, rows: u16) -> u16 {
+    dock.map_or(rows, |berth| berth.y.saturating_sub(top))
 }
 
 /// The keys that are the framework's: the screen says what its own do, and
@@ -3522,6 +3802,49 @@ mod tests {
     use crate::screen::FooterItem;
     use crate::screen::Row;
     use crate::screen::{Header, HeaderItem};
+
+    /// The list, the pane and the divider are all measured from here.
+    #[test]
+    fn a_column_ends_where_its_dock_begins() {
+        use super::above;
+        use crate::dock::Berth;
+        let berth = Berth {
+            x: 0,
+            y: 20,
+            width: 40,
+            lines: 1,
+            tools_row: true,
+        };
+        assert_eq!(above(None, 1, 22), 22);
+        assert_eq!(above(Some(&berth), 1, 22), 19);
+        // Under a header that is lower than the box, it has no rows.
+        assert_eq!(above(Some(&berth), 21, 3), 0);
+    }
+
+    /// Typing, a letter is text: none of the keys named may be one.
+    #[test]
+    fn a_dock_names_the_keys_of_the_place_they_are_in() {
+        use crate::dock::At;
+        use crate::screen::Column;
+        let said = |at| {
+            let keys = super::region_keys(Focus::Dock(Column::List, at), false, None);
+            crate::footer::said(&keys.unwrap())
+        };
+        assert!(said(At::Text).contains("i type"), "{}", said(At::Text));
+        assert!(said(At::Tools).contains("enter picks"));
+        let typing = super::region_keys(Focus::Dock(Column::Pane, At::Typing), false, None);
+        for item in typing.unwrap() {
+            assert!(
+                item.key.chars().count() > 1,
+                "{:?} would be typed",
+                item.key
+            );
+        }
+        assert_eq!(
+            Focus::Dock(Column::Pane, At::Tools).column(),
+            Some(Column::Pane)
+        );
+    }
 
     /// A hole in the band wherever a piece of the row ended is what it looks
     /// like to get this wrong.

@@ -40,6 +40,7 @@ use tui_core::{
     Action, Canvas, Column, CommandLine, Flow, FooterItem, Header, HeaderItem, Host, Paint, Pane,
     Row, Screen, Split, Tabs, Tick,
 };
+use tui_core::{Dock, DockEdit, DockEvent};
 
 /// Set in the child: which screen to show.
 const SCREEN: &str = "TUI_CORE_PTY_SCREEN";
@@ -330,6 +331,46 @@ const CHECKS: &[(&str, Check)] = &[
         "a_footer_of_items_is_a_strip_across_the_window",
         a_footer_of_items_is_a_strip_across_the_window,
     ),
+    (
+        "j_past_the_last_row_is_the_box_and_types_nothing",
+        j_past_the_last_row_is_the_box_and_types_nothing,
+    ),
+    (
+        "enter_in_the_box_is_a_new_line_and_the_box_grows",
+        enter_in_the_box_is_a_new_line_and_the_box_grows,
+    ),
+    (
+        "the_toolbar_is_under_the_text_and_enter_picks",
+        the_toolbar_is_under_the_text_and_enter_picks,
+    ),
+    (
+        "ctrl_s_in_the_box_sends_what_is_written",
+        ctrl_s_in_the_box_sends_what_is_written,
+    ),
+    (
+        "k_from_the_first_line_of_the_box_is_the_list",
+        k_from_the_first_line_of_the_box_is_the_list,
+    ),
+    (
+        "a_dock_with_a_new_key_is_another_draft",
+        a_dock_with_a_new_key_is_another_draft,
+    ),
+    (
+        "an_edit_of_the_screens_goes_in_at_the_caret",
+        an_edit_of_the_screens_goes_in_at_the_caret,
+    ),
+    (
+        "a_paste_into_the_box_keeps_its_lines",
+        a_paste_into_the_box_keeps_its_lines,
+    ),
+    (
+        "the_pane_has_a_box_of_its_own",
+        the_pane_has_a_box_of_its_own,
+    ),
+    (
+        "a_screen_without_a_dock_has_no_door_to_one",
+        a_screen_without_a_dock_has_no_door_to_one,
+    ),
 ];
 
 // ─── The checks ──────────────────────────────────────────────────────────
@@ -505,6 +546,265 @@ fn a_header_is_walked_stop_by_stop() -> Result<(), String> {
     t.wait("j comes back down into the rows", |t| {
         t.bracketed().as_deref() == Some("msg-one")
     })
+}
+
+/// The row of the screen with the top border of a box on it.
+fn box_top(t: &Term) -> Option<usize> {
+    (0..t.grid.cells.len()).find(|&row| t.line(row).contains('\u{256d}'))
+}
+
+/// Into the box under the list of `docked`, from its last row.
+fn into_the_box(t: &mut Term) -> Result<(), String> {
+    t.wait("the list, and the box under it", |t| {
+        t.shows("msg-three") && t.shows("Message #room-0")
+    })?;
+    t.send("G")?;
+    t.wait("the last row", |t| {
+        t.bracketed().as_deref() == Some("msg-three")
+    })?;
+    t.send("j")?;
+    t.wait("j past it is the box, and the footer is the box's", |t| {
+        t.footer().contains("i type") && t.bracketed().is_none()
+    })
+}
+
+/// `esc` out of typing in a box. Waited for before the next key: an `esc` with
+/// a letter right behind it is read as that letter with alt held.
+fn stop_typing(t: &mut Term) -> Result<(), String> {
+    t.send("\x1b")?;
+    t.wait("esc stops the typing and stays on the text", |t| {
+        t.footer().contains("i type")
+    })
+}
+
+fn j_past_the_last_row_is_the_box_and_types_nothing() -> Result<(), String> {
+    let mut t = Term::open("docked", 24, 80)?;
+    into_the_box(&mut t)?;
+    // Typed, `z` would be in the box. Not typed, it is a key: the screen's
+    // first, as the dock's, and then the list's.
+    t.send("z")?;
+    t.wait(
+        "z was a key, and reached the list under a box still empty",
+        |t| t.shows("said z on a row") && t.shows("Message #room-0"),
+    )?;
+    // The rows end above the box, and the last of them is still in view.
+    t.wait("the last row is the last line above the box", |t| {
+        let top = box_top(t).unwrap_or(0);
+        let last = (0..top).rev().find(|&row| !t.line(row).is_empty());
+        last.is_some_and(|row| t.line(row).contains("msg-three"))
+    })
+}
+
+fn enter_in_the_box_is_a_new_line_and_the_box_grows() -> Result<(), String> {
+    let mut t = Term::open("docked", 24, 80)?;
+    into_the_box(&mut t)?;
+    t.send("i")?;
+    t.wait("typing, and the footer says what enter is", |t| {
+        t.footer().contains("enter new line")
+    })?;
+    let typed = t.raw.len();
+    t.send("one")?;
+    t.wait("what was typed", |t| t.shows("\u{2502} one"))?;
+    // The box is the only thing that changed, and the only thing sent.
+    if contains(&t.raw[typed..], CLEAR) {
+        return Err("  typing in the box cleared the screen".into());
+    }
+    let top = box_top(&t).ok_or("  no box")?;
+    t.send("\rtwo")?;
+    t.wait("a second line under the first, in a taller box", |t| {
+        box_top(t) == Some(top - 1)
+            && t.line(top).contains("\u{2502} one")
+            && t.line(top + 1).contains("\u{2502} two")
+    })?;
+    // Nothing was sent by it. A key outside typing reads the rows again.
+    stop_typing(&mut t)?;
+    t.send("z")?;
+    t.wait("the list is told a key, and the screen has the text", |t| {
+        t.shows("said z on a row") && t.shows("kept \"one/two\"")
+    })
+}
+
+fn the_toolbar_is_under_the_text_and_enter_picks() -> Result<(), String> {
+    let mut t = Term::open("docked", 24, 80)?;
+    into_the_box(&mut t)?;
+    t.send("ihi")?;
+    t.wait("what was typed", |t| t.shows("\u{2502} hi"))?;
+    stop_typing(&mut t)?;
+    t.send("j")?;
+    t.wait("j from the last line is the last stop", |t| {
+        t.bracketed().as_deref() == Some("Send")
+    })?;
+    t.send("h")?;
+    t.wait("h is the stop before it", |t| {
+        t.bracketed().as_deref() == Some("emoji")
+    })?;
+    t.send("$")?;
+    t.wait("$ is the last again", |t| {
+        t.bracketed().as_deref() == Some("Send")
+    })?;
+    t.send("\r")?;
+    t.wait("enter told the screen which stop", |t| {
+        t.shows("said tool 1 with hi")
+    })?;
+    t.send("k")?;
+    t.wait("k is back on the text", |t| {
+        t.bracketed().is_none() && t.footer().contains("i type")
+    })
+}
+
+fn ctrl_s_in_the_box_sends_what_is_written() -> Result<(), String> {
+    let mut t = Term::open("docked", 24, 80)?;
+    into_the_box(&mut t)?;
+    t.send("ione\rtwo")?;
+    t.wait("two lines", |t| t.shows("\u{2502} two"))?;
+    t.send("\x13")?; // ctrl-s
+    t.wait("the screen was handed the text", |t| {
+        t.shows("said submit one/two")
+    })?;
+    // The screen emptied the box, which only it knew to do.
+    t.wait("and the box is empty and one line again", |t| {
+        !t.shows("\u{2502} one") && !t.shows("\u{2502} two")
+    })?;
+    t.send("x")?;
+    t.wait("still typing, in the empty box", |t| t.shows("\u{2502} x"))
+}
+
+fn k_from_the_first_line_of_the_box_is_the_list() -> Result<(), String> {
+    let mut t = Term::open("docked", 24, 80)?;
+    into_the_box(&mut t)?;
+    t.send("ia\rb")?;
+    t.wait("two lines", |t| t.shows("\u{2502} b"))?;
+    stop_typing(&mut t)?;
+    // From the second line `k` is the first, and the keys are still the
+    // box's: `i` types there, where in the list it is nothing.
+    t.send("kiX")?;
+    t.wait("the first k stayed in the text", |t| t.shows("\u{2502} aX"))?;
+    stop_typing(&mut t)?;
+    t.send("k")?;
+    t.wait("the second is the list, on its last row", |t| {
+        t.bracketed().as_deref() == Some("msg-three")
+    })?;
+    // And esc from the text is the same way out.
+    t.send("j")?;
+    t.wait("in again", |t| t.bracketed().is_none())?;
+    t.send("\x1b")?;
+    t.wait("esc from the text goes back up", |t| {
+        t.bracketed().as_deref() == Some("msg-three")
+    })
+}
+
+fn a_dock_with_a_new_key_is_another_draft() -> Result<(), String> {
+    let mut t = Term::open("docked", 24, 80)?;
+    into_the_box(&mut t)?;
+    t.send("ifirst")?;
+    t.wait("a draft", |t| t.shows("\u{2502} first"))?;
+    stop_typing(&mut t)?;
+    // `n` is the screen's: its dock has another key after it.
+    t.send("n")?;
+    t.wait("the other room's box, empty, and the draft kept", |t| {
+        t.shows("Message #room-1") && !t.shows("\u{2502} first") && t.shows("kept \"first\" \"\"")
+    })?;
+    t.send("isecond")?;
+    t.wait("another draft", |t| t.shows("\u{2502} second"))?;
+    stop_typing(&mut t)?;
+    t.send("n")?;
+    t.wait("the first room's draft is what its box opens on", |t| {
+        t.shows("\u{2502} first") && t.shows("kept \"first\" \"second\"")
+    })
+}
+
+fn an_edit_of_the_screens_goes_in_at_the_caret() -> Result<(), String> {
+    let mut t = Term::open("docked", 24, 80)?;
+    into_the_box(&mut t)?;
+    t.send("iab")?;
+    t.wait("two letters", |t| t.shows("\u{2502} ab"))?;
+    stop_typing(&mut t)?;
+    // `h` moves the caret onto the `b`, and the emoji stop is two keys on.
+    t.send("hjh")?;
+    t.wait("the stop that puts something in", |t| {
+        t.bracketed().as_deref() == Some("emoji")
+    })?;
+    t.send("\r")?;
+    t.wait("it went in where the caret was", |t| {
+        t.shows("\u{2502} a:tada:b")
+    })?;
+    // And the screen was told what the text became.
+    t.send("z")?;
+    t.wait("the draft has it", |t| t.shows("kept \"a:tada:b\""))
+}
+
+fn a_paste_into_the_box_keeps_its_lines() -> Result<(), String> {
+    let mut t = Term::open("docked", 24, 80)?;
+    into_the_box(&mut t)?;
+    // Not typing, a paste is dropped: each letter of it would be a key.
+    t.send("\x1b[200~zzz\x1b[201~i")?;
+    t.wait("typing", |t| t.footer().contains("enter new line"))?;
+    t.send("\x1b[200~one\rtwo\x1b[201~")?;
+    t.wait("both lines of it", |t| {
+        t.shows("\u{2502} one") && t.shows("\u{2502} two")
+    })?;
+    stop_typing(&mut t)?;
+    t.send("z")?;
+    t.wait("the screen has what was pasted, and only that", |t| {
+        t.shows("kept \"one/two\"")
+    })
+}
+
+fn the_pane_has_a_box_of_its_own() -> Result<(), String> {
+    let mut t = Term::open("docked-pane", 24, 120)?;
+    // Level with each other, the pane's toolbar in its border.
+    t.wait("both boxes, ending on one row", |t| {
+        let foot = (0..24).find(|&row| t.line(row).contains('\u{2570}'));
+        let foot = foot.map(|row| t.line(row)).unwrap_or_default();
+        t.shows("Message #room-0")
+            && t.shows("Reply in thread")
+            && foot.matches('\u{2570}').count() == 2
+            && foot.contains("Reply")
+    })?;
+    t.send("l")?;
+    t.wait("the pane", |t| t.footer().contains("h back to the list"))?;
+    t.send("j")?;
+    t.wait("j from the end of the pane is its box", |t| {
+        t.footer().contains("i type")
+    })?;
+    t.send("iyo")?;
+    t.wait("a reply", |t| t.shows("\u{2502} yo"))?;
+    stop_typing(&mut t)?;
+    t.send("j")?;
+    t.wait("its one stop", |t| {
+        t.bracketed().as_deref() == Some("Reply")
+    })?;
+    t.send("\r")?;
+    t.wait("the screen is told the column", |t| {
+        t.shows("said tool 0 in the pane")
+    })?;
+    // Up to the text, along it to its start, and out of its side.
+    t.send("khhh")?;
+    t.wait(
+        "h at the start of the line is the list, and the reply stays",
+        |t| t.bracketed().as_deref() == Some("msg-one") && t.shows("\u{2502} yo"),
+    )
+}
+
+/// `j` on the last row of a list with nothing under it goes nowhere, so the
+/// `k` after it is one row up and not the way back from somewhere.
+fn a_screen_without_a_dock_has_no_door_to_one() -> Result<(), String> {
+    let mut t = Term::open("headed", 28, 140)?;
+    t.wait("the list has the keys", |t| {
+        t.bracketed().as_deref() == Some("msg-one")
+    })?;
+    t.send("G")?;
+    t.wait("the last row", |t| {
+        t.bracketed().as_deref() == Some("msg-two")
+    })?;
+    t.send("jk")?;
+    t.wait("k is the row above", |t| {
+        t.bracketed().as_deref() == Some("msg-one")
+    })?;
+    if box_top(&t).is_some() {
+        return Err(format!("  a box nobody asked for:\n{}", t.grid));
+    }
+    Ok(())
 }
 
 fn the_ends_of_the_window_are_one_key_away() -> Result<(), String> {
@@ -2245,6 +2545,11 @@ fn show(which: &str) {
         }),
         "three" => Box::new(ThreePane::new()),
         "headed" => Box::new(Headed::default()),
+        "docked" => Box::new(Docked::default()),
+        "docked-pane" => Box::new(Docked {
+            paned: true,
+            ..Docked::default()
+        }),
         "headed-tabs" => Box::new(Host::new(
             None,
             vec![
@@ -3265,6 +3570,113 @@ impl Screen for Headed {
             return Flow::Continue;
         }
         self.picked = "z on a row".into();
+        Flow::Dirty
+    }
+}
+
+/// A list with a box under it, and with `paned` a pane with another. Its
+/// rows say what it was last told and the draft it has kept for each room:
+/// the footer is the box's while that has the keys.
+#[derive(Default)]
+struct Docked {
+    paned: bool,
+    /// Which room's draft the list's box is for: its `Dock::key`.
+    room: usize,
+    kept: [String; 2],
+    said: String,
+    edit: Option<DockEdit>,
+}
+
+impl Screen for Docked {
+    fn title(&self) -> String {
+        "docked".into()
+    }
+    fn split(&self) -> Split {
+        match self.paned {
+            true => Split::ListPane,
+            false => Split::Full,
+        }
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        let kept = self.kept.clone().map(|draft| draft.replace('\n', "/"));
+        vec![
+            Row::leaf("msg-one"),
+            Row::leaf(format!("said {}", self.said)),
+            Row::leaf(format!("kept {:?} {:?}", kept[0], kept[1])),
+            Row::leaf("msg-three"),
+        ]
+    }
+    fn footer(&self) -> String {
+        "the list's keys".into()
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane {
+            image: None,
+            lines: vec!["thread-one".into(), "thread-two".into()],
+        }
+    }
+    fn dock(&self, column: Column) -> Option<Dock> {
+        match column {
+            Column::List => Some(Dock {
+                key: self.room as u64,
+                text: self.kept[self.room].clone(),
+                placeholder: format!("Message #room-{}", self.room),
+                max_lines: 4,
+                tools: Header {
+                    left: vec![HeaderItem::text("md"), HeaderItem::stop("emoji")],
+                    right: vec![HeaderItem::stop("Send")],
+                },
+                tools_in_border: false,
+            }),
+            Column::Pane if self.paned => Some(Dock {
+                key: 7,
+                placeholder: "Reply in thread".into(),
+                max_lines: 3,
+                tools: Header {
+                    left: Vec::new(),
+                    right: vec![HeaderItem::stop("Reply")],
+                },
+                tools_in_border: true,
+                ..Dock::default()
+            }),
+            _ => None,
+        }
+    }
+    fn on_dock(&mut self, column: Column, event: DockEvent) -> Flow {
+        let kept = self.kept[self.room].replace('\n', "/");
+        match event {
+            // Nothing to draw for it: the box is the framework's.
+            DockEvent::Changed(text) => {
+                if column == Column::List {
+                    self.kept[self.room] = text;
+                }
+                return Flow::Continue;
+            }
+            DockEvent::Submit(text) => {
+                self.said = format!("submit {}", text.replace('\n', "/"));
+                self.edit = Some(DockEdit::Replace(String::new()));
+            }
+            DockEvent::Tool(0) if column == Column::Pane => {
+                self.said = "tool 0 in the pane".into();
+            }
+            DockEvent::Tool(0) => self.edit = Some(DockEdit::Insert(":tada:".into())),
+            DockEvent::Tool(stop) => self.said = format!("tool {stop} with {kept}"),
+            DockEvent::Key(Action::Key('n')) => self.room = 1 - self.room,
+            DockEvent::Key(_) => return Flow::Continue,
+        }
+        Flow::Dirty
+    }
+    fn dock_edit(&mut self, column: Column) -> Option<DockEdit> {
+        match column {
+            Column::List => self.edit.take(),
+            _ => None,
+        }
+    }
+    fn on_action(&mut self, action: Action, _: usize) -> Flow {
+        if action != Action::Key('z') {
+            return Flow::Continue;
+        }
+        self.said = "z on a row".into();
         Flow::Dirty
     }
 }

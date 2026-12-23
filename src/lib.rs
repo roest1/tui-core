@@ -14,6 +14,7 @@ pub mod app;
 pub mod canvas;
 mod columns;
 mod command;
+mod dock;
 pub mod filter;
 mod footer;
 mod glide;
@@ -55,5 +56,6 @@ pub use command::CommandLine;
 pub use host::Host;
 pub use nav::Action;
 pub use screen::{
-    Column, Flow, FooterItem, Header, HeaderItem, Image, Pane, Row, Screen, Split, Tabs, Tick,
+    Column, Dock, DockEdit, DockEvent, Flow, FooterItem, Header, HeaderItem, Image, Pane, Row,
+    Screen, Split, Tabs, Tick,
 };

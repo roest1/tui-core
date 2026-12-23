@@ -334,6 +334,28 @@ were; trim them here.
   rightmost column anywhere else. With `gg` and `G` any corner is two keys away. They are
   the framework's, so a screen cannot bind them.
 
+- **A column can have a box to write in under it, and the framework owns what is written.**
+  `Screen::dock` puts a text box across the bottom of the list or the pane, and the column's
+  own rows end where it begins: `app::above` is the one place that says so. The text and the
+  caret are the loop's, one of each to a `Dock::key`. The screen says what the box opens on
+  when the key is new, is told every change (`DockEvent::Changed`) and so keeps the draft
+  without ever handing it back. A screen that returned the text on every frame would be a
+  second owner of it with no caret, and one of the two copies would be wrong after each key.
+  What the screen wants changed it asks for (`Screen::dock_edit`): an emoji at the caret,
+  nothing left after a send.
+
+  *`enter` is a new line.* A message is as often three lines as one, and without a keyboard
+  protocol this never turns on, a terminal sends the same byte for shift-enter as for
+  enter, so one of the two had to be reached another way. Sending is `enter` on a stop of
+  the toolbar, where `j` from the last line lands, or `ctrl-s`.
+
+  *There is no vim in it.* With nobody typing, the box has the keys everything else has:
+  `h j k l` move the caret and leave at the edges of the text, `gg G 0 $` are its ends, `i`
+  or `enter` types and `esc` stops. A second set of motions (`w`, `b`, `dd`) would be a
+  second thing to learn and to keep working, and whoever wants an editor has one: a stop
+  that answers `Flow::EditPty`. `j` past the last row comes in NOT typing, or a `j` held
+  down would write `jjjj`.
+
 - **`Split::SidebarListPane` is a sidebar, the list and a pane, and gives them up from the
   left.** `<` hides the sidebar, then the list, and `>` brings them back one at a time. A
   window too narrow for three drops the sidebar by itself. A key in the pane goes to

@@ -309,6 +309,63 @@ impl HeaderItem {
     }
 }
 
+/// A box to write in, across the bottom of a column: a message under the
+/// conversation it is for.
+///
+/// The text and the caret are the framework's. A screen that kept its own copy
+/// and handed it back each frame would have no way to say where the caret is,
+/// and one of the two copies would be the wrong one after every key.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Dock {
+    /// Which piece of writing this is: a channel's, a thread's. `text` is
+    /// taken when the key is one the box does not hold, and not looked at
+    /// while it stays the same.
+    pub key: u64,
+    /// What the box opens on for `key`: a draft kept from before, or nothing.
+    pub text: String,
+    /// Shown, dim, in an empty box nobody is typing in.
+    pub placeholder: String,
+    /// The most lines of text shown at once. The box is as tall as its text up
+    /// to this, and scrolls past it. 0 is read as 1.
+    pub max_lines: u16,
+    /// What can be done with the text, under it: words to read, and stops that
+    /// `enter` acts on, walked with `h` and `l` like a header's. `j` from the
+    /// last line of the text lands on the LAST stop, so that is the one for
+    /// what is done most.
+    pub tools: Header,
+    /// Draw `tools` in the box's bottom border, which costs the column one row
+    /// less. Otherwise they have a row of their own inside it.
+    pub tools_in_border: bool,
+}
+
+/// What happened in a `Dock`, for `Screen::on_dock`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DockEvent {
+    /// The text is now this. Told after every change to it, a `DockEdit`
+    /// included, so a draft can be kept as it is written.
+    Changed(String),
+    /// `ctrl-s`: do what the text is for. The box keeps the text until told
+    /// otherwise (`DockEdit::Replace`), since only the screen knows whether
+    /// it went.
+    Submit(String),
+    /// `enter` on a stop of `Dock::tools`, by its number as `HeaderItem::stop`
+    /// counts them.
+    Tool(usize),
+    /// A key pressed in the box while nobody is typing, that the box has no
+    /// use for. Answered with `Flow::Continue` it goes on to the column's own
+    /// handler, so a key that works everywhere needs no arm.
+    Key(Action),
+}
+
+/// A change to a `Dock`'s text that is the screen's doing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DockEdit {
+    /// Put this in at the caret, which only the box knows the place of.
+    Insert(String),
+    /// Have this and nothing else, the caret after it. Empty, after a send.
+    Replace(String),
+}
+
 /// The right-hand pane. An image is a first-class member because the font
 /// browser's whole point is showing type, and a picture of type is not
 /// expressible as lines — see the note on redraw cost in `app`.
@@ -652,6 +709,29 @@ pub trait Screen {
     /// everywhere needs no arm here.
     fn on_header(&mut self, _column: Column, _stop: usize, _action: Action) -> Flow {
         Flow::Continue
+    }
+
+    /// The box under `column`, asked on every frame for `Column::List` and
+    /// `Column::Pane`. Default: none.
+    ///
+    /// `j` past the column's last row goes into it, and nothing is typed yet:
+    /// `h j k l` move the caret, and at the text's edges leave it, up to the
+    /// column and down to `Dock::tools`. `i` or `enter` starts typing, where
+    /// `enter` is a new line; `esc` stops. The rows above end where it begins.
+    fn dock(&self, _column: Column) -> Option<Dock> {
+        None
+    }
+
+    /// Told what happened in `column`'s dock.
+    fn on_dock(&mut self, _column: Column, _event: DockEvent) -> Flow {
+        Flow::Continue
+    }
+
+    /// A change the screen wants made to the text of `column`'s dock: an emoji
+    /// picked somewhere else, or nothing left after a send. Asked on every
+    /// frame, so answer once and then `None`. Default: none.
+    fn dock_edit(&mut self, _column: Column) -> Option<DockEdit> {
+        None
     }
 
     /// The answer to a `Flow::Ask`, or `None` if it was abandoned.

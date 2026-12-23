@@ -795,15 +795,16 @@ fn a_paste_into_the_box_keeps_its_lines() -> Result<(), String> {
 
 fn the_pane_has_a_box_of_its_own() -> Result<(), String> {
     let mut t = Term::open("docked-pane", 24, 120)?;
-    // Level with each other, the pane's toolbar in its border, and on the
-    // row above the footer: a flat list leaves that one blank, and a box
-    // that ended above it had two rows of nothing under its text.
-    t.wait("both boxes, ending on the row above the footer", |t| {
+    // Level with each other, the pane's toolbar in its border, and a blank
+    // row between them and the footer.
+    t.wait("both boxes, ending on one row with a row under it", |t| {
         let at = (0..24).find(|&row| t.line(row).contains('\u{2570}'));
         let foot = at.map(|row| t.line(row)).unwrap_or_default();
         t.shows("Message #room-0")
             && t.shows("Reply in thread")
-            && at == Some(22)
+            && at == Some(21)
+            // Nothing on it but the line between the columns.
+            && t.line(22).replace('\u{2502}', "").trim().is_empty()
             && foot.matches('\u{2570}').count() == 2
             && foot.contains("Reply")
     })?;

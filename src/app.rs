@@ -1105,14 +1105,11 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             std::array::from_fn(|i| spans[i].map(|span| seat(COLUMNS[i], span, &geo, screen_rows)));
         let [side_seat, list_seat, pane_seat] = seats;
         // Each dock is across the bottom of what is its column's own, inside a
-        // card's border, and the two are level. On a flat screen that is the
-        // row above the footer, which a list leaves blank and a pane has: a
-        // box ends in a line, and that with a blank row under it was two rows
-        // of nothing where a message could be.
-        let spare = u16::from(geo.card.is_none());
-        let level = u16::try_from(geo.list_h)
-            .unwrap_or(u16::MAX)
-            .saturating_add(spare);
+        // card's border, and the two are level: the pane's ends where the
+        // list's does, a row above the footer on a flat screen. That row is
+        // the space between a box and the keys under it. Given to the box
+        // (2026-12-23), a raised one stood on the footer's strip.
+        let level = u16::try_from(geo.list_h).unwrap_or(u16::MAX);
         let berths = COLUMNS.map(|column| {
             let i = column as usize;
             if column == Column::Sidebar {
@@ -1120,11 +1117,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             }
             let (dock, docked) = (docks[i].as_ref()?, frame.docks[i].as_ref()?);
             let Rect { x, y, w, h } = seats[i]?.inner;
-            let own = match column {
-                Column::List => h.saturating_add(spare),
-                _ => h,
-            };
-            let rows = own.min(level);
+            let rows = h.min(level);
             crate::dock::berth(dock, docked, (x, x + w), y + rows, rows)
         });
         // A box that grew a line took it from the rows above.
@@ -1424,11 +1417,22 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     }
                     false => String::new(),
                 },
+                corners: (dock.raised && crate::image::placeholders_supported()).then(|| {
+                    let info = crate::term_info();
+                    crate::dock::Paint {
+                        lit: info.color(BAR_KEYS, xterm(BAR_KEYS)),
+                        dim: info.color(BAR, xterm(BAR)),
+                        fill: toward(info.fg, info.bg, RAISED),
+                    }
+                }),
             };
             // Through `painted` like the rows above it, so a key typed in the
             // box sends the line it changed and no other.
             let lines = docked.rows(dock, berth, &tools[i], &look)?;
             for (n, line) in lines.into_iter().enumerate() {
+                // A corner that is a picture, sent before the row that has it
+                // and whether or not the row is.
+                buf.extend(crate::image::before_line(&String::from_utf8_lossy(&line)));
                 send(&mut buf, &mut painted, (berth.x, berth.y + n as u16), line)?;
             }
         }
@@ -3239,11 +3243,30 @@ fn band(fg: [u8; 3], bg: [u8; 3], focused: bool) -> String {
 /// something picked.
 const RAISED: u32 = 7;
 
+/// `bg`, `pct` of the way to `fg`.
+fn toward(fg: [u8; 3], bg: [u8; 3], pct: u32) -> [u8; 3] {
+    std::array::from_fn(|i| ((u32::from(fg[i]) * pct + u32::from(bg[i]) * (100 - pct)) / 100) as u8)
+}
+
 /// The background, `pct` of the way to the foreground.
 fn tint(fg: [u8; 3], bg: [u8; 3], pct: u32) -> String {
-    let [r, g, b] =
-        std::array::from_fn(|i| (u32::from(fg[i]) * pct + u32::from(bg[i]) * (100 - pct)) / 100);
+    let [r, g, b] = toward(fg, bg, pct);
     format!("\x1b[48;2;{r};{g};{b}m")
+}
+
+/// What xterm draws color `index` of the 256 as, for a terminal that was not
+/// asked or did not say. The first sixteen are a theme's own and come back
+/// as a middle grey.
+fn xterm(index: u8) -> [u8; 3] {
+    const STEPS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    match index {
+        0..=15 => [128; 3],
+        16..=231 => {
+            let n = usize::from(index - 16);
+            [STEPS[n / 36], STEPS[n / 6 % 6], STEPS[n % 6]]
+        }
+        _ => [8 + 10 * (index - 232); 3],
+    }
 }
 
 /// The surface of what is around the content and not part of it, such as a

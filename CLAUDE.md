@@ -381,12 +381,18 @@ were; trim them here.
   So the line is block elements on the edges of cells (`dock::RAISED`): the inner quarter
   of the border's cell down each side, and the outer eighth of a row of the surface across
   the top and bottom, which come out one thickness because a cell is twice as tall as
-  wide. Its corners are square. Rejected (Riley, 2026-12-23): the filled border, for the
-  band outside the line, and an eighth on every side, a hair down the sides and a bar
-  across. The left side is U+1FB87 from Symbols for Legacy Computing, which WezTerm draws
-  itself (seen 2026-12-23).
+  wide. Rejected (Riley, 2026-12-23): the filled border, for the band outside the line,
+  and an eighth on every side, a hair down the sides and a bar across. The left side is
+  U+1FB87 from Symbols for Legacy Computing, which WezTerm draws itself (seen 2026-12-23).
 
-  *On a flat screen a box ends on the row above the footer*, which a list leaves blank.
+  *Its corners are pictures* (`dock::corner`), because a rounded one is three colors in a
+  cell too: the screen outside the curve, the line, the surface inside. Each is two cells
+  of text (`image::tiles`) drawn here pixel by pixel and sent as a PNG `image::png` writes,
+  so it is erased and redrawn with its row like any other text. Its line is as thick as
+  the glyphs beside it, which WezTerm draws to the nearest pixel (measured 2026-12-23 at a
+  cell of 11 by 25); a cell size that rounds another way is a step of a pixel where the
+  two meet. A terminal without pictures in text has square corners, and so has a box with
+  its toolbar in the border, which is written from corner to corner.
 
   *`enter` is a new line.* A message is as often three lines as one, and without a keyboard
   protocol this never turns on, a terminal sends the same byte for shift-enter as for

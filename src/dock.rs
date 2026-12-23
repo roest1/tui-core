@@ -7,7 +7,9 @@
 //! lines as they are drawn. `app` decides who has the keys and sends the
 //! lines.
 
+use std::collections::HashMap;
 use std::io;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crossterm::{cursor, queue, style};
 
@@ -264,8 +266,27 @@ impl Docked {
             true => row(inside),
             false => format!("{edge}{first}{inside}{edge}{last}"),
         };
-        let top = format!("{edge}{}", across(line.top));
-        let mut bodies = vec![ends(("\u{256d}", "\u{256e}"), top)];
+        // With a rounded corner at each end, where they can be drawn: a
+        // picture of the border's cell and the one beside it.
+        let rounded = |corners: (Corner, Corner), glyph: &str| -> Option<String> {
+            let paint = look.corners.filter(|_| raised && inner >= 2)?;
+            let stroke = if look.at.is_some() {
+                paint.lit
+            } else {
+                paint.dim
+            };
+            let (first, last) = (
+                corner(corners.0, stroke, paint.fill)?,
+                corner(corners.1, stroke, paint.fill)?,
+            );
+            let between = on_surface(format!("{edge}{}", glyph.repeat(inner - 2)));
+            Some(format!("{OFF}{first}{between}{OFF}{last}"))
+        };
+        let top = rounded((Corner::TopLeft, Corner::TopRight), line.top).unwrap_or_else(|| {
+            let top = format!("{edge}{}", across(line.top));
+            ends(("\u{256d}", "\u{256e}"), top)
+        });
+        let mut bodies = vec![top];
         for i in 0..shown {
             let line = self.text.scroll + i;
             let (text, cells) = match lines.get(line) {
@@ -294,11 +315,17 @@ impl Docked {
         if berth.tools_row {
             bodies.push(row(strip(Ink::Plain)));
         }
+        // A toolbar in the border goes from corner to corner, so its corners
+        // stay square.
+        let under = (Corner::BottomLeft, Corner::BottomRight);
         let foot = match dock.tools_in_border {
-            true => strip(Ink::Edge),
-            false => format!("{edge}{}", across(line.bottom)),
+            true => ends(("\u{2570}", "\u{256f}"), strip(Ink::Edge)),
+            false => rounded(under, line.bottom).unwrap_or_else(|| {
+                let foot = format!("{edge}{}", across(line.bottom));
+                ends(("\u{2570}", "\u{256f}"), foot)
+            }),
         };
-        bodies.push(ends(("\u{2570}", "\u{256f}"), foot));
+        bodies.push(foot);
 
         let gap = " ".repeat(INSET.into());
         let mut out = Vec::with_capacity(bodies.len());
@@ -453,6 +480,20 @@ pub(crate) struct Look {
     /// The background of the box, as an escape sequence (`Dock::raised`), or
     /// nothing for the screen's own.
     pub surface: String,
+    /// What the rounded corners of a raised box are painted in, where the
+    /// terminal can be sent them. `None` is square ones.
+    pub corners: Option<Paint>,
+}
+
+/// The colors of a raised box, for the pictures its corners are.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Paint {
+    /// The line while the box has the keys.
+    pub lit: [u8; 3],
+    /// The line while it does not.
+    pub dim: [u8; 3],
+    /// The surface.
+    pub fill: [u8; 3],
 }
 
 /// What a cell of a toolbar is drawn in.
@@ -500,6 +541,9 @@ const ROUND: Line = Line {
 /// wide: the two come out the same thickness, near three times a drawn line.
 /// An eighth on every side was a hair down the sides and a bar across.
 ///
+/// Where the terminal takes pictures the corners are rounded all the same
+/// (`corner`), by a picture of each, which has as many colors as it likes.
+///
 /// U+1FB87, the right quarter, is from Symbols for Legacy Computing. WezTerm
 /// draws it itself (seen 2026-12-23), and a terminal that leaves it to a font
 /// without it shows a missing glyph down the left side.
@@ -509,6 +553,101 @@ const RAISED: Line = Line {
     top: "\u{2594}",
     bottom: "\u{2581}",
 };
+
+/// A corner of a raised box.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// The cells a corner's picture covers: the border's and the one beside it.
+const CORNER_CELLS: u16 = 2;
+
+/// The pixels of a corner's picture, four bytes each, `CORNER_CELLS * w` a row
+/// and `h` rows, for a cell `w` by `h` pixels.
+///
+/// It is the end of a row of `RAISED` as the terminal draws it, with the
+/// corner taken off: `stroke` where the line is, `fill` inside it and nothing,
+/// which is the screen, outside. The line is as thick as the glyphs', which
+/// wezterm draws to the nearest pixel (measured 2026-12-23 at 11 by 25: three
+/// pixels each way). A cell size that rounds another way is a step of one
+/// pixel where the picture meets the line.
+fn corner_pixels(which: Corner, (w, h): (u32, u32), stroke: [u8; 3], fill: [u8; 3]) -> Vec<u8> {
+    let (wide, high) = (w as f32, h as f32);
+    let side = (wide / 4.0).round().max(1.0);
+    let across = (high / 8.0).round().max(1.0);
+    // The outer edge of the side line, in the border's cell.
+    let left = wide - side;
+    // A cell's width round: the most that fits beside the border's cell, and
+    // near the corners of the window this is drawn in.
+    let radius = wide.min(high / 2.0).max(side.max(across));
+    let (cx, cy) = (left + radius, radius);
+    let cover = |distance: f32| (0.5 - distance).clamp(0.0, 1.0);
+
+    let cells = w * u32::from(CORNER_CELLS);
+    let mut out = Vec::with_capacity((cells * h * 4) as usize);
+    for py in 0..h {
+        for px in 0..cells {
+            // Drawn as the top left one and turned over for the others.
+            let px = match which {
+                Corner::TopLeft | Corner::BottomLeft => px,
+                Corner::TopRight | Corner::BottomRight => cells - 1 - px,
+            };
+            let py = match which {
+                Corner::TopLeft | Corner::TopRight => py,
+                Corner::BottomLeft | Corner::BottomRight => h - 1 - py,
+            };
+            let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
+            // How far outside the box, and outside its surface: under zero is
+            // inside. Round the corner both are arcs about one center, and the
+            // line between them goes from one thickness to the other.
+            let (outside, off_surface) = if x < cx && y < cy {
+                let (ux, uy) = (cx - x, cy - y);
+                let from = ux.hypot(uy);
+                let thick = (across * uy + side * ux) / (ux + uy);
+                (from - radius, from - (radius - thick))
+            } else {
+                (-(x - left).min(y), -(x - left - side).min(y - across))
+            };
+            let (shown, surface) = (cover(outside), cover(off_surface));
+            for i in 0..3 {
+                let mixed = f32::from(stroke[i]) * (1.0 - surface) + f32::from(fill[i]) * surface;
+                out.push(mixed.round() as u8);
+            }
+            out.push((shown * 255.0).round() as u8);
+        }
+    }
+    out
+}
+
+/// A corner's picture and the text that draws it. The picture is kept
+/// because the text is blank without it (`image::tiles`).
+type Drawn = (Arc<Vec<u8>>, String);
+
+/// What a corner was drawn from: which, the cell's size, the line, the surface.
+type From = (Corner, (u32, u32), [u8; 3], [u8; 3]);
+
+/// The corners drawn so far: a handful, one for each corner in each color of
+/// the line.
+static CORNERS: LazyLock<Mutex<HashMap<From, Drawn>>> = LazyLock::new(Default::default);
+
+/// `which` corner of a raised box as text, `CORNER_CELLS` cells of it, or
+/// `None` where the terminal draws no pictures in text.
+fn corner(which: Corner, stroke: [u8; 3], fill: [u8; 3]) -> Option<String> {
+    let cell = crate::term_info().cell;
+    let mut held = CORNERS.lock().ok()?;
+    if let Some((_, text)) = held.get(&(which, cell, stroke, fill)) {
+        return Some(text.clone());
+    }
+    let pixels = corner_pixels(which, cell, stroke, fill);
+    let png = Arc::new(crate::image::png(cell.0 * u32::from(CORNER_CELLS), &pixels));
+    let text = crate::image::tiles(&png, CORNER_CELLS, 1)?.pop()?;
+    held.insert((which, cell, stroke, fill), (png, text.clone()));
+    Some(text)
+}
 
 /// A toolbar: `inner` cells, the first of them at `first`, with `fill` where
 /// no item is: `line`, the border's own, for `Ink::Edge`. `on` is the stop the
@@ -887,6 +1026,7 @@ mod tests {
             lit: 211,
             dim: 240,
             surface: String::new(),
+            corners: None,
         };
         let rows = d.rows(dock, &berth, &tools, &look).unwrap();
         assert_eq!(rows.len(), usize::from(berth.height()));
@@ -932,6 +1072,40 @@ mod tests {
         assert_eq!(rows[2], " \u{2570}── 3 files ─────── Send ──\u{256f} ");
     }
 
+    /// A corner's picture is the screen outside the curve, the line along it
+    /// and the surface inside, and where it meets the rows beside it it is
+    /// what the glyphs there draw.
+    #[test]
+    fn a_corner_is_cut_round_and_meets_the_line_beside_it() {
+        let (stroke, fill) = ([200, 0, 0], [0, 0, 200]);
+        let (w, h) = (11, 25);
+        let pixels = corner_pixels(Corner::TopLeft, (w, h), stroke, fill);
+        let at = |pixels: &[u8], x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * w * 2 + x) * 4) as usize;
+            pixels[i..i + 4].try_into().unwrap()
+        };
+        let line = [200, 0, 0, 255];
+        let surface = [0, 0, 200, 255];
+        // A quarter of 11 and an eighth of 25 are three pixels each.
+        // Down the side, under the curve: the screen, three of line, surface.
+        assert_eq!(at(&pixels, 7, 24)[3], 0);
+        assert_eq!([8, 9, 10].map(|x| at(&pixels, x, 24)), [line; 3]);
+        assert_eq!(at(&pixels, 11, 24), surface);
+        // Across the top, past the curve: three of line, then surface.
+        assert_eq!([0, 1, 2].map(|y| at(&pixels, 21, y)), [line; 3]);
+        assert_eq!(at(&pixels, 21, 3), surface);
+        // The corner itself is off, and nothing left of the line is drawn.
+        assert_eq!(at(&pixels, 8, 0)[3], 0);
+        assert!((0..h).all(|y| at(&pixels, 0, y)[3] == 0));
+        // The others are this one turned over.
+        let right = corner_pixels(Corner::TopRight, (w, h), stroke, fill);
+        let under = corner_pixels(Corner::BottomRight, (w, h), stroke, fill);
+        for (x, y) in [(8, 0), (9, 24), (11, 24), (21, 1), (14, 6)] {
+            assert_eq!(at(&right, 21 - x, y), at(&pixels, x, y));
+            assert_eq!(at(&under, 21 - x, 24 - y), at(&pixels, x, y));
+        }
+    }
+
     /// A raised box is its surface between its two side lines and nowhere
     /// else, on every row, with its top and bottom lines on rows of it.
     #[test]
@@ -945,6 +1119,7 @@ mod tests {
             lit: 211,
             dim: 240,
             surface: surface.into(),
+            corners: None,
         };
         let rows: Vec<String> = d
             .rows(&dock, &berth, &[], &look)
@@ -1023,6 +1198,7 @@ mod tests {
                 lit: 211,
                 dim: 240,
                 surface: String::new(),
+                corners: None,
             };
             let rows = d.rows(&dock, &berth, &[], &look).unwrap();
             String::from_utf8(rows[1].clone()).unwrap()

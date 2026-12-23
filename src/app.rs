@@ -974,7 +974,12 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     (None, _) => Some((frame.pane_top + 1, pane_lines)),
                     (_, place) => place,
                 };
-                let own = region_keys(frame.focus, columns.left(), at);
+                // A screen that names its keys one by one has few words for
+                // each, and the framework's beside them are as short.
+                let own = match styled.is_some() {
+                    true => brief_keys(frame.focus, columns.left(), at),
+                    false => region_keys(frame.focus, columns.left(), at),
+                };
                 // The pane is not on the screen to be seen, so it has to be
                 // said that there is one.
                 let beside = (frame.focus == Focus::List && paned && !columns.right())
@@ -3241,8 +3246,9 @@ fn tint(fg: [u8; 3], bg: [u8; 3], pct: u32) -> String {
     format!("\x1b[48;2;{r};{g};{b}m")
 }
 
-/// The background shaded toward black: the surface of what is around the
-/// content and not part of it, such as a footer that names its keys one by one.
+/// The surface of what is around the content and not part of it, such as a
+/// footer that names its keys one by one: black in a dark theme, and the
+/// background a little greyer in a light one.
 ///
 /// `tint` cannot make it. It mixes in the foreground, which in a dark theme is
 /// the lighter of the two, so what it makes is lifted off the screen and never
@@ -3250,10 +3256,10 @@ fn tint(fg: [u8; 3], bg: [u8; 3], pct: u32) -> String {
 ///
 /// A black background has nothing darker and comes back as it is.
 pub(crate) fn shade(fg: [u8; 3], bg: [u8; 3]) -> [u8; 3] {
-    /// Percent of the way to black in a dark theme. Over half, because two dark
-    /// colors are hard to tell apart: `#1a1b26` has to come out near `#0b0c11`
-    /// to be seen as another surface.
-    const DARK: u32 = 55;
+    /// Percent of the way to black in a dark theme: all of it (Riley,
+    /// 2026-12-23). Part of the way, `#1a1b26` came out `#0b0c11`, a third
+    /// near-black beside the theme's two that was read as neither.
+    const DARK: u32 = 100;
     /// The same in a light theme, where a little grey on white is seen at once
     /// and more would make the strip the heaviest thing on the screen.
     const LIGHT: u32 = 6;
@@ -4026,16 +4032,41 @@ fn region_keys(focus: Focus, widens: bool, at: Option<(usize, usize)>) -> Option
             key("i", "type"),
             key("esc", "back up"),
         ]),
-        Focus::Dock(_, At::Typing) => Some(vec![
-            key("enter", "new line"),
-            key("ctrl-s", "send"),
-            key("esc", "stop typing"),
-        ]),
+        Focus::Dock(_, At::Typing) => {
+            Some(vec![key("enter", "new line"), key("esc", "stop typing")])
+        }
         Focus::Dock(_, At::Tools) => Some(vec![
             key("h/l", "along the tools"),
             key("enter", "picks"),
             key("k", "back to the text"),
         ]),
+    }
+}
+
+/// `region_keys` in as few words, for a footer of items: one `hjkl navigate`
+/// for the four that move, wherever they go from here, and after it only the
+/// keys that do something else.
+///
+/// Where each of the four leads is not said. It is the same everywhere, to
+/// what is next on that side, and a footer that spelled it out for every
+/// region was mostly the same sentence again.
+fn brief_keys(focus: Focus, widens: bool, at: Option<(usize, usize)>) -> Option<Vec<FooterItem>> {
+    let key = FooterItem::new;
+    let moves = || key("hjkl", "navigate");
+    match focus {
+        Focus::List => None,
+        Focus::Sidebar | Focus::Header(_) | Focus::Dock(_, At::Tools) => {
+            Some(vec![moves(), key("enter", "pick")])
+        }
+        Focus::Tabs => Some(vec![moves(), key("enter", "open")]),
+        Focus::Pane => {
+            let mut keys = vec![moves(), key("ctrl-d/u", "page")];
+            keys.extend(widens.then(|| key("enter", "widen")));
+            keys.extend(at.map(|(line, of)| FooterItem::note(format!("line {line} of {of}"))));
+            Some(keys)
+        }
+        Focus::Dock(_, At::Text) => Some(vec![moves(), key("i", "type"), key("esc", "back")]),
+        Focus::Dock(_, At::Typing) => Some(vec![key("enter", "new line"), key("esc", "stop")]),
     }
 }
 
@@ -4125,6 +4156,40 @@ mod tests {
         assert_eq!(above(Some(&berth), 1, 22), 19);
         // Under a header that is lower than the box, it has no rows.
         assert_eq!(above(Some(&berth), 21, 3), 0);
+    }
+
+    /// In few words every region that is walked says so the same way, and
+    /// typing still names no key that would be typed.
+    #[test]
+    fn the_brief_keys_say_the_four_that_move_once() {
+        use crate::dock::At;
+        use crate::screen::Column;
+        let said =
+            |focus| crate::footer::said(&super::brief_keys(focus, true, Some((1, 6))).unwrap());
+        for focus in [
+            Focus::Sidebar,
+            Focus::Tabs,
+            Focus::Header(Column::List),
+            Focus::Pane,
+            Focus::Dock(Column::List, At::Text),
+            Focus::Dock(Column::Pane, At::Tools),
+        ] {
+            assert!(said(focus).starts_with("hjkl navigate"), "{}", said(focus));
+        }
+        assert!(
+            said(Focus::Pane).ends_with("line 1 of 6"),
+            "{}",
+            said(Focus::Pane)
+        );
+        assert!(super::brief_keys(Focus::List, true, None).is_none());
+        let typing = super::brief_keys(Focus::Dock(Column::List, At::Typing), false, None);
+        for item in typing.unwrap() {
+            assert!(
+                item.key.chars().count() > 1,
+                "{:?} would be typed",
+                item.key
+            );
+        }
     }
 
     /// Typing, a letter is text: none of the keys named may be one.
@@ -5147,13 +5212,13 @@ mod tests {
         assert_ne!(style("enter"), style("open"), "{drawn:?}");
     }
 
-    /// Darker than the screen in either theme, by much where the screen is dark
-    /// and by little where it is light.
+    /// Black where the screen is dark, and a little darker than the screen
+    /// where it is light.
     #[test]
     fn the_sunk_surface_is_under_the_background() {
         let lit = |c: [u8; 3]| c.iter().map(|&v| u32::from(v)).sum::<u32>();
         let (night, day) = ([0x1a, 0x1b, 0x26], [0xe0, 0xde, 0xf4]);
-        assert_eq!(shade(day, night), [0x0b, 0x0c, 0x11]);
+        assert_eq!(shade(day, night), [0; 3]);
         let light = shade(night, day);
         assert!(
             lit(light) < lit(day) && lit(day) - lit(light) < 60,

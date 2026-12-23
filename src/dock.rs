@@ -75,8 +75,7 @@ pub(crate) fn walks(at: At, action: Action) -> bool {
         | Action::Open
         | Action::Leftmost
         | Action::Rightmost
-        | Action::Activate
-        | Action::Ctrl('s') => at != At::Typing,
+        | Action::Activate => at != At::Typing,
         Action::Key('i') => at == At::Text,
         _ => false,
     }
@@ -162,7 +161,6 @@ impl Docked {
             Action::End => self.text.move_end(),
             Action::Up => self.text.move_up(wrap),
             Action::Down => self.text.move_down(wrap),
-            Action::Save => return Typed::Tell(DockEvent::Submit(self.text.text.clone())),
             // The screen's own shortcut, which has to work where the text is
             // written: an emoji is wanted in the middle of a sentence.
             Action::Alt(_) => return Typed::Tell(DockEvent::Key(action)),
@@ -180,9 +178,6 @@ impl Docked {
     /// A key `walks` says is the box's, pressed at `at` with nobody typing.
     /// `reach` is the toolbar's stops that are drawn, left to right.
     pub fn walked(&mut self, at: At, action: Action, wrap: usize, reach: &[usize]) -> Walked {
-        if action == Action::Ctrl('s') {
-            return Walked::Tell(DockEvent::Submit(self.text.text.clone()));
-        }
         if at == At::Tools {
             return match action {
                 Action::Up | Action::Cancel => Walked::Text,
@@ -251,41 +246,21 @@ impl Docked {
         };
         let prompting = self.text.text.is_empty() && look.at != Some(At::Typing);
 
-        // A raised box is its surface with a line around it, and the line is
-        // ON the edge of the surface: an eighth of a cell, against the outer
-        // side of the cells a border has, which are otherwise surface. So
-        // those cells are the room inside the box, and it costs no row and no
-        // cell more than a border did. A box-drawing line runs through the
-        // middle of its cell, so the surface either stops short of it or goes
-        // half a cell past it, and each of those is two edges.
-        let raised = !look.surface.is_empty();
-        let on_surface = |cells: String| match raised {
-            true => {
-                let laid = crate::app::laid(cells.as_bytes(), &look.surface, 0);
+        // A raised box is on its surface border and all. A line is in the
+        // middle of its cell, so half a cell of the surface is outside it: the
+        // box is a lighter slab with its outline a little way in. Filled
+        // between the lines only, the gap is the screen's and the box is a
+        // frame with a panel loose inside it.
+        let on_surface = |row: String| match look.surface.is_empty() {
+            true => row,
+            false => {
+                let laid = crate::app::laid(row.as_bytes(), &look.surface, 0);
                 String::from_utf8_lossy(&laid).into_owned()
             }
-            false => cells,
         };
-        // The line of a side, then of the top and of the bottom with the
-        // corners they end in.
-        let (left, right) = match raised {
-            true => ('\u{258f}', '\u{2595}'),
-            false => ('\u{2502}', '\u{2502}'),
-        };
-        let (top, bottom) = match raised {
-            true => (
-                ('\u{1fb7d}', "\u{2594}", '\u{1fb7e}'),
-                ('\u{1fb7c}', "\u{2581}", '\u{1fb7f}'),
-            ),
-            false => (
-                ('\u{256d}', "\u{2500}", '\u{256e}'),
-                ('\u{2570}', "\u{2500}", '\u{256f}'),
-            ),
-        };
-        let line = |(from, along, to): (char, &str, char)| {
-            on_surface(format!("{edge}{from}{along}{edge}{to}"))
-        };
-        let mut bodies = vec![line((top.0, &top.1.repeat(inner), top.2))];
+        let dashes = "\u{2500}".repeat(inner);
+        let mut bodies = vec![on_surface(format!("{edge}\u{256d}{dashes}\u{256e}"))];
+        let row = |inside: String| on_surface(format!("{edge}\u{2502}{inside}{edge}\u{2502}"));
         for i in 0..shown {
             let line = self.text.scroll + i;
             let (text, cells) = match lines.get(line) {
@@ -296,22 +271,19 @@ impl Docked {
                 None => Default::default(),
             };
             let pad = " ".repeat(content.saturating_sub(cells));
-            bodies.push(on_surface(format!(
-                "{edge}{left}{OFF} {text}{pad} {edge}{right}"
-            )));
+            bodies.push(row(format!("{OFF} {text}{pad} ")));
         }
         let on = (look.at == Some(At::Tools)).then_some(self.stop);
         let first = berth.x + INSET + 1;
-        let strip = |fill| strip(tools, first, inner, fill, bottom.1, on, (colour, look.lit));
+        let strip = |fill| strip(tools, first, inner, fill, on, (colour, look.lit));
         if berth.tools_row {
-            let tools = strip(Ink::Plain);
-            bodies.push(on_surface(format!("{edge}{left}{tools}{edge}{right}")));
+            bodies.push(row(strip(Ink::Plain)));
         }
         let foot = match dock.tools_in_border {
             true => strip(Ink::Edge),
-            false => bottom.1.repeat(inner),
+            false => dashes,
         };
-        bodies.push(line((bottom.0, &foot, bottom.2)));
+        bodies.push(on_surface(format!("{edge}\u{2570}{foot}{edge}\u{256f}")));
 
         let gap = " ".repeat(INSET.into());
         let mut out = Vec::with_capacity(bodies.len());
@@ -483,19 +455,18 @@ enum Ink {
 }
 
 /// A toolbar: `inner` cells, the first of them at `first`, with `fill` where
-/// no item is: `line`, the border's own, for `Ink::Edge`. `on` is the stop the
-/// brackets are around, and `colours` the border's and the brackets'.
+/// no item is. `on` is the stop the brackets are around, and `colours` the
+/// border's and the brackets'.
 fn strip(
     tools: &[Tool],
     first: u16,
     inner: usize,
     fill: Ink,
-    line: &str,
     on: Option<usize>,
     (edge, lit): (u8, u8),
 ) -> String {
     let filler = match fill {
-        Ink::Edge => line,
+        Ink::Edge => "\u{2500}",
         _ => " ",
     };
     let mut cells: Vec<(Ink, &str)> = vec![(fill, filler); inner];
@@ -700,17 +671,16 @@ mod tests {
     }
 
     #[test]
-    fn enter_is_a_new_line_and_ctrl_s_sends() {
+    fn enter_is_a_new_line_and_no_key_sends() {
         let mut d = held(&dock("one", 4));
         assert_eq!(
             d.typed(Action::Accept, 20),
             Typed::Tell(DockEvent::Changed("one\n".into()))
         );
         d.typed(Action::Type('2'), 20);
-        assert_eq!(
-            d.typed(Action::Save, 20),
-            Typed::Tell(DockEvent::Submit("one\n2".into()))
-        );
+        // `ctrl-s` is no key here: what the text is for is a stop's to do.
+        assert_eq!(d.typed(Action::Save, 20), Typed::Nothing);
+        assert_eq!(d.text.text, "one\n2");
         // A key that moves the caret is not a change to tell of.
         assert_eq!(d.typed(Action::Left, 20), Typed::Nothing);
         assert_eq!(d.typed(Action::Cancel, 20), Typed::Stop);
@@ -801,10 +771,8 @@ mod tests {
         assert_eq!(walk(&mut d, Action::Down), Walked::Stayed);
         assert_eq!(walk(&mut d, Action::Up), Walked::Text);
         assert_eq!(walk(&mut d, Action::Cancel), Walked::Text);
-        assert_eq!(
-            walk(&mut d, Action::Ctrl('s')),
-            Walked::Tell(DockEvent::Submit("text".into()))
-        );
+        assert!(!walks(At::Text, Action::Ctrl('s')));
+        assert!(!walks(At::Tools, Action::Ctrl('s')));
     }
 
     #[test]
@@ -907,10 +875,10 @@ mod tests {
         assert_eq!(rows[2], " \u{2570}── 3 files ─────── Send ──\u{256f} ");
     }
 
-    /// A raised box is its surface from its first cell to its last, on every
-    /// row, with a line an eighth of a cell wide along each outer edge.
+    /// A raised box is its surface from one border to the other, on every
+    /// row, and the screen's own background again after it.
     #[test]
-    fn a_raised_box_is_its_surface_with_a_line_on_each_edge() {
+    fn a_raised_box_is_filled_border_and_all() {
         let dock = dock("hi", 3);
         let mut d = held(&dock);
         let berth = berth(&dock, &d, (0, 40), 10, 20).unwrap();
@@ -921,29 +889,13 @@ mod tests {
             dim: 240,
             surface: surface.into(),
         };
-        let rows: Vec<String> = d
-            .rows(&dock, &berth, &[], &look)
-            .unwrap()
-            .into_iter()
-            .map(|row| String::from_utf8(row).unwrap())
-            .collect();
-        let ends = |row: &str, from: char, to: char| {
-            let shown = plain(row.as_bytes());
-            let shown = shown.trim();
-            assert!(shown.starts_with(from) && shown.ends_with(to), "{shown:?}");
-        };
-        ends(&rows[0], '\u{1fb7d}', '\u{1fb7e}');
-        ends(&rows[rows.len() - 1], '\u{1fb7c}', '\u{1fb7f}');
-        assert!(rows[0].contains(&"\u{2594}".repeat(10)), "{:?}", rows[0]);
-        for row in &rows[1..rows.len() - 1] {
-            ends(row, '\u{258f}', '\u{2595}');
-        }
-        for row in &rows {
+        for row in d.rows(&dock, &berth, &[], &look).unwrap() {
+            let row = String::from_utf8(row).unwrap();
             let from = row.find(surface).expect("the surface");
-            let after = format!("\x1b[0m\x1b[0m{}", " ".repeat(INSET.into()));
-            let inside = row[from..].strip_suffix(&after).expect("reset after it");
             // Put back after every reset inside the box, so no cell of it is
             // left on the screen's background.
+            let after = format!("\x1b[0m\x1b[0m{}", " ".repeat(INSET.into()));
+            let inside = row[from..].strip_suffix(&after).expect("reset after it");
             for (at, _) in inside.match_indices("\x1b[0m") {
                 assert!(inside[at + 4..].starts_with(surface), "{row:?}");
             }

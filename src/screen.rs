@@ -387,12 +387,10 @@ pub enum DockEvent {
     /// The text is now this. Told after every change to it, a `DockEdit`
     /// included, so a draft can be kept as it is written.
     Changed(String),
-    /// `ctrl-s`: do what the text is for. The box keeps the text until told
-    /// otherwise (`DockEdit::Replace`), since only the screen knows whether
-    /// it went.
-    Submit(String),
     /// `enter` on a stop of `Dock::tools`, by its number as `HeaderItem::stop`
-    /// counts them.
+    /// counts them. Doing what the text is for is one of these and has no key
+    /// of its own. The box keeps the text until told otherwise
+    /// (`DockEdit::Replace`), since only the screen knows whether it went.
     Tool(usize),
     /// A key pressed in the box while nobody is typing, that the box has no
     /// use for. Answered with `Flow::Continue` it goes on to the column's own
@@ -626,7 +624,7 @@ pub trait Screen {
     ///
     /// With `Some`, each key is drawn bright and its label quiet, the keys
     /// that are the framework's own are drawn the same way after them, and the
-    /// footer's rows are a darker strip from edge to edge. Items that do not
+    /// footer's rows are a strip from edge to edge, black in a dark theme. Items that do not
     /// fit one line go on in the next, each whole, and the list gives up the
     /// rows. An empty list is the strip with the framework's keys alone.
     ///

@@ -374,8 +374,8 @@ const CHECKS: &[(&str, Check)] = &[
         the_toolbar_is_under_the_text_and_enter_picks,
     ),
     (
-        "ctrl_s_in_the_box_sends_what_is_written",
-        ctrl_s_in_the_box_sends_what_is_written,
+        "sending_is_a_stop_and_ctrl_s_is_no_key",
+        sending_is_a_stop_and_ctrl_s_is_no_key,
     ),
     (
         "k_from_the_first_line_of_the_box_is_the_list",
@@ -686,21 +686,30 @@ fn the_toolbar_is_under_the_text_and_enter_picks() -> Result<(), String> {
     })
 }
 
-fn ctrl_s_in_the_box_sends_what_is_written() -> Result<(), String> {
+fn sending_is_a_stop_and_ctrl_s_is_no_key() -> Result<(), String> {
     let mut t = Term::open("docked", 24, 80)?;
     into_the_box(&mut t)?;
     t.send("ione\rtwo")?;
     t.wait("two lines", |t| t.shows("\u{2502} two"))?;
-    t.send("\x13")?; // ctrl-s
-    t.wait("the screen was handed the text", |t| {
-        t.shows("said submit one/two")
+    // ctrl-s, then a letter: the letter is the next thing that happens.
+    t.send("\x13")?;
+    t.send("!")?;
+    t.wait("ctrl-s did nothing and the box is still typed in", |t| {
+        t.shows("\u{2502} two!") && !t.shows("said tool")
+    })?;
+    stop_typing(&mut t)?;
+    t.send("j")?;
+    t.wait("j from the last line is Send", |t| {
+        t.bracketed().as_deref() == Some("Send")
+    })?;
+    t.send("\r")?;
+    t.wait("the screen was told the stop, with the text", |t| {
+        t.shows("said tool 1 with one/two!")
     })?;
     // The screen emptied the box, which only it knew to do.
     t.wait("and the box is empty and one line again", |t| {
-        !t.shows("\u{2502} one") && !t.shows("\u{2502} two")
-    })?;
-    t.send("x")?;
-    t.wait("still typing, in the empty box", |t| t.shows("\u{2502} x"))
+        !t.shows("\u{2502} one") && !t.shows("\u{2502} two!")
+    })
 }
 
 fn k_from_the_first_line_of_the_box_is_the_list() -> Result<(), String> {
@@ -2483,8 +2492,9 @@ fn a_footer_of_items_is_a_strip_across_the_window() -> Result<(), String> {
         ));
     }
     t.send("l")?;
+    // Beside items the framework's keys are in as few words as the screen's.
     t.wait("the pane's keys on the strip", |t| {
-        t.footer().contains("h back to the list") && strip(t, 23, 100)
+        t.footer().starts_with("hjkl navigate") && strip(t, 23, 100)
     })?;
     t.send("h/ab")?;
     t.wait("what is typed on the strip", |t| {
@@ -4131,15 +4141,15 @@ impl Screen for Docked {
                 }
                 return Flow::Continue;
             }
-            DockEvent::Submit(text) => {
-                self.said = format!("submit {}", text.replace('\n', "/"));
-                self.edit = Some(DockEdit::Replace(String::new()));
-            }
             DockEvent::Tool(0) if column == Column::Pane => {
                 self.said = "tool 0 in the pane".into();
             }
             DockEvent::Tool(0) => self.edit = Some(DockEdit::Insert(":tada:".into())),
-            DockEvent::Tool(stop) => self.said = format!("tool {stop} with {kept}"),
+            // The last stop is Send, and what was sent is not left in the box.
+            DockEvent::Tool(stop) => {
+                self.said = format!("tool {stop} with {kept}");
+                self.edit = Some(DockEdit::Replace(String::new()));
+            }
             DockEvent::Key(Action::Key('n')) => self.room = 1 - self.room,
             DockEvent::Key(_) => return Flow::Continue,
         }

@@ -127,11 +127,13 @@ were; trim them here.
   five with `…`, it was agreed to by somebody who had not read the end of it.
 - **A key in the footer is one the screen named, never a word cut out of its string.**
   `Screen::footer_items` is for a screen that wants its keys bright and what they do quiet,
-  on a strip darker than the screen (`app::shade`), and one that names none is drawn as it
+  on a strip that is black in a dark theme (`app::shade`), and one that names none is drawn as it
   always was, to the byte. The first word of each piece of a footer string is a key in
   `enter open` and is not in `could not send`, so the string is never taken apart. The
   framework's own keys are items too (`framework_keys`, `region_keys`), drawn like the
-  screen's on a screen with items and said as the strings they were on any other.
+  screen's on a screen with items and said as the strings they were on any other. Beside
+  items a region's keys are in few words (`brief_keys`): `hjkl navigate` once for the four
+  that move, and then only the keys that do something else.
 
   *The strip's colors come from the terminal's two*, the key in the foreground and the
   rest part of the way to the surface: a grey picked from the 256 for a dark theme is white
@@ -373,19 +375,20 @@ were; trim them here.
 
   *`Dock::raised` fills the box* with the background part of the way to the foreground
   (`RAISED`), lighter in a dark theme, so it stands over the rows where a border alone is
-  an outline on them. Its line is an eighth of a cell along the OUTER side of the cells a
-  border has (`▔ ▁ ▏ ▕`), and those cells are surface: the room inside the box, for no row
-  more. A box-drawing line is in the middle of its cell, so a surface either stops short of
-  it or runs half a cell past it. The four corners are from Symbols for Legacy Computing
-  (U+1FB7C to U+1FB7F), which WezTerm draws itself (seen 2026-12-23) and a terminal that
-  leaves them to a font without them shows as missing.
+  an outline on them. The border's cells are filled too, which leaves half a cell of the
+  surface outside the line: a line is in the middle of its cell. Two ways around that were
+  drawn and rejected (2026-12-23). A line an eighth of a cell wide on the edge of the
+  surface, from the block elements, was exact and Riley found it worse: square, and
+  heavier across than down the sides. The surface between the lines only left the
+  screen's background in the gap, a frame with a panel loose inside it.
 
   *On a flat screen a box ends on the row above the footer*, which a list leaves blank.
 
   *`enter` is a new line.* A message is as often three lines as one, and without a keyboard
   protocol this never turns on, a terminal sends the same byte for shift-enter as for
   enter, so one of the two had to be reached another way. Sending is `enter` on a stop of
-  the toolbar, where `j` from the last line lands, or `ctrl-s`.
+  the toolbar, where `j` from the last line lands, and has no key of its own (Riley,
+  2026-12-23): a chord that does what two keys already do is one more thing to learn.
 
   *There is no vim in it.* With nobody typing, the box has the keys everything else has:
   `h j k l` move the caret and leave at the edges of the text, `gg G 0 $` are its ends, `i`

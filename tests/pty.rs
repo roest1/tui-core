@@ -85,6 +85,11 @@ const CHECKS: &[(&str, Check)] = &[
         a_header_is_walked_stop_by_stop,
     ),
     (
+        "a_menu_opens_under_what_was_pressed",
+        a_menu_opens_under_what_was_pressed,
+    ),
+    ("a_menu_has_every_key", a_menu_has_every_key),
+    (
         "a_program_that_fails_says_why_until_a_key",
         a_program_that_fails_says_why_until_a_key,
     ),
@@ -438,6 +443,11 @@ fn a_tall_block_is_scrolled_before_it_is_left() -> Result<(), String> {
     t.wait("one row further, and the cursor still on it", |t| {
         t.line(1).contains("long-01") && t.footer().starts_with("on row 8.")
     })?;
+    // Its first row, which the cursor is on, is over the top of the list.
+    t.send("m")?;
+    t.wait("a menu beside it", |t| t.shows("[ Copy ]"))?;
+    t.send("k")?;
+    t.wait("the menu closed", |t| !t.shows("Copy"))?;
     t.send("jjjjjjjj")?;
     t.wait("its last row, and the cursor still on it", |t| {
         t.line(11).contains("long-19") && t.footer().starts_with("on row 8.")
@@ -562,6 +572,56 @@ fn a_header_is_walked_stop_by_stop() -> Result<(), String> {
     t.send("j")?;
     t.wait("j comes back down into the rows", |t| {
         t.bracketed().as_deref() == Some("msg-one")
+    })
+}
+
+/// Onto the stop of `headed-menu` that has a menu, and `enter`.
+fn open_the_menu(t: &mut Term) -> Result<(), String> {
+    t.wait("the headers", |t| whole(t) && t.line(0).contains("Acme"))?;
+    t.send("k0\r")?;
+    t.wait("the menu, on the item the screen named", |t| {
+        t.shows("[ Globex ]") && t.shows("Initech")
+    })
+}
+
+fn a_menu_opens_under_what_was_pressed() -> Result<(), String> {
+    let mut t = Term::open("headed-menu", 28, 140)?;
+    open_the_menu(&mut t)?;
+    // From the first row down. A cell to the right of the stop, which is as
+    // near the window's edge as the menu's own edge and brackets let it be.
+    let text = column_of(&t, 0, "Acme").map(|x| x + 1);
+    if [(2, "Acme"), (3, "Globex"), (4, "Initech")].map(|(y, item)| column_of(&t, y, item))
+        != [text; 3]
+    {
+        return Err(format!("  the menu is not under its stop\n{}", t.grid));
+    }
+    if !t.footer().contains("esc close") || t.footer().contains("filter") {
+        return Err(format!("  the footer is not the menu's\n{}", t.grid));
+    }
+    // It covers the sidebar and nothing past it.
+    if t.shows("side-one") || !t.shows("msg-one") {
+        return Err(format!("  it does not cover what it should\n{}", t.grid));
+    }
+    t.send("j\r")?;
+    t.wait(
+        "the screen is told which, and what was under it is back",
+        |t| t.line(0).contains("chose Some(2)") && t.shows("side-one") && !t.shows("Initech"),
+    )?;
+    // The keys are where they were.
+    t.wait("on the stop", |t| t.bracketed().as_deref() == Some("Acme"))
+}
+
+fn a_menu_has_every_key() -> Result<(), String> {
+    let mut t = Term::open("headed-menu", 28, 140)?;
+    open_the_menu(&mut t)?;
+    // `z` is the list's, `/` and `<` the framework's, and none of them acts.
+    t.send("z/<gg")?;
+    t.wait("only the menu's cursor moved", |t| {
+        t.shows("[ Acme ]") && t.line(0).contains("#general ") && !t.shows("z on a row")
+    })?;
+    t.send("k")?;
+    t.wait("k from the first item closes it", |t| {
+        t.line(0).contains("chose None") && t.shows("side-one")
     })
 }
 
@@ -955,6 +1015,19 @@ fn a_header_is_between_the_tabs_and_the_rows() -> Result<(), String> {
     })?;
     t.send("j")?;
     t.wait("and again, the rows", |t| t.shows("[ msg-one ]"))
+}
+
+/// The column `text` starts in on `row`. Right only where nothing on the row
+/// before it is two cells wide.
+fn column_of(t: &Term, row: usize, text: &str) -> Option<usize> {
+    let line = t.line(row);
+    line.find(text).map(|at| line[..at].chars().count())
+}
+
+/// Whether the last thing in a frame is drawn: a check
+/// that reads the screen without waiting has to start from a whole one.
+fn whole(t: &Term) -> bool {
+    t.footer().contains("quit")
 }
 
 fn a_sidebar_cursor_follows_its_row_id() -> Result<(), String> {
@@ -2672,6 +2745,10 @@ fn show(which: &str) {
             on: 1001,
             ..Headed::default()
         }),
+        "headed-menu" => Box::new(Headed {
+            menu: true,
+            ..Headed::default()
+        }),
         "docked" => Box::new(Docked::default()),
         "docked-pane" => Box::new(Docked {
             paned: true,
@@ -2759,8 +2836,14 @@ impl Screen for Talk {
     fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
         Pane::default()
     }
-    fn on_action(&mut self, _: Action, _: usize) -> Flow {
-        Flow::Continue
+    fn on_action(&mut self, action: Action, _: usize) -> Flow {
+        match action {
+            Action::Key('m') => Flow::Menu {
+                items: vec!["Copy".into(), "Delete".into()],
+                at: 0,
+            },
+            _ => Flow::Continue,
+        }
     }
 }
 
@@ -3649,7 +3732,8 @@ impl Screen for Portrait {
 /// the list's and the pane's a name and one stop. The list's says what was
 /// last done, because the footer is the header's while it has the keys.
 ///
-/// `chrome` puts a line under the headers.
+/// `chrome` puts a line under the headers, and `menu` has the first stop open
+/// one.
 #[derive(Default)]
 struct Headed {
     picked: String,
@@ -3659,6 +3743,7 @@ struct Headed {
     history: Option<usize>,
     /// The row under the cursor, by `Row::moves_as`.
     on: u64,
+    menu: bool,
 }
 
 impl Headed {
@@ -3696,7 +3781,17 @@ impl Screen for Headed {
         if action != Action::Activate {
             return Flow::Continue;
         }
+        if self.menu && (column, stop) == (Column::Sidebar, 0) {
+            return Flow::Menu {
+                items: ["Acme", "Globex", "Initech"].map(String::from).into(),
+                at: 1,
+            };
+        }
         self.picked = format!("{column:?}:{stop}");
+        Flow::Dirty
+    }
+    fn chosen(&mut self, item: Option<usize>) -> Flow {
+        self.picked = format!("chose {item:?}");
         Flow::Dirty
     }
     fn sidebar(&mut self) -> Vec<Row> {

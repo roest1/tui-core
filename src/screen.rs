@@ -492,6 +492,19 @@ pub enum Flow {
         /// Optional character limit shown as a live counter (`n/max`).
         max_len: Option<usize>,
     },
+    /// Ask which of a few things is meant, in a menu beside what was pressed:
+    /// under a header's stop or a row, over a dock's. `Screen::chosen` is told.
+    ///
+    /// For a choice that is read at a glance, such as which workspace. A list
+    /// long enough to be searched is a screen to `Push`, which has `/`. While
+    /// it is open it has every key: `j` and `k` move, `enter` picks, and `esc`
+    /// or `k` from the first item closes it.
+    Menu {
+        /// One line each, colors kept.
+        items: Vec<String>,
+        /// The item the cursor starts on.
+        at: usize,
+    },
     /// Open an interactive program (e.g. `nvim` or `oil.nvim`) on its own PTY
     /// inside a centered, bordered modal overlay, then read `result_path` when
     /// it exits cleanly and deliver the text to `Screen::answered`.
@@ -769,6 +782,13 @@ pub trait Screen {
     /// the text and nothing else. A screen that can ask more than one thing
     /// keeps a field saying which, the same way a pending confirm does.
     fn answered(&mut self, _text: Option<String>) -> Flow {
+        Flow::Continue
+    }
+
+    /// The item picked from a `Flow::Menu`, counted from 0, or `None` if it was
+    /// closed without one. As for `answered`, the screen remembers what the
+    /// menu was of.
+    fn chosen(&mut self, _item: Option<usize>) -> Flow {
         Flow::Continue
     }
 

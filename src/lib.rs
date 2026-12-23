@@ -21,6 +21,7 @@ mod footer;
 mod glide;
 pub mod host;
 pub mod image;
+mod menu;
 pub mod nav;
 pub mod probe;
 mod pty_modal;

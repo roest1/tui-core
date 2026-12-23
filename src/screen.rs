@@ -60,6 +60,8 @@ pub struct Row {
     pub id: Option<u64>,
     /// See `Row::field`.
     pub fields: Vec<(&'static str, String)>,
+    /// See `Row::block`.
+    pub block: Option<u64>,
 }
 
 impl Row {
@@ -88,7 +90,24 @@ impl Row {
             spare: &[],
             id: None,
             fields: Vec::new(),
+            block: None,
         }
+    }
+
+    /// This row is one of the rows of the item `id`: a message's name, its
+    /// lines, its picture and its reactions.
+    ///
+    /// Give every row of the item the same `id`, one after another, and no
+    /// other row of the list that one. The item under the cursor then has a
+    /// bar down its left edge, on the rows a cursor cannot stop on too, and
+    /// none of its rows wears the brackets. `j` and `k` go from item to item
+    /// unless the screen says otherwise (`Screen::block_step`), and `/` lists
+    /// all of an item if it finds any row of it.
+    ///
+    /// For the list. A sidebar's rows get the bar and are stepped one by one.
+    pub fn block(mut self, id: u64) -> Self {
+        self.block = Some(id);
+        self
     }
 
     /// Something this row is, by name, for `/` to be asked for: `author:mika`.
@@ -555,6 +574,18 @@ pub trait Screen {
     /// `dyn Screen`. `Host` forwards it, so a host answers for the tab showing.
     fn name(&self) -> &'static str {
         std::any::type_name::<Self>()
+    }
+
+    /// Whether `j` and `k` take the cursor from one item to the next, in a list
+    /// with `Row::block`s: over all the rows of a block at once.
+    ///
+    /// True, the default: the cursor rests on a block's first row that can be
+    /// picked, which is the row `on_action` is given, and has no band of its
+    /// own. A block taller than the window is scrolled a row at a key until
+    /// its end is in view, and only then left. False: the cursor goes row by
+    /// row and keeps its band, and the bar still marks the whole block.
+    fn block_step(&self) -> bool {
+        true
     }
 
     /// Which SIDEBAR row to put that cursor on, if the screen has a view.

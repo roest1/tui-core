@@ -263,6 +263,10 @@ impl Screen for Host {
         self.active().name()
     }
 
+    fn block_step(&self) -> bool {
+        self.active().block_step()
+    }
+
     fn on_action(&mut self, action: Action, sel: usize) -> Flow {
         match action {
             Action::NextTab | Action::PrevTab => {
@@ -558,6 +562,9 @@ mod tests {
             fn command(&self) -> Option<CommandLine> {
                 Some(CommandLine::new(["ls"]))
             }
+            fn block_step(&self) -> bool {
+                false
+            }
         }
         let mut h = Host::new(
             None,
@@ -581,6 +588,7 @@ mod tests {
         assert!(!h.searched(true, None));
         assert_eq!(h.title_end(), "");
         assert!(h.name().ends_with("Fake"), "{}", h.name());
+        assert!(h.block_step());
 
         h.on_action(Action::NextTab, 0);
 
@@ -607,6 +615,7 @@ mod tests {
         assert!(h.searched(true, None));
         assert_eq!(h.title_end(), "end");
         assert!(h.name().ends_with("Wide"), "{}", h.name());
+        assert!(!h.block_step());
     }
 
     #[test]

@@ -262,6 +262,40 @@ pub enum Column {
     Pane,
 }
 
+/// How the columns are set off from each other and from what is around them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Chrome {
+    /// A line between two columns, and the title or the headers on the first
+    /// row. Costs one cell a divider and nothing else.
+    #[default]
+    Flat,
+    /// Each column in a card of its own, `╭─╮ │ ╰─╯`, and the card of the
+    /// column with the keys lit.
+    ///
+    /// It takes two cells of every column's width, and a window has to be that
+    /// much wider before two or three stand side by side: three cards need
+    /// 104 cells where three flat columns need 98. `pane` is told the width
+    /// inside the card. `full_label_cells` is not: a framed screen that wraps
+    /// its rows with it passes the window less those two cells. Which rows a
+    /// card takes is `header`'s to say.
+    Framed {
+        /// Where each column's header is written.
+        header: HeaderAt,
+    },
+}
+
+/// Where a framed column says what it is: `Screen::header`, or for a list
+/// without one the title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderAt {
+    /// In the card's top border, `╭─ Acme ───── new ─╮`. The border is a row
+    /// the card has anyway, so the header costs none.
+    Border,
+    /// On the card's first row, with a line under it. Two rows the list does
+    /// not have.
+    Inside,
+}
+
 /// The line above one column: what the column is showing, and the things that
 /// can be done to it.
 ///
@@ -687,6 +721,14 @@ pub trait Screen {
     /// Default: none, and there is no box.
     fn command(&self) -> Option<CommandLine> {
         None
+    }
+
+    /// Whether the columns are drawn flat or each in a card. Default: flat.
+    ///
+    /// Asked on every frame. A screen that answers differently from one to the
+    /// next is drawn again whole.
+    fn chrome(&self) -> Chrome {
+        Chrome::Flat
     }
 
     /// The screen's type, as the compiler spells it: `github::prs::Prs`.

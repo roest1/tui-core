@@ -55,5 +55,6 @@ pub use command::CommandLine;
 pub use host::Host;
 pub use nav::Action;
 pub use screen::{
-    Column, Flow, FooterItem, Header, HeaderItem, Image, Pane, Row, Screen, Split, Tabs, Tick,
+    Chrome, Column, Flow, FooterItem, Header, HeaderAt, HeaderItem, Image, Pane, Row, Screen,
+    Split, Tabs, Tick,
 };

@@ -334,6 +334,26 @@ were; trim them here.
   rightmost column anywhere else. With `gg` and `G` any corner is two keys away. They are
   the framework's, so a screen cannot bind them.
 
+- **Cards are asked for, because they are paid for in columns.** `Screen::chrome` answers
+  `Chrome::Framed` and every column is a card of its own, `╭─╮ │ ╰─╯`, lit for the column
+  with the keys, on the footer's surface. A border is two cells of each column that hold
+  nothing, and a least width (`columns.rs`) is of what is read, so cards need a wider window
+  before they stand side by side: three from 104 cells where three flat columns fit in 98,
+  two from 84 and not 80. Measured in `app::tests::what_a_card_costs`: at 140 cells the list
+  and the pane are three narrower each, at 100 the sidebar is gone, and at 80 one card has
+  the window. A screen laid out for eighty columns would lose its pane to a default, so the
+  default is `Flat`, which is drawn as it always was.
+
+  *Rows are the cheaper part.* The bottom border is the row a flat list leaves blank over
+  the footer, and with `HeaderAt::Border` the header is written in the top one, so a list
+  keeps every row it had and a pane gives up one. Under a tab strip the top border is a row
+  more. `HeaderAt::Inside` is two more: the header and the line under it.
+
+  *`app::seat` is the one place that knows a card has a border.* Rows, a pane and its
+  picture, a canvas and a header are each given their cells from it. Anything new that is
+  drawn in a column, or takes rows from one, takes them from its `inner` there: a second
+  sum of the same cells is how a row gets drawn on a border.
+
 - **`Split::SidebarListPane` is a sidebar, the list and a pane, and gives them up from the
   left.** `<` hides the sidebar, then the list, and `>` brings them back one at a time. A
   window too narrow for three drops the sidebar by itself. A key in the pane goes to

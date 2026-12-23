@@ -31,7 +31,8 @@ use crate::canvas::Canvas;
 use crate::command::CommandLine;
 use crate::nav::Action;
 use crate::screen::{
-    Chrome, Column, Flow, FooterItem, Header, Pane, Row, Screen, Split, Tabs, Tick,
+    Chrome, Column, Dock, DockEdit, DockEvent, Flow, FooterItem, Header, Pane, Row, Screen, Split,
+    Tabs, Tick,
 };
 
 pub struct Host {
@@ -282,6 +283,19 @@ impl Screen for Host {
     fn on_header(&mut self, column: Column, stop: usize, action: Action) -> Flow {
         let flow = self.current().on_header(column, stop, action);
         self.answer_of_tab(flow)
+    }
+
+    fn dock(&self, column: Column) -> Option<Dock> {
+        self.active().dock(column)
+    }
+
+    fn on_dock(&mut self, column: Column, event: DockEvent) -> Flow {
+        let flow = self.current().on_dock(column, event);
+        self.answer_of_tab(flow)
+    }
+
+    fn dock_edit(&mut self, column: Column) -> Option<DockEdit> {
+        self.current().dock_edit(column)
     }
 
     fn name(&self) -> &'static str {
@@ -609,6 +623,15 @@ mod tests {
             fn footer_items(&self) -> Option<Vec<FooterItem>> {
                 Some(vec![FooterItem::new("enter", "open")])
             }
+            fn dock(&self, column: Column) -> Option<Dock> {
+                (column == Column::List).then(Dock::default)
+            }
+            fn on_dock(&mut self, _: Column, _: DockEvent) -> Flow {
+                Flow::Quit
+            }
+            fn dock_edit(&mut self, _: Column) -> Option<DockEdit> {
+                Some(DockEdit::Replace("typed".into()))
+            }
         }
         let mut h = Host::new(
             None,
@@ -638,6 +661,10 @@ mod tests {
         assert!(matches!(on_stop, Flow::Continue));
         assert!(h.block_step());
         assert_eq!(h.chrome(), Chrome::Flat);
+        assert!(h.dock(Column::List).is_none());
+        let in_dock = h.on_dock(Column::List, DockEvent::Tool(0));
+        assert!(matches!(in_dock, Flow::Continue));
+        assert!(h.dock_edit(Column::List).is_none());
 
         h.on_action(Action::NextTab, 0);
 
@@ -653,6 +680,17 @@ mod tests {
         assert!(h.header(Column::Pane).is_none());
         let on_stop = h.on_header(Column::List, 0, Action::Activate);
         assert!(matches!(on_stop, Flow::Quit));
+        assert!(
+            h.dock(Column::List).is_some(),
+            "the dock came from the host"
+        );
+        assert!(h.dock(Column::Pane).is_none());
+        let in_dock = h.on_dock(Column::List, DockEvent::Tool(0));
+        assert!(matches!(in_dock, Flow::Quit));
+        assert_eq!(
+            h.dock_edit(Column::List),
+            Some(DockEdit::Replace("typed".into()))
+        );
         match h.answered(Some("typed".into())) {
             Flow::Detach(argv) => assert_eq!(argv, vec!["typed"]),
             _ => panic!("the answer went to the host's default rather than the tab"),

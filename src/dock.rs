@@ -1,0 +1,899 @@
+//! How is a box under a column written in, and how much of the column does it
+//! take?
+//!
+//! `Screen::dock` says there is one. Everything about it that is not the
+//! screen's is here: the text and the caret, what each key does to them and
+//! where it leaves the box, the rows the box takes from its column, and its
+//! lines as they are drawn. `app` decides who has the keys and sends the
+//! lines.
+
+use std::io;
+
+use crossterm::{cursor, queue, style};
+
+use crate::nav::Action;
+use crate::screen::{Dock, DockEdit, DockEvent};
+use crate::textbox::{TextBox, BLOCK};
+use crate::width::{clean, truncate, width};
+
+/// Which part of a dock the keys are in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum At {
+    /// On the text, with nobody typing: letters are keys, and `h j k l` move
+    /// the caret.
+    Text,
+    /// On the text, typing: letters are text.
+    Typing,
+    /// On a stop of the toolbar, `Docked::stop`.
+    Tools,
+}
+
+/// What a key did in a dock that nobody is typing in.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Walked {
+    /// Nothing that moves the keys: the caret went somewhere, or could not.
+    Stayed,
+    /// Out of the top of the box, to the column it is under.
+    Up,
+    /// Out of the side of the text, to the column on the left.
+    Left,
+    /// The same, on the right.
+    Right,
+    /// Onto the text.
+    Text,
+    /// Typing starts.
+    Typing,
+    /// Onto the toolbar, at `Docked::stop`.
+    Tools,
+    /// The screen is to be told this.
+    Tell(DockEvent),
+}
+
+/// What a key did in a dock that is being typed in.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Typed {
+    /// The caret moved, or the key is not one a box has.
+    Nothing,
+    /// Typing stops, and the keys stay on the text.
+    Stop,
+    /// `ctrl-c`, which leaves the program from anywhere.
+    Quit,
+    /// The screen is to be told this.
+    Tell(DockEvent),
+}
+
+/// Whether `action`, pressed at `at`, is the box's own to act on. Any other
+/// key is the framework's or the screen's, as it would be in the column.
+pub(crate) fn walks(at: At, action: Action) -> bool {
+    match action {
+        Action::Cancel
+        | Action::Down
+        | Action::Up
+        | Action::Top
+        | Action::Bottom
+        | Action::Close
+        | Action::Open
+        | Action::Leftmost
+        | Action::Rightmost
+        | Action::Activate
+        | Action::Ctrl('s') => at != At::Typing,
+        Action::Key('i') => at == At::Text,
+        _ => false,
+    }
+}
+
+/// The text of one dock, and the caret in it.
+///
+/// No `Debug`, as `TextBox` has none: what is written is not for a log.
+pub(crate) struct Docked {
+    /// The `Dock::key` this text was opened for.
+    key: u64,
+    text: TextBox,
+    /// The stop of the toolbar the keys are on, or were on last.
+    pub stop: usize,
+}
+
+impl Docked {
+    fn of(key: u64, text: &str) -> Self {
+        Self {
+            key,
+            text: lines(text),
+            stop: 0,
+        }
+    }
+
+    /// Make `slot` hold the text of `dock`: what it had, while the key is the
+    /// same, and `Dock::text` with the caret at its end when the key is new.
+    /// Nothing, when there is no dock.
+    pub fn hold(slot: &mut Option<Docked>, dock: Option<&Dock>) {
+        match dock {
+            None => *slot = None,
+            Some(dock) if slot.as_ref().is_some_and(|held| held.key == dock.key) => {}
+            Some(dock) => *slot = Some(Self::of(dock.key, &dock.text)),
+        }
+    }
+
+    #[cfg(test)]
+    fn text(&self) -> &str {
+        &self.text.text
+    }
+
+    /// A change that is the screen's doing. The answer is what to tell it the
+    /// text has become, since where an insert went is not something it knows.
+    pub fn edit(&mut self, edit: DockEdit) -> DockEvent {
+        match edit {
+            DockEdit::Insert(text) => self.text.insert_str(&text),
+            // The stop is kept: the box is emptied by the screen after
+            // `enter` on one, and the keys are still there.
+            DockEdit::Replace(text) => self.text = lines(&text),
+        }
+        self.changed()
+    }
+
+    /// A paste, whole and with its line breaks, at the caret.
+    pub fn paste(&mut self, text: &str) -> DockEvent {
+        self.text.insert_str(text);
+        self.changed()
+    }
+
+    fn changed(&self) -> DockEvent {
+        DockEvent::Changed(self.text.text.clone())
+    }
+
+    /// A key of the typing table, while the box is being typed in. `wrap` is
+    /// `Berth::wrap`.
+    pub fn typed(&mut self, action: Action, wrap: usize) -> Typed {
+        // Every edit there is makes the text longer or shorter.
+        let was = self.text.text.len();
+        match action {
+            Action::Type(c) => self.text.insert_char(c),
+            // A line is ended here and the text is sent from the toolbar: a
+            // message is as often three lines as one.
+            Action::Accept => self.text.insert_char('\n'),
+            Action::Backspace => self.text.backspace(),
+            Action::Delete => self.text.delete(),
+            Action::DeleteWord => self.text.delete_word_back(),
+            Action::Clear => self.text.clear(),
+            Action::Left => self.text.move_left(),
+            Action::Right => self.text.move_right(),
+            Action::WordLeft => self.text.move_word_left(),
+            Action::WordRight => self.text.move_word_right(),
+            Action::Home => self.text.move_home(),
+            Action::End => self.text.move_end(),
+            Action::Up => self.text.move_up(wrap),
+            Action::Down => self.text.move_down(wrap),
+            Action::Save => return Typed::Tell(DockEvent::Submit(self.text.text.clone())),
+            Action::Cancel => return Typed::Stop,
+            Action::Quit => return Typed::Quit,
+            _ => {}
+        }
+        if self.text.text.len() == was {
+            Typed::Nothing
+        } else {
+            Typed::Tell(self.changed())
+        }
+    }
+
+    /// A key `walks` says is the box's, pressed at `at` with nobody typing.
+    /// `reach` is the toolbar's stops that are drawn, left to right.
+    pub fn walked(&mut self, at: At, action: Action, wrap: usize, reach: &[usize]) -> Walked {
+        if action == Action::Ctrl('s') {
+            return Walked::Tell(DockEvent::Submit(self.text.text.clone()));
+        }
+        if at == At::Tools {
+            return match action {
+                Action::Up | Action::Cancel => Walked::Text,
+                Action::Activate => Walked::Tell(DockEvent::Tool(self.stop)),
+                _ => {
+                    self.stop = along(reach, self.stop, action);
+                    Walked::Stayed
+                }
+            };
+        }
+        let (row, rows) = self.text.row_of(wrap);
+        match action {
+            Action::Up if row == 0 => return Walked::Up,
+            Action::Up => self.text.move_up(wrap),
+            // Onto the last stop: the one a toolbar ends in is what the text
+            // was written for, and it is one more key away.
+            Action::Down if row + 1 == rows => {
+                if let Some(&stop) = reach.last() {
+                    self.stop = stop;
+                    return Walked::Tools;
+                }
+            }
+            Action::Down => self.text.move_down(wrap),
+            Action::Close if !self.text.step(wrap, false) => return Walked::Left,
+            Action::Open if !self.text.step(wrap, true) => return Walked::Right,
+            Action::Top => self.text.move_to_end(wrap, false),
+            Action::Bottom => self.text.move_to_end(wrap, true),
+            Action::Leftmost => self.text.move_edge(wrap, false),
+            Action::Rightmost => self.text.move_edge(wrap, true),
+            Action::Activate | Action::Key('i') => return Walked::Typing,
+            Action::Cancel => return Walked::Up,
+            _ => {}
+        }
+        Walked::Stayed
+    }
+
+    /// The box, a line of bytes to each of its rows from `berth.y` down, each
+    /// as wide as the column so that nothing of what was there is left.
+    pub fn rows(
+        &mut self,
+        dock: &Dock,
+        berth: &Berth,
+        tools: &[Tool],
+        look: &Look,
+    ) -> io::Result<Vec<Vec<u8>>> {
+        let inner = usize::from(berth.width.saturating_sub(2 * INSET + 2));
+        // A space inside each border.
+        let content = inner.saturating_sub(2);
+        let colour = if look.at.is_some() {
+            look.lit
+        } else {
+            look.dim
+        };
+        let edge = format!("\x1b[0;38;5;{colour}m");
+        let shown = usize::from(berth.lines);
+
+        let lines = self.text.wrap_lines(berth.wrap());
+        let (at_row, _) = self.text.cursor_visual(&lines);
+        self.text.follow(at_row, shown);
+        // A box that got shorter with its text has no lines to show under it.
+        self.text.scroll = self.text.scroll.min(lines.len().saturating_sub(shown));
+        let caret = match look.at {
+            Some(At::Typing) => Some(BLOCK),
+            Some(At::Text) => Some(UNDER),
+            _ => None,
+        };
+        let prompting = self.text.text.is_empty() && look.at != Some(At::Typing);
+
+        let dashes = "\u{2500}".repeat(inner);
+        let mut bodies = vec![format!("{edge}\u{256d}{dashes}\u{256e}")];
+        for i in 0..shown {
+            let line = self.text.scroll + i;
+            let (text, cells) = match lines.get(line) {
+                Some(_) if prompting => prompt(&dock.placeholder, content, caret),
+                Some(l) => self
+                    .text
+                    .drawn(l, caret.filter(|_| line == at_row), content),
+                None => Default::default(),
+            };
+            let pad = " ".repeat(content.saturating_sub(cells));
+            bodies.push(format!("{edge}\u{2502}{OFF} {text}{pad} {edge}\u{2502}"));
+        }
+        let on = (look.at == Some(At::Tools)).then_some(self.stop);
+        let first = berth.x + INSET + 1;
+        let strip = |fill| strip(tools, first, inner, fill, on, (colour, look.lit));
+        if berth.tools_row {
+            let tools = strip(Ink::Plain);
+            bodies.push(format!("{edge}\u{2502}{tools}{edge}\u{2502}"));
+        }
+        let foot = match dock.tools_in_border {
+            true => strip(Ink::Edge),
+            false => dashes,
+        };
+        bodies.push(format!("{edge}\u{2570}{foot}{edge}\u{256f}"));
+
+        let gap = " ".repeat(INSET.into());
+        let mut out = Vec::with_capacity(bodies.len());
+        for (i, body) in bodies.iter().enumerate() {
+            let mut row = Vec::new();
+            queue!(
+                row,
+                cursor::MoveTo(berth.x, berth.y + i as u16),
+                style::Print(format!("{OFF}{gap}{body}{OFF}{gap}"))
+            )?;
+            out.push(row);
+        }
+        Ok(out)
+    }
+}
+
+/// `text` as a box of any number of lines, the caret at its end.
+fn lines(text: &str) -> TextBox {
+    TextBox::new(String::new(), text.into(), true, false, None)
+}
+
+/// The stop `action` goes to from `stop`, among those of `reach`: one along
+/// for `h` and `l`, the ends for `0` and `$`. `stop` itself where there is
+/// none that way.
+pub(crate) fn along(reach: &[usize], stop: usize, action: Action) -> usize {
+    let here = reach.iter().position(|&s| s == stop);
+    let to = match (action, here) {
+        (Action::Leftmost, _) => reach.first(),
+        (Action::Rightmost, _) => reach.last(),
+        (Action::Open, Some(i)) => reach.get(i + 1),
+        (Action::Close, Some(i)) => i.checked_sub(1).and_then(|i| reach.get(i)),
+        _ => None,
+    };
+    to.copied().unwrap_or(stop)
+}
+
+/// The cells of its column a box leaves empty on each side, so that its
+/// border does not run into the divider or the edge of the window.
+const INSET: u16 = 1;
+
+/// The narrowest column a dock is drawn in. In less, the border, the space
+/// inside it and the caret's cell leave no word room to be written.
+const NARROWEST: u16 = 16;
+
+/// The cursor of a box that has the keys and is not being typed in: under the
+/// character, where the reversed block says a letter would be text.
+const UNDER: (&str, &str) = ("\x1b[4m", "\x1b[24m");
+
+/// The grey of what is read and not pressed: the placeholder, and the words of
+/// a toolbar. The modal box's hints are the same.
+const QUIET: u8 = 245;
+
+const OFF: &str = "\x1b[0m";
+
+/// Where a dock is, and how tall.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Berth {
+    /// The first cell of its column.
+    pub x: u16,
+    /// The row of its top border. Its column's own rows end above this.
+    pub y: u16,
+    /// The cells of its column.
+    pub width: u16,
+    /// The lines of text shown.
+    pub lines: u16,
+    /// Whether the toolbar has a row inside the box.
+    pub tools_row: bool,
+}
+
+impl Berth {
+    /// The rows it takes: the text, the two borders, and the toolbar's row.
+    pub fn height(&self) -> u16 {
+        self.lines + 2 + u16::from(self.tools_row)
+    }
+
+    /// The cells the text wraps at.
+    pub fn wrap(&self) -> usize {
+        // A border and a space on each side, and a cell for the caret after
+        // the last character of a full line.
+        usize::from(self.width.saturating_sub(2 * INSET + 5))
+    }
+}
+
+/// Where `dock` goes in a column that is the cells of `span` and has `have`
+/// rows ending above the row `floor`: across its bottom, as tall as the text
+/// up to `Dock::max_lines`.
+///
+/// `None` in a column too narrow for a box, or with too few rows to keep one
+/// of its own above it.
+pub(crate) fn berth(
+    dock: &Dock,
+    docked: &Docked,
+    (x0, x1): (u16, u16),
+    floor: u16,
+    have: u16,
+) -> Option<Berth> {
+    let width = x1.saturating_sub(x0);
+    if width < NARROWEST {
+        return None;
+    }
+    let tools_row =
+        !dock.tools_in_border && !(dock.tools.left.is_empty() && dock.tools.right.is_empty());
+    let mut berth = Berth {
+        x: x0,
+        y: 0,
+        width,
+        lines: 0,
+        tools_row,
+    };
+    let room = have.checked_sub(berth.height() + 1).filter(|&r| r > 0)?;
+    let text = docked.text.wrap_lines(berth.wrap()).len();
+    let most = usize::from(dock.max_lines.max(1).min(room));
+    berth.lines = text.clamp(1, most) as u16;
+    berth.y = floor.saturating_sub(berth.height());
+    Some(berth)
+}
+
+/// What `app::place` is to be told to put a toolbar in a column that is the
+/// cells of `span`: its ends, and the margin.
+///
+/// One cell in from the border on each side, and a stop's bracket two cells
+/// before its text.
+pub(crate) fn tools_span((x0, x1): (u16, u16)) -> (u16, u16, u16) {
+    (x0, x1.saturating_sub(INSET + 2), INSET + 4)
+}
+
+/// One item of a toolbar, where it is drawn: `app::Placed`, by another name
+/// so that this does not reach into `app`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Tool {
+    /// Its first cell, counted from the left of the window.
+    pub x: u16,
+    pub text: String,
+    pub cells: u16,
+    /// Its number, if the cursor stops on it.
+    pub stop: Option<usize>,
+}
+
+/// The numbers of the stops among `tools`, left to right.
+pub(crate) fn stops(tools: &[Tool]) -> Vec<usize> {
+    tools.iter().filter_map(|tool| tool.stop).collect()
+}
+
+/// How a dock is drawn that is not its text.
+pub(crate) struct Look {
+    /// Where in it the keys are, or `None` when they are somewhere else.
+    pub at: Option<At>,
+    /// The color of what has the keys.
+    pub lit: u8,
+    /// The color of a border that does not.
+    pub dim: u8,
+}
+
+/// What a cell of a toolbar is drawn in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ink {
+    /// The border, where the toolbar is in it.
+    Edge,
+    Plain,
+    /// A word that is read.
+    Word,
+    /// The stop with the keys.
+    On,
+    /// The brackets around it.
+    Bracket,
+}
+
+/// A toolbar: `inner` cells, the first of them at `first`, with `fill` where
+/// no item is. `on` is the stop the brackets are around, and `colours` the
+/// border's and the brackets'.
+fn strip(
+    tools: &[Tool],
+    first: u16,
+    inner: usize,
+    fill: Ink,
+    on: Option<usize>,
+    (edge, lit): (u8, u8),
+) -> String {
+    let filler = match fill {
+        Ink::Edge => "\u{2500}",
+        _ => " ",
+    };
+    let mut cells: Vec<(Ink, &str)> = vec![(fill, filler); inner];
+    let mut set = |at: Option<usize>, ink: Ink, text| {
+        if let Some(cell) = at.and_then(|at| cells.get_mut(at)) {
+            *cell = (ink, text);
+        }
+    };
+    let inside = |tool: &Tool| {
+        let at = usize::from(tool.x.checked_sub(first)?);
+        (at + usize::from(tool.cells) <= inner).then_some(at)
+    };
+    // The spaces first, then what they are around: a bracket is in the cell
+    // the stop beside it has a space in.
+    for tool in tools {
+        let Some(at) = inside(tool) else { continue };
+        set(at.checked_sub(1), Ink::Plain, " ");
+        set(Some(at + usize::from(tool.cells)), Ink::Plain, " ");
+    }
+    for tool in tools {
+        let Some(at) = inside(tool) else { continue };
+        let lit = tool.stop.is_some() && tool.stop == on;
+        let ink = match tool.stop {
+            Some(_) if lit => Ink::On,
+            Some(_) => Ink::Plain,
+            None => Ink::Word,
+        };
+        set(Some(at), ink, &tool.text);
+        // The cells a wide character runs on into are its own.
+        for more in 1..usize::from(tool.cells) {
+            set(Some(at + more), ink, "");
+        }
+        if lit {
+            set(at.checked_sub(2), Ink::Bracket, "[");
+            set(Some(at + usize::from(tool.cells) + 1), Ink::Bracket, "]");
+        }
+    }
+    let mut out = String::new();
+    let mut last = None;
+    for (ink, text) in cells {
+        if last != Some(ink) {
+            out.push_str(&match ink {
+                Ink::Edge => format!("\x1b[0;38;5;{edge}m"),
+                Ink::Plain => OFF.to_string(),
+                Ink::Word => format!("\x1b[0;38;5;{QUIET}m"),
+                Ink::On => "\x1b[0;1;38;5;255m".to_string(),
+                Ink::Bracket => format!("\x1b[0;38;5;{lit}m"),
+            });
+            last = Some(ink);
+        }
+        out.push_str(text);
+    }
+    out.push_str(OFF);
+    out
+}
+
+/// The placeholder in `room` cells, and the cells it takes. With the keys on
+/// the text the `caret` is on its first character: there is nowhere else in an
+/// empty box for it to be.
+fn prompt(placeholder: &str, room: usize, caret: Option<(&str, &str)>) -> (String, usize) {
+    let text = truncate(&clean(placeholder), room);
+    let mut chars = text.chars();
+    let (body, cells) = match (caret, chars.next()) {
+        (Some((on, off)), Some(first)) => {
+            (format!("{on}{first}{off}{}", chars.as_str()), width(&text))
+        }
+        (Some((on, off)), None) if room > 0 => (format!("{on} {off}"), 1),
+        _ => (text.to_string(), width(&text)),
+    };
+    (format!("\x1b[38;5;{QUIET}m{body}{OFF}"), cells)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::screen::{Header, HeaderItem};
+
+    fn dock(text: &str, max_lines: u16) -> Dock {
+        Dock {
+            key: 1,
+            text: text.into(),
+            placeholder: "Message #general".into(),
+            max_lines,
+            tools: Header {
+                left: vec![HeaderItem::text("3 files")],
+                right: vec![HeaderItem::stop("Send")],
+            },
+            tools_in_border: false,
+        }
+    }
+
+    fn held(dock: &Dock) -> Docked {
+        let mut slot = None;
+        Docked::hold(&mut slot, Some(dock));
+        slot.expect("a dock is held")
+    }
+
+    /// The bytes of a row without the escapes that color it or place it.
+    fn plain(row: &[u8]) -> String {
+        let text = String::from_utf8_lossy(row);
+        let mut out = String::new();
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_box_is_as_tall_as_its_text_up_to_the_most_it_may_be() {
+        let one = dock("", 4);
+        let b = berth(&one, &held(&one), (0, 40), 30, 28).unwrap();
+        // One line, two borders, the toolbar's row.
+        assert_eq!((b.lines, b.height(), b.y), (1, 4, 26));
+
+        let three = dock("a\nb\nc", 4);
+        let b = berth(&three, &held(&three), (0, 40), 30, 28).unwrap();
+        assert_eq!((b.lines, b.height(), b.y), (3, 6, 24));
+
+        let many = dock("a\nb\nc\nd\ne\nf", 4);
+        let b = berth(&many, &held(&many), (0, 40), 30, 28).unwrap();
+        assert_eq!((b.lines, b.y), (4, 23));
+    }
+
+    #[test]
+    fn a_long_line_is_as_many_as_it_wraps_to() {
+        let long = dock(&"word ".repeat(20), 6);
+        let b = berth(&long, &held(&long), (10, 40), 30, 28).unwrap();
+        // 30 cells of column, 23 of them the text's.
+        assert_eq!(b.wrap(), 23);
+        assert_eq!(b.lines, 5);
+    }
+
+    #[test]
+    fn a_toolbar_in_the_border_costs_no_row() {
+        let mut d = dock("", 4);
+        d.tools_in_border = true;
+        let b = berth(&d, &held(&d), (0, 40), 30, 28).unwrap();
+        assert_eq!((b.tools_row, b.height()), (false, 3));
+        // Nor does one with nothing in it.
+        let mut d = dock("", 4);
+        d.tools = Header::default();
+        assert_eq!(berth(&d, &held(&d), (0, 40), 30, 28).unwrap().height(), 3);
+    }
+
+    #[test]
+    fn a_column_keeps_a_row_of_its_own_or_has_no_dock() {
+        let d = dock("a\nb\nc", 4);
+        // Six rows: one for the column, and a box of five has two of text.
+        let b = berth(&d, &held(&d), (0, 40), 10, 6).unwrap();
+        assert_eq!((b.lines, b.y), (2, 5));
+        assert_eq!(berth(&d, &held(&d), (0, 40), 10, 4), None);
+        assert_eq!(berth(&d, &held(&d), (0, NARROWEST - 1), 30, 28), None);
+        // No lines is one line.
+        let none = dock("", 0);
+        assert_eq!(
+            berth(&none, &held(&none), (0, 40), 30, 28).unwrap().lines,
+            1
+        );
+    }
+
+    #[test]
+    fn the_text_is_taken_when_the_key_is_new_and_kept_while_it_is_not() {
+        let mut slot = None;
+        Docked::hold(&mut slot, Some(&dock("first", 4)));
+        let held = slot.as_mut().unwrap();
+        assert_eq!(held.typed(Action::Type('!'), 20), {
+            Typed::Tell(DockEvent::Changed("first!".into()))
+        });
+        // The screen still says what it opened on, and is not listened to.
+        Docked::hold(&mut slot, Some(&dock("first", 4)));
+        assert_eq!(slot.as_ref().unwrap().text(), "first!");
+
+        let other = Dock {
+            key: 2,
+            ..dock("second", 4)
+        };
+        Docked::hold(&mut slot, Some(&other));
+        assert_eq!(slot.as_ref().unwrap().text(), "second");
+        Docked::hold(&mut slot, None);
+        assert!(slot.is_none());
+    }
+
+    #[test]
+    fn enter_is_a_new_line_and_ctrl_s_sends() {
+        let mut d = held(&dock("one", 4));
+        assert_eq!(
+            d.typed(Action::Accept, 20),
+            Typed::Tell(DockEvent::Changed("one\n".into()))
+        );
+        d.typed(Action::Type('2'), 20);
+        assert_eq!(
+            d.typed(Action::Save, 20),
+            Typed::Tell(DockEvent::Submit("one\n2".into()))
+        );
+        // A key that moves the caret is not a change to tell of.
+        assert_eq!(d.typed(Action::Left, 20), Typed::Nothing);
+        assert_eq!(d.typed(Action::Cancel, 20), Typed::Stop);
+        assert_eq!(d.typed(Action::Quit, 20), Typed::Quit);
+        // Nor is a backspace with nothing before it.
+        let mut empty = held(&dock("", 4));
+        assert_eq!(empty.typed(Action::Backspace, 20), Typed::Nothing);
+    }
+
+    #[test]
+    fn the_edges_of_the_text_are_the_ways_out_of_it() {
+        let mut d = held(&dock("ab\ncd", 4));
+        let reach = [0, 1];
+        let walk = |d: &mut Docked, action| d.walked(At::Text, action, 20, &reach);
+        // It opens with the caret at the end: the last line, its last cell.
+        assert_eq!(walk(&mut d, Action::Open), Walked::Right);
+        assert_eq!(walk(&mut d, Action::Close), Walked::Stayed);
+        assert_eq!(walk(&mut d, Action::Close), Walked::Stayed);
+        assert_eq!(walk(&mut d, Action::Close), Walked::Left);
+        // `h` at the start of a line does not go back onto the one above.
+        assert_eq!(d.text.cursor, 3);
+
+        assert_eq!(walk(&mut d, Action::Up), Walked::Stayed);
+        assert_eq!(d.text.cursor, 0);
+        assert_eq!(walk(&mut d, Action::Up), Walked::Up);
+        assert_eq!(walk(&mut d, Action::Cancel), Walked::Up);
+
+        assert_eq!(walk(&mut d, Action::Down), Walked::Stayed);
+        assert_eq!(walk(&mut d, Action::Down), Walked::Tools);
+        assert_eq!(d.stop, 1, "the last stop is the one landed on");
+    }
+
+    #[test]
+    fn the_ends_of_a_line_and_of_the_text_are_one_key_away() {
+        let mut d = held(&dock("abc\nde\nfgh", 4));
+        let walk = |d: &mut Docked, action| d.walked(At::Text, action, 20, &[]);
+        assert_eq!(walk(&mut d, Action::Top), Walked::Stayed);
+        // The first line, in the column it was in.
+        assert_eq!(d.text.cursor, 3);
+        walk(&mut d, Action::Leftmost);
+        assert_eq!(d.text.cursor, 0);
+        walk(&mut d, Action::Bottom);
+        assert_eq!(d.text.cursor, 7);
+        walk(&mut d, Action::Rightmost);
+        assert_eq!(d.text.cursor, 10);
+        // With no stop to go down to, `j` on the last line has nowhere to go.
+        assert_eq!(walk(&mut d, Action::Down), Walked::Stayed);
+        assert_eq!(walk(&mut d, Action::Key('i')), Walked::Typing);
+        assert_eq!(walk(&mut d, Action::Activate), Walked::Typing);
+    }
+
+    #[test]
+    fn a_line_that_wraps_ends_where_it_is_drawn_to_end() {
+        // Six cells to a line: "abcdef" and "gh".
+        let mut d = held(&dock("abcdefgh", 4));
+        let walk = |d: &mut Docked, action| d.walked(At::Text, action, 6, &[]);
+        walk(&mut d, Action::Up);
+        walk(&mut d, Action::Rightmost);
+        // Its last character: the cell after it is the next line's first.
+        assert_eq!(d.text.cursor, 5);
+        assert_eq!(walk(&mut d, Action::Open), Walked::Right);
+        assert_eq!(d.text.cursor, 5);
+        walk(&mut d, Action::Down);
+        walk(&mut d, Action::Leftmost);
+        assert_eq!(d.text.cursor, 6);
+        assert_eq!(walk(&mut d, Action::Close), Walked::Left);
+    }
+
+    #[test]
+    fn a_toolbar_is_walked_along_its_stops() {
+        let mut d = held(&dock("text", 4));
+        d.stop = 2;
+        let reach = [0, 2, 3];
+        let walk = |d: &mut Docked, action| d.walked(At::Tools, action, 20, &reach);
+        assert_eq!(walk(&mut d, Action::Close), Walked::Stayed);
+        assert_eq!(d.stop, 0);
+        assert_eq!(walk(&mut d, Action::Close), Walked::Stayed);
+        assert_eq!(d.stop, 0);
+        walk(&mut d, Action::Rightmost);
+        assert_eq!(d.stop, 3);
+        walk(&mut d, Action::Leftmost);
+        walk(&mut d, Action::Open);
+        assert_eq!(d.stop, 2);
+        assert_eq!(
+            walk(&mut d, Action::Activate),
+            Walked::Tell(DockEvent::Tool(2))
+        );
+        assert_eq!(walk(&mut d, Action::Down), Walked::Stayed);
+        assert_eq!(walk(&mut d, Action::Up), Walked::Text);
+        assert_eq!(walk(&mut d, Action::Cancel), Walked::Text);
+        assert_eq!(
+            walk(&mut d, Action::Ctrl('s')),
+            Walked::Tell(DockEvent::Submit("text".into()))
+        );
+    }
+
+    #[test]
+    fn the_keys_of_the_box_are_not_the_ones_it_is_typed_with() {
+        assert!(walks(At::Text, Action::Key('i')));
+        assert!(!walks(At::Tools, Action::Key('i')));
+        assert!(walks(At::Tools, Action::Activate));
+        assert!(!walks(At::Text, Action::Key('r')));
+        assert!(!walks(At::Text, Action::PageDown));
+        assert!(!walks(At::Typing, Action::Down));
+    }
+
+    #[test]
+    fn an_edit_of_the_screens_is_told_back_as_the_text_it_made() {
+        let mut d = held(&dock("ab", 4));
+        d.typed(Action::Left, 20);
+        assert_eq!(
+            d.edit(DockEdit::Insert(":tada:".into())),
+            DockEvent::Changed("a:tada:b".into())
+        );
+        d.stop = 2;
+        assert_eq!(
+            d.edit(DockEdit::Replace(String::new())),
+            DockEvent::Changed(String::new())
+        );
+        assert_eq!(d.stop, 2, "the keys are where they were");
+        assert_eq!(
+            d.paste("two\r\nlines"),
+            DockEvent::Changed("two\nlines".into())
+        );
+    }
+
+    fn drawn(d: &mut Docked, dock: &Dock, at: Option<At>) -> Vec<String> {
+        let berth = berth(dock, d, (0, 30), 20, 18).unwrap();
+        let (x0, x1, margin) = tools_span((0, 30));
+        assert_eq!((x0, x1, margin), (0, 27, 5));
+        // As `app::place` puts them: the word from the margin, the stop
+        // against the other end.
+        let tools = [
+            Tool {
+                x: 5,
+                text: "3 files".into(),
+                cells: 7,
+                stop: None,
+            },
+            Tool {
+                x: 21,
+                text: "Send".into(),
+                cells: 4,
+                stop: Some(0),
+            },
+        ];
+        let look = Look {
+            at,
+            lit: 211,
+            dim: 240,
+        };
+        let rows = d.rows(dock, &berth, &tools, &look).unwrap();
+        assert_eq!(rows.len(), usize::from(berth.height()));
+        rows.iter().map(|row| plain(row)).collect()
+    }
+
+    #[test]
+    fn the_box_is_drawn_across_its_column() {
+        let dock = dock("hello", 4);
+        let mut d = held(&dock);
+        let rows = drawn(&mut d, &dock, None);
+        assert_eq!(
+            rows,
+            [
+                " \u{256d}──────────────────────────\u{256e} ",
+                " \u{2502} hello                    \u{2502} ",
+                " \u{2502}   3 files         Send   \u{2502} ",
+                " \u{2570}──────────────────────────\u{256f} ",
+            ]
+        );
+        for row in &rows {
+            assert_eq!(width(row), 30, "{row:?}");
+        }
+    }
+
+    #[test]
+    fn the_stop_with_the_keys_wears_the_brackets() {
+        let dock = dock("hello", 4);
+        let mut d = held(&dock);
+        let rows = drawn(&mut d, &dock, Some(At::Tools));
+        assert_eq!(rows[2], " \u{2502}   3 files       [ Send ] \u{2502} ");
+    }
+
+    #[test]
+    fn a_toolbar_in_the_border_is_drawn_in_it() {
+        let mut dock = dock("hello", 4);
+        dock.tools_in_border = true;
+        let mut d = held(&dock);
+        let rows = drawn(&mut d, &dock, Some(At::Tools));
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2], " \u{2570}── 3 files ──────[ Send ]─\u{256f} ");
+        let rows = drawn(&mut d, &dock, None);
+        assert_eq!(rows[2], " \u{2570}── 3 files ─────── Send ──\u{256f} ");
+    }
+
+    #[test]
+    fn an_empty_box_says_what_it_is_for_until_it_is_typed_in() {
+        let dock = dock("", 4);
+        let mut d = held(&dock);
+        let rows = drawn(&mut d, &dock, None);
+        assert_eq!(rows[1], " \u{2502} Message #general         \u{2502} ");
+        let rows = drawn(&mut d, &dock, Some(At::Typing));
+        assert_eq!(rows[1], " \u{2502}                          \u{2502} ");
+    }
+
+    #[test]
+    fn the_caret_is_a_block_while_typing_and_a_line_under_while_not() {
+        let dock = dock("hello", 4);
+        let berth = berth(&dock, &held(&dock), (0, 30), 20, 18).unwrap();
+        let line = |at| {
+            let mut d = held(&dock);
+            d.typed(Action::Left, 20);
+            let look = Look {
+                at,
+                lit: 211,
+                dim: 240,
+            };
+            let rows = d.rows(&dock, &berth, &[], &look).unwrap();
+            String::from_utf8(rows[1].clone()).unwrap()
+        };
+        assert!(line(Some(At::Typing)).contains("hell\x1b[7mo\x1b[27m"));
+        assert!(line(Some(At::Text)).contains("hell\x1b[4mo\x1b[24m"));
+        assert!(line(Some(At::Tools)).contains("hello"));
+        assert!(line(None).contains("hello"));
+        // The border says who has the keys.
+        assert!(line(Some(At::Text)).contains("\x1b[0;38;5;211m\u{2502}"));
+        assert!(line(None).contains("\x1b[0;38;5;240m\u{2502}"));
+    }
+
+    #[test]
+    fn more_lines_than_are_shown_scroll_with_the_caret() {
+        let dock = dock("one\ntwo\nthree\nfour", 2);
+        let mut d = held(&dock);
+        let rows = drawn(&mut d, &dock, Some(At::Text));
+        assert!(rows[1].contains("three") && rows[2].contains("four"));
+        d.walked(At::Text, Action::Top, 23, &[]);
+        let rows = drawn(&mut d, &dock, Some(At::Text));
+        assert!(rows[1].contains("one") && rows[2].contains("two"));
+    }
+}

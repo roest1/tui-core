@@ -131,6 +131,9 @@ impl Screen for Host {
         // carries the label otherwise.
         self.label.clone().unwrap_or_default()
     }
+    fn title_end(&self) -> String {
+        self.active().title_end()
+    }
 
     fn tabs(&self) -> Option<Tabs> {
         Some(Tabs {
@@ -501,6 +504,9 @@ mod tests {
             fn title(&self) -> String {
                 "wide".into()
             }
+            fn title_end(&self) -> String {
+                "end".into()
+            }
             fn rows(&mut self) -> Vec<Row> {
                 vec![Row::leaf("w")]
             }
@@ -573,6 +579,7 @@ mod tests {
         assert!(h.folds().is_empty());
         assert!(!h.narrowed(Some(&[])));
         assert!(!h.searched(true, None));
+        assert_eq!(h.title_end(), "");
         assert!(h.name().ends_with("Fake"), "{}", h.name());
 
         h.on_action(Action::NextTab, 0);
@@ -598,6 +605,7 @@ mod tests {
         assert_eq!(h.folds().len(), 1);
         assert!(h.narrowed(Some(&[])));
         assert!(h.searched(true, None));
+        assert_eq!(h.title_end(), "end");
         assert!(h.name().ends_with("Wide"), "{}", h.name());
     }
 

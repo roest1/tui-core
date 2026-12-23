@@ -402,7 +402,13 @@ pub enum Flow {
 /// change. The required methods are safe -- a host that did not implement one
 /// would not compile.
 pub trait Screen {
+    /// The first line. A picture can be in it, as `image::tiles` gives it.
     fn title(&self) -> String;
+    /// What stands at the right end of the title's line, such as a state of what
+    /// the title names. The title is cut before it is. Default: nothing.
+    fn title_end(&self) -> String {
+        String::new()
+    }
     fn rows(&mut self) -> Vec<Row>;
     fn footer(&self) -> String;
     /// Build the right-hand pane for the current selection.

@@ -232,6 +232,64 @@ pub struct Tabs {
     pub pinned: usize,
 }
 
+/// One of the columns between the header and the footer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Column {
+    /// The left column of `Split::Sidebar` and `Split::SidebarListPane`.
+    Sidebar,
+    /// The column `rows()` is drawn in.
+    List,
+    /// The right-hand pane.
+    Pane,
+}
+
+/// The line above one column: what the column is showing, and the things that
+/// can be done to it.
+///
+/// A title is one line above every column, so a screen with three of them had
+/// one place to name all three, and no way to line a word up with a column
+/// whose width it is not told.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Header {
+    /// Drawn from the column's left edge, in order. The last one that does not
+    /// fit is cut, and what follows it is left out.
+    pub left: Vec<HeaderItem>,
+    /// Drawn against the column's right edge, in order, and kept before
+    /// `left` is: the first ones go when there is no room for all.
+    pub right: Vec<HeaderItem>,
+}
+
+/// One thing in a `Header`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaderItem {
+    /// What is drawn. Colors are kept, as in a row's label.
+    pub text: String,
+    /// Whether the cursor stops on it: see `HeaderItem::stop`.
+    pub stop: bool,
+}
+
+impl HeaderItem {
+    /// Words to read. The cursor passes over them.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            stop: false,
+        }
+    }
+
+    /// Something `enter` acts on, reached with `h` and `l` along the header.
+    ///
+    /// `Screen::on_header` is told which by its number: a column's stops are
+    /// counted from 0, those of `left` first and then those of `right`, whether
+    /// or not the window has room to draw them.
+    pub fn stop(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            stop: true,
+        }
+    }
+}
+
 /// The right-hand pane. An image is a first-class member because the font
 /// browser's whole point is showing type, and a picture of type is not
 /// expressible as lines — see the note on redraw cost in `app`.
@@ -506,6 +564,31 @@ pub trait Screen {
     /// Returning `Flow::Continue` leaves framework pane handling (such as
     /// `Enter` toggling full width) intact.
     fn on_pane(&mut self, _action: Action, _sel: usize) -> Flow {
+        Flow::Continue
+    }
+
+    /// The line above `column`, in place of the title above all of them.
+    ///
+    /// Asked for every column on every frame. If any answers, each column has
+    /// its own first line and the dividers start beside it: the list's is
+    /// `title` and `title_end` unless it answers too, and a column that says
+    /// nothing has a blank one. Default: none, and the title is one line across
+    /// the window.
+    ///
+    /// `k` from a column's first row goes to its header when that has a stop,
+    /// `h` and `l` go along the stops of every column, `j` comes back down.
+    fn header(&self, _column: Column) -> Option<Header> {
+        None
+    }
+
+    /// A key pressed on a stop of `column`'s header: `Action::Activate` for
+    /// `enter`, or a key of the screen's own. `stop` is counted as
+    /// `HeaderItem::stop` says.
+    ///
+    /// A key answered with `Flow::Continue`, other than `enter`, goes on to
+    /// the handler of the column under the header, so a key that works
+    /// everywhere needs no arm here.
+    fn on_header(&mut self, _column: Column, _stop: usize, _action: Action) -> Flow {
         Flow::Continue
     }
 

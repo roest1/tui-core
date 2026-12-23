@@ -60,6 +60,14 @@ pub enum Action {
     Narrower,
     /// `>` — bring it back.
     Wider,
+    /// `0` — to the column furthest left, or along a header to its first stop.
+    ///
+    /// nvim's start of the line, for a window that is a row of columns. With
+    /// `gg` it is how any corner is reached in two keys, wherever the cursor
+    /// was.
+    Leftmost,
+    /// `$` — to the column furthest right, or a header's last stop.
+    Rightmost,
     /// A character typed while a text field has the keyboard.
     ///
     /// The mode is HERE rather than in `app` for the reason this file exists:
@@ -184,6 +192,8 @@ impl Keymap {
             (KeyCode::Char('-'), false) => Action::Back,
             (KeyCode::Char('<'), false) => Action::Narrower,
             (KeyCode::Char('>'), false) => Action::Wider,
+            (KeyCode::Char('0'), false) => Action::Leftmost,
+            (KeyCode::Char('$'), false) => Action::Rightmost,
             (KeyCode::Esc, _) => Action::Cancel,
             (KeyCode::Char(c), true) => Action::Ctrl(c.to_ascii_lowercase()),
             (KeyCode::Char(c), false) if alt => Action::Alt(c.to_ascii_lowercase()),
@@ -204,6 +214,18 @@ mod tests {
     }
     fn ctrl(c: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    /// The two ends of a line, as nvim has them, and still text in a field: a
+    /// price is typed with both.
+    #[test]
+    fn zero_and_dollar_are_the_ends_except_while_typing() {
+        let mut k = Keymap::default();
+        assert_eq!(k.resolve(key('0')), Some(Action::Leftmost));
+        assert_eq!(k.resolve(key('$')), Some(Action::Rightmost));
+        k.typing(true);
+        assert_eq!(k.resolve(key('0')), Some(Action::Type('0')));
+        assert_eq!(k.resolve(key('$')), Some(Action::Type('$')));
     }
 
     #[test]

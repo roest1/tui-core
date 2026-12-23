@@ -30,7 +30,7 @@
 use crate::canvas::Canvas;
 use crate::command::CommandLine;
 use crate::nav::Action;
-use crate::screen::{Flow, Pane, Row, Screen, Split, Tabs, Tick};
+use crate::screen::{Column, Flow, Header, Pane, Row, Screen, Split, Tabs, Tick};
 
 pub struct Host {
     label: Option<String>,
@@ -257,6 +257,15 @@ impl Screen for Host {
 
     fn command(&self) -> Option<CommandLine> {
         self.active().command()
+    }
+
+    fn header(&self, column: Column) -> Option<Header> {
+        self.active().header(column)
+    }
+
+    fn on_header(&mut self, column: Column, stop: usize, action: Action) -> Flow {
+        let flow = self.current().on_header(column, stop, action);
+        self.answer_of_tab(flow)
     }
 
     fn name(&self) -> &'static str {
@@ -558,6 +567,12 @@ mod tests {
             fn command(&self) -> Option<CommandLine> {
                 Some(CommandLine::new(["ls"]))
             }
+            fn header(&self, column: Column) -> Option<Header> {
+                (column == Column::List).then(Header::default)
+            }
+            fn on_header(&mut self, _: Column, _: usize, _: Action) -> Flow {
+                Flow::Quit
+            }
         }
         let mut h = Host::new(
             None,
@@ -581,6 +596,9 @@ mod tests {
         assert!(!h.searched(true, None));
         assert_eq!(h.title_end(), "");
         assert!(h.name().ends_with("Fake"), "{}", h.name());
+        assert!(h.header(Column::List).is_none());
+        let on_stop = h.on_header(Column::List, 0, Action::Activate);
+        assert!(matches!(on_stop, Flow::Continue));
 
         h.on_action(Action::NextTab, 0);
 
@@ -589,6 +607,13 @@ mod tests {
         assert_eq!(h.sidebar().len(), 1, "the sidebar came from the host");
         assert!(matches!(h.on_sidebar(Action::Open, 0), Flow::Retarget));
         assert!(matches!(h.on_pane(Action::Open, 0), Flow::Dirty));
+        assert!(
+            h.header(Column::List).is_some(),
+            "the header came from the host"
+        );
+        assert!(h.header(Column::Pane).is_none());
+        let on_stop = h.on_header(Column::List, 0, Action::Activate);
+        assert!(matches!(on_stop, Flow::Quit));
         match h.answered(Some("typed".into())) {
             Flow::Detach(argv) => assert_eq!(argv, vec!["typed"]),
             _ => panic!("the answer went to the host's default rather than the tab"),

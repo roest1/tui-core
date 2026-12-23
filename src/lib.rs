@@ -53,4 +53,4 @@ pub use canvas::{Canvas, Paint};
 pub use command::CommandLine;
 pub use host::Host;
 pub use nav::Action;
-pub use screen::{Flow, Image, Pane, Row, Screen, Split, Tabs, Tick};
+pub use screen::{Column, Flow, Header, HeaderItem, Image, Pane, Row, Screen, Split, Tabs, Tick};

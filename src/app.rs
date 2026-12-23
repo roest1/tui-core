@@ -38,7 +38,7 @@ use crate::glide::{Glide, Lift, Places};
 use crate::nav::{Action, Keymap};
 use crate::pty_modal::PtyModal;
 use crate::reticle::Reticle;
-use crate::screen::{Flow, Pane, Row, Screen, Split, Tabs, Tick};
+use crate::screen::{Column, Flow, Header, HeaderItem, Pane, Row, Screen, Split, Tabs, Tick};
 use crate::term::Terminal;
 use crate::textbox::TextBox;
 
@@ -135,6 +135,9 @@ struct Frame {
     glide: Option<Glide>,
     /// Whether the cursor went with its row to where that is now.
     carried: bool,
+    /// The stop the cursor is on while a header has the keys, as
+    /// `HeaderItem::stop` counts them.
+    stop: usize,
 }
 
 impl Frame {
@@ -161,6 +164,7 @@ impl Frame {
             rooms: HashMap::new(),
             glide: None,
             carried: false,
+            stop: 0,
         }
     }
 
@@ -457,7 +461,37 @@ enum Focus {
     /// The right-hand pane of a `Split::ListPane` screen. `j`/`k` scroll it,
     /// `h` goes back to the list.
     Pane,
+    /// The line above a column, on one of its stops (`Frame::stop`). `h`/`l`
+    /// go along the stops of every column, `j` drops into this one.
+    Header(Column),
 }
+
+impl Focus {
+    /// The column the keys are in or above. None on the tab strip, which is
+    /// above all of them.
+    fn column(self) -> Option<Column> {
+        match self {
+            Focus::Tabs => None,
+            Focus::Sidebar => Some(Column::Sidebar),
+            Focus::List => Some(Column::List),
+            Focus::Pane => Some(Column::Pane),
+            Focus::Header(column) => Some(column),
+        }
+    }
+
+    /// The rows or lines of `column`: where `j` goes from its header.
+    fn under(column: Column) -> Self {
+        match column {
+            Column::Sidebar => Focus::Sidebar,
+            Column::List => Focus::List,
+            Column::Pane => Focus::Pane,
+        }
+    }
+}
+
+/// The columns in the order they stand, which is the order their headers are
+/// asked for and their stops are walked in.
+const COLUMNS: [Column; 3] = [Column::Sidebar, Column::List, Column::Pane];
 
 /// Run `argv` with the terminal handed back, then take it again.
 ///
@@ -764,13 +798,34 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         // A region with the keys is on the screen, however it came by them: `h`,
         // `/`, or `j` from the strip. So a column that was put away comes back
         // here and not at each of the places that can move the focus.
+        //
+        // A header with the keys counts as its column: the cursor is above the
+        // rows it belongs to, and they stay where it can see them.
+        let heads = COLUMNS.map(|column| frame.screen.header(column));
+        let headed = heads.iter().any(Option::is_some);
+        if let Focus::Header(column) = frame.focus {
+            let there = match column {
+                Column::Sidebar => sided,
+                Column::List => true,
+                Column::Pane => paned,
+            };
+            // Nothing to stand on: the screen took the stops away, or the
+            // column itself.
+            let stops = heads[column as usize].as_ref().map_or(0, stops_in);
+            if !there {
+                frame.focus = Focus::List;
+            } else if stops == 0 {
+                frame.focus = Focus::under(column);
+            }
+        }
+        let within = frame.focus.column();
         let on_left = match split {
-            Split::Sidebar | Split::SidebarListPane => frame.focus == Focus::Sidebar,
-            _ => frame.focus == Focus::List,
+            Split::Sidebar | Split::SidebarListPane => within == Some(Column::Sidebar),
+            _ => within == Some(Column::List),
         };
         if on_left {
             frame.room().show_all();
-        } else if three_pane && frame.focus == Focus::List && frame.room().collapse >= 2 {
+        } else if three_pane && within == Some(Column::List) && frame.room().collapse >= 2 {
             frame.room().collapse = 1;
         }
         let fit = frame.room().fit(if sided { &side } else { &rows }, cols);
@@ -781,7 +836,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             fit,
             frame.room().collapse,
             on_left,
-            frame.focus == Focus::Pane,
+            within == Some(Column::Pane),
         );
         // Every region has moved, and so has the divider.
         if drawn_as.replace(columns) != Some(columns) {
@@ -830,6 +885,13 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     Focus::List => frame.screen.footer(),
                     Focus::Tabs => {
                         "h/l pick a tab \u{b7} j into it \u{b7} enter takes you there".into()
+                    }
+                    Focus::Header(_) if tabs.is_some() => {
+                        "h/l along the header \u{b7} enter picks \u{b7} j back down \u{b7} k for the tabs"
+                            .into()
+                    }
+                    Focus::Header(_) => {
+                        "h/l along the header \u{b7} enter picks \u{b7} j back down".into()
                     }
                     // The position, not the visible range: the range would need the
                     // pane height, which comes from the layout, which needs this
@@ -907,6 +969,11 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             pane_dirty = true;
         }
         let geo = layout(screen_rows, tabs.is_some(), under.height);
+        let geo = if headed {
+            geo.headed(screen_rows, tabs.is_some())
+        } else {
+            geo
+        };
         let list_h = geo.list_h;
         frame.top = filled(&rows, &vis, frame.top, frame.sel, list_h);
         frame.side_top = filled(&side, &svis, frame.side_top, frame.side_sel, list_h);
@@ -922,6 +989,57 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         let side_span = columns.sidebar_span(&split, cols);
         let list_span = columns.list_span(&split, cols);
         let pane_span = columns.pane_span(&split, cols);
+        // Each header in the room its column has now. What is drawn is what
+        // can be reached: a stop the window has no room for is not a place
+        // the cursor can be.
+        let spans = [side_span, list_span, pane_span];
+        let placed: [Vec<Placed>; 3] = std::array::from_fn(|i| {
+            let Some((x0, x1)) = spans[i].filter(|_| headed) else {
+                return Vec::new();
+            };
+            let margin = if COLUMNS[i] == Column::Pane {
+                2
+            } else {
+                MARGIN
+            };
+            match &heads[i] {
+                Some(header) => place(header, x0, x1, margin),
+                // The list's own name, where the title would have said it.
+                None if COLUMNS[i] == Column::List => {
+                    let title = format!("\x1b[1m{}", frame.screen.title());
+                    let named = Header {
+                        left: vec![HeaderItem::text(title)],
+                        right: vec![HeaderItem::text(frame.screen.title_end())],
+                    };
+                    place(&named, x0, x1, margin)
+                }
+                None => Vec::new(),
+            }
+        });
+        let reach: Vec<(Column, usize)> = COLUMNS
+            .iter()
+            .zip(&placed)
+            .flat_map(|(&column, items)| items.iter().filter_map(move |p| Some((column, p.stop?))))
+            .collect();
+        if let Focus::Header(column) = frame.focus {
+            let nearest = reach
+                .iter()
+                .filter(|(c, _)| *c == column)
+                .map(|&(_, stop)| stop)
+                .min_by_key(|stop| stop.abs_diff(frame.stop));
+            match nearest {
+                Some(stop) if stop != frame.stop => {
+                    frame.stop = stop;
+                    pane_dirty = true;
+                }
+                Some(_) => {}
+                // The window has no room for any of them.
+                None => {
+                    frame.focus = Focus::under(column);
+                    pane_dirty = true;
+                }
+            }
+        }
 
         if pane_dirty {
             let ph = screen_rows.saturating_sub(geo.header_h + geo.footer_h);
@@ -966,6 +1084,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     rows: screen_rows,
                     dividers: &dividers,
                     geo: &geo,
+                    heads: &placed,
+                    stop: frame.stop,
                 },
             )?;
             pane_lines = pane.as_ref().map(|p| p.lines.len()).unwrap_or(0);
@@ -1224,7 +1344,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             // redraw of the chrome. Read off the state afterwards rather than
             // set at each of the places either can change, one of which had
             // been missed.
-            let was = (frame.focus, frame.pane_top);
+            let was = (frame.focus, frame.pane_top, frame.stop);
 
             // Centered bordered textbox modal owns all keystrokes until saved or cancelled.
             if let Some(tb) = frame.textbox.as_mut() {
@@ -1341,6 +1461,13 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 frame.sel = first_selectable(&rows, &vis, at, -1);
                 pane_dirty = true;
             } else {
+                // `<` and `>` are about a column, and a header goes with its
+                // own: from above it they do what they do from inside it.
+                if let (Action::Narrower | Action::Wider, Focus::Header(column)) =
+                    (action, frame.focus)
+                {
+                    frame.focus = Focus::under(column);
+                }
                 match action {
                     // `ctrl-c` exits the entire app cleanly from any depth.
                     Action::Quit => return Ok(()),
@@ -1396,6 +1523,13 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                             outcome = Outcome::Pop;
                         }
                     }
+                    // `esc` on a header is `j`: it leaves the header, and nothing
+                    // more, as it leaves a field.
+                    Action::Cancel if matches!(frame.focus, Focus::Header(_)) => {
+                        if let Focus::Header(column) = frame.focus {
+                            frame.focus = Focus::under(column);
+                        }
+                    }
                     // `esc` clears an active filter first, lets a three-pane
                     // screen close its right drawer, and otherwise pops.
                     Action::Cancel => {
@@ -1421,8 +1555,16 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                         Focus::Tabs => {
                             // Land on the main list first; on a `Split::Sidebar`
                             // screen the filter sidebar is still one `h` away.
-                            frame.focus = Focus::List;
+                            // Its header is on the way down when it has a stop.
+                            frame.focus = match first_stop(&reach, Column::List) {
+                                Some(stop) => {
+                                    frame.stop = stop;
+                                    Focus::Header(Column::List)
+                                }
+                                None => Focus::List,
+                            };
                         }
+                        Focus::Header(column) => frame.focus = Focus::under(column),
                         Focus::Sidebar => {
                             frame.side_sel = seek(&side, &svis, frame.side_sel, 1);
                             frame.side_row_id = side.get(frame.side_sel).and_then(|r| r.id);
@@ -1437,33 +1579,59 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     // ── k: up, and off the top row into the strip ──
                     Action::Up => match frame.focus {
                         Focus::Tabs => {}
+                        Focus::Header(_) => {
+                            if tabs.is_some() {
+                                frame.focus = Focus::Tabs;
+                            }
+                        }
                         Focus::Sidebar => {
                             let next = seek(&side, &svis, frame.side_sel, -1);
-                            if next == frame.side_sel && tabs.is_some() {
-                                frame.focus = Focus::Tabs;
-                            } else {
+                            if next != frame.side_sel {
                                 frame.side_sel = next;
                                 frame.side_row_id = side.get(frame.side_sel).and_then(|r| r.id);
+                            } else if let Some(stop) = first_stop(&reach, Column::Sidebar) {
+                                frame.stop = stop;
+                                frame.focus = Focus::Header(Column::Sidebar);
+                            } else if tabs.is_some() {
+                                frame.focus = Focus::Tabs;
                             }
                         }
                         Focus::List => {
                             let next = seek(&rows, &vis, frame.sel, -1);
-                            if next == frame.sel && tabs.is_some() {
-                                // Already at the first selectable row, so `k`
-                                // had nothing to do here -- that is the door.
-                                frame.focus = Focus::Tabs;
-                            } else {
+                            // Already at the first selectable row, so `k` had
+                            // nothing to do here -- that is the door: to this
+                            // column's header, or past it to the strip.
+                            if next != frame.sel {
                                 frame.sel = next;
+                            } else if let Some(stop) = first_stop(&reach, Column::List) {
+                                frame.stop = stop;
+                                frame.focus = Focus::Header(Column::List);
+                            } else if tabs.is_some() {
+                                frame.focus = Focus::Tabs;
                             }
                         }
                         Focus::Pane if canvas_at.is_some() => scroll_canvas(frame, action),
-                        Focus::Pane => frame.pane_top = frame.pane_top.saturating_sub(1),
+                        Focus::Pane => match first_stop(&reach, Column::Pane) {
+                            // Scrolled to its top, the pane has the same door.
+                            Some(stop) if frame.pane_top == 0 => {
+                                frame.stop = stop;
+                                frame.focus = Focus::Header(Column::Pane);
+                            }
+                            _ => frame.pane_top = frame.pane_top.saturating_sub(1),
+                        },
                     },
                     // ── gg, G, ctrl-d, ctrl-u: the same four jumps in whichever
                     // region has the keys ──
                     Action::Top | Action::Bottom | Action::PageDown | Action::PageUp => {
                         let half = list_h / 2;
+                        // A header is the top of its column already, so `G` is
+                        // the one of these that goes anywhere from it: down
+                        // into the column, and to its end.
+                        if let (Action::Bottom, Focus::Header(column)) = (action, frame.focus) {
+                            frame.focus = Focus::under(column);
+                        }
                         match frame.focus {
+                            Focus::Header(_) => {}
                             Focus::Sidebar => {
                                 frame.side_sel = jump(&side, &svis, frame.side_sel, action, half);
                                 frame.side_row_id = side.get(frame.side_sel).and_then(|r| r.id);
@@ -1499,6 +1667,58 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                         frame.edit = Some(Edit::new(what, frame.filter.clone()));
                         frame.focus = Focus::List;
                         pane_dirty = true;
+                    }
+                    // ── On a header, left and right are its stops, and then the
+                    // next column's: one line of them across the window ──
+                    Action::Close | Action::Open | Action::Leftmost | Action::Rightmost
+                        if matches!(frame.focus, Focus::Header(_)) =>
+                    {
+                        let here = reach.iter().position(|&at| {
+                            Focus::Header(at.0) == frame.focus && at.1 == frame.stop
+                        });
+                        let to = match (action, here) {
+                            (Action::Leftmost, _) => reach.first(),
+                            (Action::Rightmost, _) => reach.last(),
+                            (Action::Open, Some(i)) => reach.get(i + 1),
+                            (Action::Close, Some(i)) => i.checked_sub(1).and_then(|i| reach.get(i)),
+                            _ => None,
+                        };
+                        if let Some(&(column, stop)) = to {
+                            frame.focus = Focus::Header(column);
+                            frame.stop = stop;
+                        }
+                    }
+                    // ── 0 and $: the column at either end. One that was put
+                    // away comes back, as it does for `h` ──
+                    Action::Leftmost if frame.focus != Focus::Tabs => {
+                        frame.focus = if sided { Focus::Sidebar } else { Focus::List };
+                    }
+                    Action::Rightmost if frame.focus != Focus::Tabs => {
+                        frame.focus = if paned && cur.is_some() {
+                            Focus::Pane
+                        } else {
+                            Focus::List
+                        };
+                    }
+                    // The strip has `h` and `l`, and its ends are not far.
+                    Action::Leftmost | Action::Rightmost => {}
+                    // A key on a stop is the screen's, and it is told which.
+                    // One it has no use for there goes to the column under the
+                    // header, so a key that works everywhere still does.
+                    other if matches!(frame.focus, Focus::Header(_)) => {
+                        let Focus::Header(column) = frame.focus else {
+                            unreachable!("the arm is guarded on it");
+                        };
+                        let flow = frame.screen.on_header(column, frame.stop, other);
+                        outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                        if matches!(outcome, Outcome::Nothing) && other != Action::Activate {
+                            let flow = match column {
+                                Column::Sidebar => frame.screen.on_sidebar(other, frame.side_sel),
+                                Column::List => on_row(frame, other, cur),
+                                Column::Pane => frame.screen.on_pane(other, cur.unwrap_or(0)),
+                            };
+                            outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                        }
                     }
                     // ── h: collapse, or leftwards out of a region ──
                     Action::Close if frame.focus == Focus::Pane => frame.focus = Focus::List,
@@ -1599,7 +1819,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     }
                 }
             }
-            if (frame.focus, frame.pane_top) != was {
+            if (frame.focus, frame.pane_top, frame.stop) != was {
                 pane_dirty = true;
             }
 
@@ -1810,6 +2030,10 @@ struct Chrome<'a> {
     /// Where vertical dividers go (0, 1, or 2 columns).
     dividers: &'a [u16],
     geo: &'a Layout,
+    /// Each column's header as it is placed, drawn on `geo.head`.
+    heads: &'a [Vec<Placed>; 3],
+    /// The stop the brackets are on, when `focus` is a header.
+    stop: usize,
 }
 
 /// The chrome: the title or the strip, its rule, and the divider.
@@ -1829,6 +2053,8 @@ fn draw_frame(
         rows,
         dividers,
         geo,
+        heads,
+        stop,
     } = *c;
     let tabs_focused = focus == Focus::Tabs;
     let pane_focused = focus == Focus::Pane;
@@ -1849,6 +2075,8 @@ fn draw_frame(
     }
     queue!(out, cursor::MoveTo(0, 0))?;
     match tabs {
+        // Said column by column instead, further down.
+        None if geo.head.is_some() => {}
         None => {
             let title = title_line(&screen.title(), &screen.title_end(), cols);
             out.write_all(&crate::image::before_line(&title))?;
@@ -1874,7 +2102,8 @@ fn draw_frame(
         } else {
             240
         };
-        for r in geo.header_h..rows.saturating_sub(geo.footer_h) {
+        // Beside the headers too: each is the first line of its own column.
+        for r in geo.head.unwrap_or(geo.header_h)..rows.saturating_sub(geo.footer_h) {
             queue!(
                 out,
                 cursor::MoveTo(div, r),
@@ -1882,7 +2111,154 @@ fn draw_frame(
             )?;
         }
     }
+    if let Some(y) = geo.head {
+        for (column, items) in COLUMNS.iter().zip(heads) {
+            for item in items {
+                out.write_all(&crate::image::before_line(&item.text))?;
+                let on = item.stop == Some(stop) && focus == Focus::Header(*column);
+                if on {
+                    // The same brackets a row wears, the same two cells out.
+                    queue!(
+                        out,
+                        cursor::MoveTo(item.x.saturating_sub(2), y),
+                        style::Print(fg(211, '[')),
+                        cursor::MoveTo(item.x + item.cells + 1, y),
+                        style::Print(fg(211, ']'))
+                    )?;
+                }
+                let lit = if on { "\x1b[1;38;5;255m" } else { "" };
+                queue!(
+                    out,
+                    cursor::MoveTo(item.x, y),
+                    style::Print(format!("{lit}{}\x1b[0m", item.text))
+                )?;
+            }
+        }
+    }
     Ok(())
+}
+
+/// One item of a header, where it is drawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Placed {
+    /// Its first cell.
+    x: u16,
+    /// Cleaned, and cut if it had to be.
+    text: String,
+    cells: u16,
+    /// Its number, if the cursor stops on it.
+    stop: Option<usize>,
+}
+
+/// How many stops a header has, drawn or not.
+fn stops_in(header: &Header) -> usize {
+    let items = header.left.iter().chain(&header.right);
+    items.filter(|item| item.stop).count()
+}
+
+/// The first stop of `column` the window has room for.
+fn first_stop(reach: &[(Column, usize)], column: Column) -> Option<usize> {
+    reach
+        .iter()
+        .find(|(c, _)| *c == column)
+        .map(|&(_, stop)| stop)
+}
+
+/// The cells between two items of a header: one between words, and three where
+/// the cursor can be on either, which is the bracket and the space on each
+/// side of the one it is on.
+fn between(a: &HeaderItem, b: &HeaderItem) -> usize {
+    if a.stop || b.stop {
+        3
+    } else {
+        1
+    }
+}
+
+/// Where each item of `header` goes in a column from `x0` to `x1`, its text
+/// starting `margin` cells in so that a stop has room for its brackets.
+///
+/// `right` first, against the edge, because it is the shorter and the one a
+/// screen put there to be found in the same place. `left` has what remains.
+/// A stop is whole or not there: half of one is not something to press.
+fn place(header: &Header, x0: u16, x1: u16, margin: u16) -> Vec<Placed> {
+    let from = usize::from(x0) + usize::from(margin);
+    // As far from the edge as a row's badges, and one more for a bracket.
+    let until = usize::from(x1).saturating_sub(2);
+    let left = numbered(&header.left, 0);
+    let right = numbered(
+        &header.right,
+        left.iter().filter(|(_, n)| n.is_some()).count(),
+    );
+    let put = |x: usize, text: String, cells: usize, stop: Option<usize>| Placed {
+        x: x as u16,
+        text,
+        cells: cells as u16,
+        stop,
+    };
+
+    let mut at_right: Vec<Placed> = Vec::new();
+    let mut end = until;
+    let mut after: Option<&HeaderItem> = None;
+    for &(item, stop) in right.iter().rev() {
+        let text = crate::width::clean(&item.text).into_owned();
+        let cells = crate::width::width(&text);
+        if cells == 0 {
+            continue;
+        }
+        let end_here = end.saturating_sub(after.map_or(0, |next| between(item, next)));
+        if end_here < from + cells {
+            break;
+        }
+        at_right.push(put(end_here - cells, text, cells, stop));
+        end = end_here - cells;
+        after = Some(item);
+    }
+    at_right.reverse();
+
+    let limit = match at_right.first() {
+        Some(first) => usize::from(first.x).saturating_sub(3),
+        None => until,
+    };
+    let mut out: Vec<Placed> = Vec::new();
+    let mut x = from;
+    let mut before: Option<&HeaderItem> = None;
+    for &(item, stop) in &left {
+        let text = crate::width::clean(&item.text).into_owned();
+        let cells = crate::width::width(&text);
+        if cells == 0 {
+            continue;
+        }
+        let x_here = x + before.map_or(0, |last| between(last, item));
+        if x_here + cells <= limit {
+            out.push(put(x_here, text, cells, stop));
+            x = x_here + cells;
+            before = Some(item);
+            continue;
+        }
+        let room = limit.saturating_sub(x_here);
+        if !item.stop && room >= 2 {
+            let cut = crate::width::truncate(&text, room);
+            let cells = crate::width::width(&cut);
+            out.push(put(x_here, cut, cells, None));
+        }
+        break;
+    }
+    out.extend(at_right);
+    out
+}
+
+/// Each of `items` with its number if it is a stop, counting on from `first`.
+fn numbered(items: &[HeaderItem], first: usize) -> Vec<(&HeaderItem, Option<usize>)> {
+    let mut next = first;
+    items
+        .iter()
+        .map(|item| {
+            let number = item.stop.then_some(next);
+            next += usize::from(item.stop);
+            (item, number)
+        })
+        .collect()
 }
 
 /// The title with `end` at the right, as far from the edge as a row's badges are.
@@ -2427,6 +2803,26 @@ struct Layout {
     header_h: u16,
     footer_h: u16,
     list_h: usize,
+    /// The row the columns' headers are on, on a screen that has them.
+    head: Option<u16>,
+}
+
+impl Layout {
+    /// The same window with a header to each column.
+    ///
+    /// Without tabs they are where the title was, and nothing moves. Under a
+    /// tab strip they are a row of their own, which the list gives up.
+    fn headed(self, screen_rows: u16, tabbed: bool) -> Self {
+        let header_h = if tabbed { 3 } else { 1 };
+        Self {
+            header_h,
+            list_h: screen_rows
+                .saturating_sub(header_h + self.footer_h + 1)
+                .max(1) as usize,
+            head: Some(header_h - 1),
+            ..self
+        }
+    }
 }
 
 fn layout(screen_rows: u16, tabbed: bool, footer_lines: u16) -> Layout {
@@ -2438,6 +2834,7 @@ fn layout(screen_rows: u16, tabbed: bool, footer_lines: u16) -> Layout {
         // The spare row is the blank line between the last row and the footer,
         // which the original `rows - 3` also left.
         list_h: screen_rows.saturating_sub(header_h + footer_h + 1).max(1) as usize,
+        head: None,
     }
 }
 
@@ -2733,8 +3130,10 @@ mod tests {
         on_band, poll_timeout, ruled, scrolled, seek, settled, title_line, under_cursor, Duration,
         View, FRAME,
     };
+    use super::{place, Placed, COLUMNS, MARGIN};
     use crate::nav::Action;
     use crate::screen::Row;
+    use crate::screen::{Header, HeaderItem};
 
     /// A hole in the band wherever a piece of the row ended is what it looks
     /// like to get this wrong.
@@ -2972,6 +3371,99 @@ mod tests {
 
     /// A terminal too short for the chrome must still leave a usable row
     /// rather than wrapping to zero and drawing nothing.
+    /// Where the title was, a header to each column costs nothing. Under a tab
+    /// strip there is no such line, and the list gives one up.
+    #[test]
+    fn headers_take_a_row_only_under_tabs() {
+        let plain = layout(48, false, 1).headed(48, false);
+        assert_eq!((plain.header_h, plain.list_h, plain.head), (1, 45, Some(0)));
+        let tabbed = layout(48, true, 1).headed(48, true);
+        assert_eq!(
+            (tabbed.header_h, tabbed.list_h, tabbed.head),
+            (3, 43, Some(2))
+        );
+        assert_eq!(layout(48, true, 1).head, None);
+    }
+
+    fn header(left: &[(&str, bool)], right: &[(&str, bool)]) -> Header {
+        let items = |of: &[(&str, bool)]| {
+            let item = |&(text, stop): &(&str, bool)| HeaderItem {
+                text: text.into(),
+                stop,
+            };
+            of.iter().map(item).collect()
+        };
+        Header {
+            left: items(left),
+            right: items(right),
+        }
+    }
+
+    /// The cells each item is on, and its number if it is a stop.
+    fn seats(placed: &[Placed]) -> Vec<(&str, u16, Option<usize>)> {
+        placed
+            .iter()
+            .map(|p| (p.text.as_str(), p.x, p.stop))
+            .collect()
+    }
+
+    /// A header reads as its column's first row: the text starts where a label
+    /// does, and what is at its right ends where a badge does, less the cell a
+    /// bracket needs.
+    #[test]
+    fn a_header_is_laid_out_from_both_edges_of_its_column() {
+        let h = header(
+            &[("Acme", true), ("12 here", false)],
+            &[("find", true), ("new", true)],
+        );
+        // A column from 10 to 60.
+        assert_eq!(
+            seats(&place(&h, 10, 60, MARGIN)),
+            [
+                ("Acme", 13, Some(0)),
+                // Three cells from a stop: its bracket, and a space each side.
+                ("12 here", 20, None),
+                ("find", 48, Some(1)),
+                ("new", 55, Some(2)),
+            ]
+        );
+    }
+
+    /// Words are cut to make room and a stop is not: half of one is nothing to
+    /// press. What is at the right is kept before what is at the left, and a
+    /// stop keeps the number it has in a window with room for them all.
+    #[test]
+    fn a_narrow_column_keeps_whole_stops_and_cuts_words() {
+        let h = header(
+            &[("#general", false), ("star", true)],
+            &[("find", true), ("close", true)],
+        );
+        let narrow = place(&h, 0, 24, MARGIN);
+        assert_eq!(
+            seats(&narrow),
+            [
+                ("#ge\u{2026}", 3, None),
+                ("find", 10, Some(1)),
+                ("close", 17, Some(2))
+            ]
+        );
+        // No room for both at the right: the first of them goes.
+        let tight = place(&h, 0, 13, MARGIN);
+        assert_eq!(seats(&tight), [("close", 6, Some(2))]);
+        // With none at all for a stop there is no piece of one: the words
+        // have what room there is.
+        assert_eq!(seats(&place(&h, 0, 9, MARGIN)), [("#ge\u{2026}", 3, None)]);
+    }
+
+    /// `heads[column as usize]` is that column's, which holds while the two
+    /// are in one order.
+    #[test]
+    fn the_columns_are_numbered_as_they_stand() {
+        for (i, column) in COLUMNS.into_iter().enumerate() {
+            assert_eq!(column as usize, i);
+        }
+    }
+
     #[test]
     fn a_tiny_terminal_still_gets_one_row() {
         assert_eq!(layout(3, true, 2).list_h, 1);

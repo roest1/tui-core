@@ -37,7 +37,8 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use tui_core::{
-    Action, Canvas, CommandLine, Flow, Host, Paint, Pane, Row, Screen, Split, Tabs, Tick,
+    Action, Canvas, Column, CommandLine, Flow, Header, HeaderItem, Host, Paint, Pane, Row, Screen,
+    Split, Tabs, Tick,
 };
 
 /// Set in the child: which screen to show.
@@ -77,6 +78,18 @@ fn main() {
 type Check = fn() -> Result<(), String>;
 
 const CHECKS: &[(&str, Check)] = &[
+    (
+        "a_header_is_walked_stop_by_stop",
+        a_header_is_walked_stop_by_stop,
+    ),
+    (
+        "the_ends_of_the_window_are_one_key_away",
+        the_ends_of_the_window_are_one_key_away,
+    ),
+    (
+        "a_header_is_between_the_tabs_and_the_rows",
+        a_header_is_between_the_tabs_and_the_rows,
+    ),
     (
         "the_band_is_on_the_row_under_the_cursor",
         the_band_is_on_the_row_under_the_cursor,
@@ -325,6 +338,85 @@ fn three_pane_collapses_in_two_stages_and_esc_closes_pane() -> Result<(), String
     t.wait("esc closes the thread drawer", |t| {
         t.shows("side-chan") && t.shows("chat-msg") && !t.shows("thread-reply")
     })
+}
+
+fn a_header_is_walked_stop_by_stop() -> Result<(), String> {
+    let mut t = Term::open("headed", 28, 140)?;
+    t.wait(
+        "each column named on the first line, a divider between",
+        |t| {
+            let first = t.line(0);
+            ["Acme", "#general", "Thread", "\u{2502}"]
+                .iter()
+                .all(|part| first.contains(part))
+        },
+    )?;
+    // `k` from the list's first row is the door to its header.
+    t.send("k")?;
+    t.wait("the list's stop has the brackets", |t| {
+        t.bracketed().as_deref() == Some("find")
+    })?;
+    t.send("h")?;
+    t.wait("h goes on into the next column's stops", |t| {
+        t.bracketed().as_deref() == Some("new")
+    })?;
+    t.send("0")?;
+    t.wait("0 is the first stop of them all", |t| {
+        t.bracketed().as_deref() == Some("Acme")
+    })?;
+    t.send("$")?;
+    t.wait("$ is the last", |t| {
+        t.bracketed().as_deref() == Some("close")
+    })?;
+    t.send("\r")?;
+    t.wait("enter is the screen's, and it is told which stop", |t| {
+        t.line(0).contains("#general Pane:0")
+    })?;
+    // A key the header has no use for is the column's under it.
+    t.send("hz")?;
+    t.wait("z from the list's header reached the list", |t| {
+        t.line(0).contains("#general z on a row")
+    })?;
+    t.send("j")?;
+    t.wait("j comes back down into the rows", |t| {
+        t.bracketed().as_deref() == Some("msg-one")
+    })
+}
+
+fn the_ends_of_the_window_are_one_key_away() -> Result<(), String> {
+    let mut t = Term::open("headed", 28, 140)?;
+    t.wait("the list has the keys", |t| {
+        t.bracketed().as_deref() == Some("msg-one")
+    })?;
+    t.send("0")?;
+    t.wait("0 is the sidebar", |t| {
+        t.bracketed().as_deref() == Some("side-one")
+    })?;
+    t.send("$")?;
+    t.wait("$ is the pane", |t| {
+        t.footer().contains("h back to the list")
+    })?;
+    t.send("k")?;
+    t.wait("and from its top, k is its header", |t| {
+        t.bracketed().as_deref() == Some("close")
+    })
+}
+
+fn a_header_is_between_the_tabs_and_the_rows() -> Result<(), String> {
+    let mut t = Term::open("headed-tabs", 28, 140)?;
+    t.wait("the headers are under the strip and its rule", |t| {
+        t.line(0).contains("One") && t.line(2).contains("#general")
+    })?;
+    t.send("kk")?;
+    t.wait("k from the header is the strip", |t| {
+        t.footer().contains("pick a tab")
+    })?;
+    t.send("j")?;
+    t.wait("j from the strip is the header again", |t| {
+        t.footer().contains("along the header") && t.line(2).contains("[ find ]")
+    })?;
+    t.send("j")?;
+    t.wait("and again, the rows", |t| t.shows("[ msg-one ]"))
 }
 
 fn a_sidebar_cursor_follows_its_row_id() -> Result<(), String> {
@@ -1516,7 +1608,7 @@ fn the_command_is_in_the_corner() -> Result<(), String> {
     t.wait("the keys above it", |t| {
         t.line(23).contains("$ make") && t.line(22).contains("ctrl-c quit")
     })?;
-    t.send("h0")?;
+    t.send("hn")?;
     t.wait("no command", |t| !t.shows("make"))?;
     t.quiet()?;
     match t.footer().contains("enter adds a word") {
@@ -1537,7 +1629,7 @@ fn y_copies_the_command() -> Result<(), String> {
     if !t.wrote(COPY) || t.shows("screen got y") {
         return Err(format!("  not copied, or sent on:\n{}", t.grid));
     }
-    t.send("0y")?;
+    t.send("ny")?;
     t.wait("the screen's own y", |t| t.shows("screen got y"))
 }
 
@@ -1972,6 +2064,14 @@ fn show(which: &str) {
             asks: false,
         }),
         "three" => Box::new(ThreePane::new()),
+        "headed" => Box::new(Headed::default()),
+        "headed-tabs" => Box::new(Host::new(
+            None,
+            vec![
+                ("One".into(), Box::new(Headed::default()) as Box<dyn Screen>),
+                ("Two".into(), Box::new(Plain::named("two"))),
+            ],
+        )),
         "portrait" => Box::new(Portrait),
         "album" => Box::new(Album),
         "deaf" => {
@@ -2265,7 +2365,7 @@ impl Screen for Typist {
     fn on_action(&mut self, action: Action, _: usize) -> Flow {
         match action {
             Action::Activate => self.words += 1,
-            Action::Key('0') => self.words = 0,
+            Action::Key('n') => self.words = 0,
             Action::Key('a') => self.asks = true,
             Action::Key('y') => self.got_y = true,
             _ => return Flow::Continue,
@@ -2830,6 +2930,66 @@ impl Screen for Portrait {
     }
     fn on_action(&mut self, _: Action, _: usize) -> Flow {
         Flow::Continue
+    }
+}
+
+/// Three columns with a header each. The sidebar's has a stop at either end,
+/// the list's and the pane's a name and one stop. The list's says what was
+/// last done, because the footer is the header's while it has the keys.
+#[derive(Default)]
+struct Headed {
+    picked: String,
+}
+
+impl Screen for Headed {
+    fn title(&self) -> String {
+        "headed".into()
+    }
+    fn split(&self) -> Split {
+        Split::SidebarListPane
+    }
+    fn header(&self, column: Column) -> Option<Header> {
+        let (name, stop) = match column {
+            Column::Sidebar => (HeaderItem::stop("Acme"), "new"),
+            Column::List => (
+                HeaderItem::text(format!("#general {}", self.picked)),
+                "find",
+            ),
+            Column::Pane => (HeaderItem::text("Thread"), "close"),
+        };
+        Some(Header {
+            left: vec![name],
+            right: vec![HeaderItem::stop(stop)],
+        })
+    }
+    fn on_header(&mut self, column: Column, stop: usize, action: Action) -> Flow {
+        if action != Action::Activate {
+            return Flow::Continue;
+        }
+        self.picked = format!("{column:?}:{stop}");
+        Flow::Dirty
+    }
+    fn sidebar(&mut self) -> Vec<Row> {
+        vec![Row::leaf("side-one"), Row::leaf("side-two")]
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        vec![Row::leaf("msg-one"), Row::leaf("msg-two")]
+    }
+    fn footer(&self) -> String {
+        String::new()
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane {
+            image: None,
+            lines: vec!["reply".into()],
+        }
+    }
+    fn on_action(&mut self, action: Action, _: usize) -> Flow {
+        if action != Action::Key('z') {
+            return Flow::Continue;
+        }
+        self.picked = "z on a row".into();
+        Flow::Dirty
     }
 }
 

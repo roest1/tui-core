@@ -10,12 +10,64 @@ use crossterm::{cursor, queue, style};
 
 use crate::dock::Look;
 use crate::edge::{Edge, OFF};
+use crate::grid::Grid;
 use crate::nav::Action;
+use crate::screen::FooterItem;
 use crate::width::{clean, truncate, width};
 
 /// The cells of a row before an item's text: the space a bracket is in, and
 /// one on each side of it. As many are after it.
 const PAD: u16 = 3;
+
+/// What is open over the screen, with every key until it is closed.
+/// `Screen::chosen` is told what came of it.
+pub(crate) enum Popup {
+    Menu(Menu),
+    Grid(Grid),
+}
+
+impl Popup {
+    pub fn pressed(&mut self, action: Action) -> Pressed {
+        match self {
+            Popup::Menu(menu) => menu.pressed(action),
+            Popup::Grid(grid) => grid.pressed(action),
+        }
+    }
+
+    /// Whether letters are text and not keys.
+    pub fn typing(&self) -> bool {
+        matches!(self, Popup::Grid(grid) if grid.typing())
+    }
+
+    /// Where it goes: a menu by its `door`, a grid in the middle.
+    pub fn place(&mut self, door: Option<Door>, cols: u16, floor: u16) -> Option<Spot> {
+        match self {
+            Popup::Menu(menu) => menu.place(door?, cols, floor),
+            Popup::Grid(grid) => grid.place(cols, floor),
+        }
+    }
+
+    /// What the keys do meanwhile, whatever region it is over.
+    pub fn keys(&self) -> Vec<FooterItem> {
+        let key = FooterItem::new;
+        match self {
+            Popup::Menu(_) => vec![
+                key("j/k", "move"),
+                key("enter", "pick"),
+                key("esc", "close"),
+            ],
+            Popup::Grid(grid) if grid.typing() => {
+                vec![key("enter", "to the tiles"), key("esc", "clear")]
+            }
+            Popup::Grid(_) => vec![
+                key("hjkl", "move"),
+                key("/", "filter"),
+                key("enter", "pick"),
+                key("esc", "close"),
+            ],
+        }
+    }
+}
 
 /// The choices, and the one the cursor is on.
 pub(crate) struct Menu {
@@ -23,10 +75,10 @@ pub(crate) struct Menu {
     sel: usize,
 }
 
-/// What a key did in a menu.
+/// What a key did in a popup.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Pressed {
-    /// The cursor moved, or the key is not one a menu has.
+    /// The cursor moved, or the key is not one it has.
     Stayed,
     /// Closed, with the item picked or with none.
     Done(Option<usize>),
@@ -125,7 +177,7 @@ pub(crate) struct Door {
     pub over: u16,
 }
 
-/// The cells a menu covers.
+/// The cells a popup covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Spot {
     pub x: u16,

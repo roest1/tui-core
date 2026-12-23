@@ -505,6 +505,19 @@ pub enum Flow {
         /// The item the cursor starts on.
         at: usize,
     },
+    /// Ask which of many small things is meant, in a window over the middle of
+    /// the screen with the things side by side. `Screen::chosen` is told, and
+    /// `Screen::tile` says what each looks like.
+    ///
+    /// For what is told apart by sight and there are too many of for a menu,
+    /// such as emoji. `h j k l` move, `/` finds by name, `enter` picks, and
+    /// `esc` closes it.
+    Grid {
+        title: String,
+        /// What each item is called, with a space between names where it has
+        /// several. The first is the one shown, and it is found by any.
+        names: Vec<String>,
+    },
     /// Open an interactive program (e.g. `nvim` or `oil.nvim`) on its own PTY
     /// inside a centered, bordered modal overlay, then read `result_path` when
     /// it exits cleanly and deliver the text to `Screen::answered`.
@@ -785,11 +798,18 @@ pub trait Screen {
         Flow::Continue
     }
 
-    /// The item picked from a `Flow::Menu`, counted from 0, or `None` if it was
+    /// The item picked from a `Flow::Menu` or a `Flow::Grid`, counted from 0, or `None` if it was
     /// closed without one. As for `answered`, the screen remembers what the
     /// menu was of.
     fn chosen(&mut self, _item: Option<usize>) -> Flow {
         Flow::Continue
+    }
+
+    /// What item `item` of the open `Flow::Grid` looks like, in at most two
+    /// cells. Asked on every frame for the items in sight and no others, so a
+    /// picture that has to be fetched can be fetched when it is first asked for.
+    fn tile(&self, _item: usize) -> String {
+        String::new()
     }
 
     /// Which row to open on. Default: the first.

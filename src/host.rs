@@ -212,6 +212,10 @@ impl Screen for Host {
         self.answer_of_tab(flow)
     }
 
+    fn tile(&self, item: usize) -> String {
+        self.active().tile(item)
+    }
+
     fn footer(&self) -> String {
         let child = self.active().footer();
         if self.screens.len() < 2 {
@@ -608,6 +612,9 @@ mod tests {
                     None => Flow::Pop,
                 }
             }
+            fn tile(&self, item: usize) -> String {
+                format!("t{item}")
+            }
             fn tick(&mut self) -> Tick {
                 Tick::Busy
             }
@@ -662,6 +669,7 @@ mod tests {
         assert!(matches!(h.on_pane(Action::Open, 0), Flow::Continue));
         assert!(matches!(h.answered(Some("x".into())), Flow::Continue));
         assert!(matches!(h.chosen(Some(0)), Flow::Continue));
+        assert_eq!(h.tile(3), "");
         assert!(matches!(h.tick(), Tick::Idle));
         assert_eq!(h.initial_side_sel(), None);
         assert!(h.canvas().is_none());
@@ -713,6 +721,7 @@ mod tests {
             _ => panic!("the answer went to the host's default rather than the tab"),
         }
         assert!(matches!(h.chosen(Some(0)), Flow::Quit));
+        assert_eq!(h.tile(3), "t3");
         assert!(matches!(h.tick(), Tick::Busy));
         assert_eq!(
             h.initial_sel(),

@@ -12,7 +12,8 @@ were; trim them here.
   screen provides), `host` (a screen that is several screens — the tab strip's
   other half), `textbox` (the bordered editor `Flow::Edit` opens), `pty_modal` (a real program, such as Neovim, in a
   bordered box over the screen, for `Flow::EditPty`), `width` (how many CELLS a string occupies), `app` (the loop),
-  `menu` (a few things to pick from, beside what was pressed), `dock` (the box under a column that `Screen::dock` asks
+  `menu` (a few things to pick from, beside what was pressed), `grid` (many small things side by side in a window,
+  with a filter, for `Flow::Grid`), `dock` (the box under a column that `Screen::dock` asks
   for), `edge` (the line and surface of a box, and the rounded button `pill` makes),
   `glide` (rows changing places), `image` (pictures, by kitty's graphics protocol, in the pane and on rows), `canvas` (a
   pane another program draws into), `filter` (what
@@ -422,6 +423,14 @@ were; trim them here.
   *`k` from its first item closes it*, as `k` from a first row leaves a list, so `esc` is
   not the only way out. A key it has no use for does nothing: passed on, `d` would act on a
   row the menu hides.
+
+  *Many things told apart by sight are a grid* (`Flow::Grid`): a window over the middle of
+  the screen, tiles of two cells side by side, `h j k l` between them and `/` to find one by
+  any of its names. Two thousand emoji are two thousand rows of a list. What it finds is
+  best match first, where a list keeps its order: tiles have no order that means anything.
+  `k` from its first row does not close it, since it stands beside nothing. Each tile is
+  written at its own column (`Grid::draw`), so one a terminal draws wider than `width` says
+  moves no other. `Screen::tile` is asked only for the tiles in sight, on every frame.
 
   *Pictures under it are not placed*, a row's one by one and a pane's whole. A terminal
   draws a picture over the text of its cells, so the menu would be under them.

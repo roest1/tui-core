@@ -57,7 +57,8 @@ impl<'a> Edge<'a> {
         }
     }
 
-    fn on_surface(&self, cells: String) -> String {
+    /// `cells` over the surface, for what is drawn inside the box by itself.
+    pub fn on_surface(&self, cells: String) -> String {
         if self.surface.is_empty() {
             return cells;
         }

@@ -19,6 +19,7 @@ mod edge;
 pub mod filter;
 mod footer;
 mod glide;
+mod grid;
 pub mod host;
 pub mod image;
 mod menu;

@@ -90,6 +90,10 @@ const CHECKS: &[(&str, Check)] = &[
     ),
     ("a_menu_has_every_key", a_menu_has_every_key),
     (
+        "a_grid_is_filtered_walked_and_picked_from",
+        a_grid_is_filtered_walked_and_picked_from,
+    ),
+    (
         "a_program_that_fails_says_why_until_a_key",
         a_program_that_fails_says_why_until_a_key,
     ),
@@ -622,6 +626,33 @@ fn a_menu_has_every_key() -> Result<(), String> {
     t.send("k")?;
     t.wait("k from the first item closes it", |t| {
         t.line(0).contains("chose None") && t.shows("side-one")
+    })
+}
+
+fn a_grid_is_filtered_walked_and_picked_from() -> Result<(), String> {
+    let mut t = Term::open("headed-menu", 28, 140)?;
+    t.wait("the headers", |t| whole(t) && t.line(0).contains("Acme"))?;
+    t.send("k0l\r")?;
+    t.wait("the grid, with the first tile's names", |t| {
+        t.shows("Pick one") && t.shows("[t0]") && t.shows("item0  alias0")
+    })?;
+    if !t.footer().contains("/ filter") {
+        return Err(format!("  the footer is not the grid's\n{}", t.grid));
+    }
+    t.send("jl")?;
+    t.wait("a row down and a tile along", |t| {
+        t.shows("item13  alias13")
+    })?;
+    // `j` is a letter now, and so is every key of the screen's.
+    t.send("/jz")?;
+    t.wait("letters are text", |t| t.shows("nothing by that name"))?;
+    t.send("\x15alias27\r")?;
+    t.wait("found by its other name", |t| {
+        t.shows("[t7]") && t.shows("item27  alias27")
+    })?;
+    t.send("\r")?;
+    t.wait("the screen is told which one it was", |t| {
+        t.line(0).contains("chose Some(27)") && !t.shows("alias")
     })
 }
 
@@ -3787,8 +3818,17 @@ impl Screen for Headed {
                 at: 1,
             };
         }
+        if self.menu && (column, stop) == (Column::Sidebar, 1) {
+            return Flow::Grid {
+                title: "Pick one".into(),
+                names: (0..40).map(|i| format!("item{i} alias{i}")).collect(),
+            };
+        }
         self.picked = format!("{column:?}:{stop}");
         Flow::Dirty
+    }
+    fn tile(&self, item: usize) -> String {
+        format!("t{}", item % 10)
     }
     fn chosen(&mut self, item: Option<usize>) -> Flow {
         self.picked = format!("chose {item:?}");

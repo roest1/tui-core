@@ -595,13 +595,16 @@ fn apply(
             result_path,
         } => {
             let (cols, screen_rows) = Terminal::size()?;
-            match PtyModal::spawn(title, &argv, result_path, cols, screen_rows) {
+            match PtyModal::spawn(title.clone(), &argv, result_path, cols, screen_rows) {
                 Ok(pm) => {
                     frame.pty_modal = Some(pm);
                 }
-                Err(_) => {
-                    let follow = frame.screen.answered(None);
-                    return apply(follow, frame, rows, term, out);
+                // A box that says so. Going back to the screen looks like the
+                // key did nothing.
+                Err(e) => {
+                    let program = argv.first().map_or("", String::as_str);
+                    let why = format!("{program}: {e}");
+                    frame.pty_modal = Some(PtyModal::not_started(title, &why, cols, screen_rows));
                 }
             }
         }
@@ -1137,10 +1140,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
 
         let animating =
             frame.reticle.moving() || frame.side_reticle.moving() || frame.glide.is_some();
-        let modal_wake = frame
-            .pty_modal
-            .is_some()
-            .then_some(Duration::from_millis(50));
+        let running = frame.pty_modal.as_ref().filter(|pm| !pm.failed());
+        let modal_wake = running.is_some().then_some(Duration::from_millis(50));
         let wake = match (wake, modal_wake) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -1151,9 +1152,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         if !typing {
             pasted.clear();
         }
-        let also_fd = frame
-            .pty_modal
-            .as_ref()
+        let also_fd = running
             .map(|pm| {
                 let room = if pm.has_unsent() { libc::POLLOUT } else { 0 };
                 (pm.fd(), libc::POLLIN | room)

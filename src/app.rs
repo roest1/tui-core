@@ -31,13 +31,14 @@ use crossterm::{cursor, queue, style, terminal};
 
 use crate::canvas::Region;
 pub use crate::columns::list_label_cells;
-use crate::columns::{badges_width, crowded, dropped, is_dropped, Columns, Room};
+use crate::columns::{badges_width, crowded, dropped, is_dropped, Columns, Room, CARD, GAP};
 use crate::command::Bar;
 use crate::filter::Place;
 use crate::glide::{Glide, Lift, Places};
 use crate::nav::{Action, Keymap};
 use crate::pty_modal::PtyModal;
 use crate::reticle::Reticle;
+use crate::screen::{Chrome, HeaderAt};
 use crate::screen::{
     Column, Flow, FooterItem, Header, HeaderItem, Pane, Row, Screen, Split, Tabs, Tick,
 };
@@ -684,6 +685,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
     let mut canvas_at: Option<Region> = None;
     // How the window was divided when it was last drawn.
     let mut drawn_as: Option<Columns> = None;
+    // And whether its columns were flat or in cards.
+    let mut drawn_look: Option<Chrome> = None;
     // What each row of a list was last drawn as.
     let mut painted = Painted::new();
     // The command behind the screen, and how the bottom of the window was
@@ -842,8 +845,13 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         } else if three_pane && within == Some(Column::List) && frame.room().collapse >= 2 {
             frame.room().collapse = 1;
         }
+        // Asked before the columns are divided, because a card's borders are
+        // part of what decides how many of them the window has room for.
+        let look = frame.screen.chrome();
+        let framed = matches!(look, Chrome::Framed { .. });
+        let card = if framed { CARD } else { 0 };
         let fit = frame.room().fit(if sided { &side } else { &rows }, cols);
-        let crowded = crowded(&split, cols, fit);
+        let crowded = crowded(&split, cols, fit, card);
         let columns = Columns::of(
             &split,
             cols,
@@ -851,9 +859,15 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             frame.room().collapse,
             on_left,
             within == Some(Column::Pane),
+            card,
         );
         // Every region has moved, and so has the divider.
         if drawn_as.replace(columns) != Some(columns) {
+            pane_dirty = true;
+        }
+        // Flat is not a card with its border left off: every row is somewhere
+        // else.
+        if drawn_look.replace(look) != Some(look) {
             pane_dirty = true;
         }
         // Before the footer is written, because it says where the canvas is
@@ -1019,12 +1033,20 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             pane_dirty = true;
         }
         let geo = layout(screen_rows, tabs.is_some(), under.height);
-        let geo = if headed {
-            geo.headed(screen_rows, tabs.is_some())
-        } else {
-            geo
+        let geo = match look {
+            Chrome::Framed { header } => geo.framed(screen_rows, tabs.is_some(), header),
+            Chrome::Flat if headed => geo.headed(screen_rows, tabs.is_some()),
+            Chrome::Flat => geo,
         };
-        let list_h = geo.list_h;
+        // Where each column on the screen is, and the part of it that is its
+        // own to draw in. Whatever draws in a column, or counts its rows, is
+        // told here and nowhere else.
+        let spans = spans(columns, &split, cols, framed);
+        let seats: [Option<Seat>; 3] =
+            std::array::from_fn(|i| spans[i].map(|span| seat(COLUMNS[i], span, &geo, screen_rows)));
+        let [side_seat, list_seat, pane_seat] = seats;
+        let list_h = list_seat.map_or(geo.list_h, |s| usize::from(s.inner.h));
+        let side_h = side_seat.map_or(list_h, |s| usize::from(s.inner.h));
         // What the cursor is on: its row, or every row of its block.
         let held = if stepping {
             item(&rows, &vis, frame.sel)
@@ -1033,28 +1055,33 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         };
         frame.top = filled(&rows, &vis, frame.top, held, list_h);
         let side_held = (frame.side_sel, frame.side_sel);
-        frame.side_top = filled(&side, &svis, frame.side_top, side_held, list_h);
+        frame.side_top = filled(&side, &svis, frame.side_top, side_held, side_h);
 
         // Keep each cursor on screen.
         if std::mem::take(&mut frame.sent) {
             frame.top = landed(frame.top, held.0, list_h, vis.len());
         }
         frame.top = kept(&rows, &vis, frame.top, held, list_h);
-        frame.side_top = scrolled(frame.side_top, frame.side_sel, list_h);
+        frame.side_top = scrolled(frame.side_top, frame.side_sel, side_h);
 
-        let dividers = columns.dividers();
-        let side_span = columns.sidebar_span(&split, cols);
-        let list_span = columns.list_span(&split, cols);
-        let pane_span = columns.pane_span(&split, cols);
+        // Cards have a border each, and the cell between two is not a line.
+        let dividers = if framed {
+            Vec::new()
+        } else {
+            columns.dividers()
+        };
         // Each header in the room its column has now. What is drawn is what
         // can be reached: a stop the window has no room for is not a place
         // the cursor can be.
-        let spans = [side_span, list_span, pane_span];
+        //
+        // A card always has one, in its border or under it, as wide as what is
+        // in the card and starting where its rows' labels do.
         let placed: [Vec<Placed>; 3] = std::array::from_fn(|i| {
-            let Some((x0, x1)) = spans[i].filter(|_| headed) else {
+            let Some(seat) = seats[i].filter(|_| headed || framed) else {
                 return Vec::new();
             };
-            let margin = if COLUMNS[i] == Column::Pane {
+            let (x0, x1) = head_span(seat, framed);
+            let margin = if COLUMNS[i] == Column::Pane && !framed {
                 2
             } else {
                 MARGIN
@@ -1099,32 +1126,30 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         }
 
         if pane_dirty {
-            let ph = screen_rows.saturating_sub(geo.header_h + geo.footer_h);
+            let ph = pane_seat.map_or(0, |s| s.inner.h);
             // Built BEFORE the frame is cleared only when there is one -- a
             // `Full` or `Sidebar` screen is never asked for a pane at all, so
             // it does not have to implement one it would never draw.
             //
             // Nor while the list has the window to itself.
-            let pane = pane_span.map(|(px0, px1)| {
-                let pw = px1.saturating_sub(px0);
-                cur.map_or_else(Pane::default, |row| frame.screen.pane(row, pw, ph))
+            let pane = pane_seat.map(|s| {
+                cur.map_or_else(Pane::default, |row| frame.screen.pane(row, s.inner.w, ph))
             });
             // A canvas takes what the pane's own lines leave. None under the
             // text box: its pictures would go over the box, and a canvas that
             // was never there is drawn whole once the box has closed.
-            let region =
-                pane_span
-                    .zip(pane.as_ref().filter(|_| !boxed))
-                    .and_then(|((px0, px1), pane)| {
-                        frame.screen.canvas()?;
-                        let top = u16::try_from(pane.lines.len()).ok()?;
-                        (top < ph).then(|| Region {
-                            x: px0,
-                            y: geo.header_h + top,
-                            width: px1.saturating_sub(px0),
-                            height: ph - top,
-                        })
-                    });
+            let region = pane_seat
+                .zip(pane.as_ref().filter(|_| !boxed))
+                .and_then(|(s, pane)| {
+                    frame.screen.canvas()?;
+                    let top = u16::try_from(pane.lines.len()).ok()?;
+                    (top < ph).then(|| Region {
+                        x: s.inner.x,
+                        y: s.inner.y + top,
+                        width: s.inner.w,
+                        height: ph - top,
+                    })
+                });
             // The same canvas in the same place stays on the screen, and the
             // frame is drawn around it. Clearing it would mean sending every
             // picture on it again each time the cursor moved in the list.
@@ -1134,7 +1159,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 &mut buf,
                 frame.screen.as_mut(),
                 keep,
-                &Chrome {
+                &Surround {
                     tabs: tabs.as_ref(),
                     focus: frame.focus,
                     cols,
@@ -1143,6 +1168,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     geo: &geo,
                     heads: &placed,
                     stop: frame.stop,
+                    seats: &seats,
                 },
             )?;
             pane_lines = pane.as_ref().map(|p| p.lines.len()).unwrap_or(0);
@@ -1151,17 +1177,17 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             if frame.pane_top > pane_room {
                 frame.pane_top = pane_room;
             }
-            if let (Some((px0, px1)), Some(mut pane)) = (pane_span, pane) {
+            if let (Some(s), Some(mut pane)) = (pane_seat, pane) {
                 if boxed {
                     pane.image = None;
                 }
                 draw_pane(
                     &mut buf,
                     &pane,
-                    px0,
-                    geo.header_h,
-                    px1.saturating_sub(px0),
-                    region.map_or(ph, |r| r.y - geo.header_h),
+                    s.inner.x,
+                    s.inner.y,
+                    s.inner.w,
+                    region.map_or(ph, |r| r.y - s.inner.y),
                     frame.pane_top,
                 )?;
             }
@@ -1178,7 +1204,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         if boxed {
             painted.clear();
         }
-        if let Some((sx0, sright)) = side_span {
+        if let Some(Rect { x, y, w, .. }) = side_seat.map(|s| s.inner) {
             // Left: the sidebar. Right: the list. Both are real lists with
             // their own cursor, and only the focused one wears the brackets --
             // two sets on screen would be two answers to "where am I".
@@ -1187,8 +1213,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 &side,
                 &svis,
                 &View {
-                    x0: sx0,
-                    left: sright,
+                    x0: x,
+                    left: x + w,
                     top: frame.side_top,
                     sel: frame.side_sel,
                     reticle: (frame.focus == Focus::Sidebar).then_some(&frame.side_reticle),
@@ -1197,14 +1223,14 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     pictures: !boxed,
                     stepping: false,
                 },
-                geo.header_h,
-                list_h,
+                y,
+                side_h,
                 &mut painted,
             )?;
         }
         // The list itself: the left column, middle column, right of a sidebar,
         // or the whole width. Or not at all, when another region has that.
-        let listed = list_span;
+        let listed = list_seat.map(|s| s.inner);
         // A list on its way to another order is drawn as it stands right now,
         // and everything else about it is already the new one.
         let order = match &frame.glide {
@@ -1219,14 +1245,14 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             .iter()
             .position(|&(i, _)| frame.carried && i == frame.sel)
             .unwrap_or(frame.sel);
-        if let Some((x0, right)) = listed {
+        if let Some(Rect { x, y, w, .. }) = listed {
             draw_rows(
                 &mut buf,
                 &rows,
                 if moving.is_empty() { &vis } else { &moving },
                 &View {
-                    x0,
-                    left: right,
+                    x0: x,
+                    left: x + w,
                     top: frame.top,
                     sel,
                     // Only the focused region wears the brackets.
@@ -1239,7 +1265,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     pictures: !boxed,
                     stepping,
                 },
-                geo.header_h,
+                y,
                 list_h,
                 &mut painted,
             )?;
@@ -2142,7 +2168,7 @@ fn landed(top: usize, sel: usize, height: usize, len: usize) -> usize {
 /// chrome had to show -- which is a signal rather than a lint. The strip, the
 /// divider and the geometry are one description of "the frame around the
 /// content", so they travel as one.
-struct Chrome<'a> {
+struct Surround<'a> {
     tabs: Option<&'a Tabs>,
     focus: Focus,
     cols: u16,
@@ -2154,9 +2180,11 @@ struct Chrome<'a> {
     heads: &'a [Vec<Placed>; 3],
     /// The stop the brackets are on, when `focus` is a header.
     stop: usize,
+    /// Where each column on the screen is. A framed one is drawn its card.
+    seats: &'a [Option<Seat>; 3],
 }
 
-/// The chrome: the title or the strip, its rule, and the divider.
+/// The chrome: the title or the strip, its rule, and the divider or the cards.
 ///
 /// `keep` is a region to leave as it is: everything around it is blanked
 /// instead of the whole screen being cleared.
@@ -2164,9 +2192,9 @@ fn draw_frame(
     out: &mut impl Write,
     screen: &mut dyn Screen,
     keep: Option<Region>,
-    c: &Chrome,
+    c: &Surround,
 ) -> io::Result<()> {
-    let Chrome {
+    let Surround {
         tabs,
         focus,
         cols,
@@ -2175,7 +2203,10 @@ fn draw_frame(
         geo,
         heads,
         stop,
+        seats,
     } = *c;
+    let info = crate::term_info();
+    let around = geo.card.and_then(|_| backdrop(info.fg, info.bg));
     let tabs_focused = focus == Focus::Tabs;
     let pane_focused = focus == Focus::Pane;
     if let Some(keep) = keep {
@@ -2202,6 +2233,21 @@ fn draw_frame(
             out.write_all(&crate::image::before_line(&title))?;
             queue!(out, style::Print(format!("\x1b[1m{title}\x1b[0m")))?;
         }
+        // Above the cards and not in one, so on what is around them.
+        Some(t) if around.is_some() => {
+            let surface = around.as_deref().unwrap_or_default();
+            let blank = " ".repeat(cols as usize);
+            let rule = fg(240, "\u{2500}".repeat(cols as usize));
+            queue!(out, style::Print(format!("{surface}{blank}")))?;
+            queue!(out, cursor::MoveTo(0, 0))?;
+            let strip = tab_strip(t, cols, tabs_focused);
+            out.write_all(&laid(strip.as_bytes(), surface, 0))?;
+            queue!(
+                out,
+                cursor::MoveTo(0, 1),
+                style::Print(format!("{surface}{rule}"))
+            )?;
+        }
         Some(t) => {
             queue!(out, style::Print(tab_strip(t, cols, tabs_focused)))?;
             // The rule spans the FULL width, above both columns -- the strip
@@ -2214,6 +2260,32 @@ fn draw_frame(
             )?;
         }
     }
+    if geo.card.is_some() {
+        let lit = focus.column();
+        for (column, seat) in COLUMNS.iter().zip(seats) {
+            let Some(Seat { outer, inner }) = *seat else {
+                continue;
+            };
+            // The cells between this card and the one on its left.
+            if let (Some(surface), Some(x)) = (&around, outer.x.checked_sub(GAP)) {
+                let between = format!("{surface}{}\x1b[0m", " ".repeat(GAP.into()));
+                for r in outer.y..outer.y + outer.h {
+                    queue!(out, cursor::MoveTo(x, r), style::Print(&between))?;
+                }
+            }
+            let colour = if lit == Some(*column) { 211 } else { 240 };
+            draw_card(out, outer, colour)?;
+            if let Some(y) = geo.rule {
+                queue!(
+                    out,
+                    cursor::MoveTo(inner.x, y),
+                    style::Print(fg(240, "\u{2500}".repeat(inner.w.into())))
+                )?;
+            }
+        }
+    }
+    // A header in a border is cut out of it: a cell clear on each side.
+    let in_border = geo.card.is_some() && geo.rule.is_none();
     for (idx, &div) in dividers.iter().enumerate() {
         // The divider beside the PANE lights up when the PANE has the keys.
         let is_pane_div = idx + 1 == dividers.len();
@@ -2236,6 +2308,15 @@ fn draw_frame(
             for item in items {
                 out.write_all(&crate::image::before_line(&item.text))?;
                 let on = item.stop == Some(stop) && focus == Focus::Header(*column);
+                if in_border {
+                    queue!(
+                        out,
+                        cursor::MoveTo(item.x.saturating_sub(1), y),
+                        style::Print(' '),
+                        cursor::MoveTo(item.x + item.cells, y),
+                        style::Print(' ')
+                    )?;
+                }
                 if on {
                     // The same brackets a row wears, the same two cells out.
                     queue!(
@@ -2256,6 +2337,35 @@ fn draw_frame(
         }
     }
     Ok(())
+}
+
+/// The border of a card that fills `outer`, in `colour`. One too narrow or too
+/// short to have an inside is not drawn.
+fn draw_card(out: &mut impl Write, outer: Rect, colour: u8) -> io::Result<()> {
+    let (Some(across), Some(last)) = (outer.w.checked_sub(CARD), outer.h.checked_sub(2)) else {
+        return Ok(());
+    };
+    let line = "\u{2500}".repeat(across.into());
+    let right = outer.x + outer.w - 1;
+    queue!(
+        out,
+        cursor::MoveTo(outer.x, outer.y),
+        style::Print(fg(colour, format!("\u{256d}{line}\u{256e}")))
+    )?;
+    for r in outer.y + 1..outer.y + 1 + last {
+        queue!(
+            out,
+            cursor::MoveTo(outer.x, r),
+            style::Print(fg(colour, '\u{2502}')),
+            cursor::MoveTo(right, r),
+            style::Print(fg(colour, '\u{2502}'))
+        )?;
+    }
+    queue!(
+        out,
+        cursor::MoveTo(outer.x, outer.y + 1 + last),
+        style::Print(fg(colour, format!("\u{2570}{line}\u{256f}")))
+    )
 }
 
 /// One item of a header, where it is drawn.
@@ -2858,6 +2968,17 @@ pub(crate) fn shade(fg: [u8; 3], bg: [u8; 3]) -> [u8; 3] {
     bg.map(|v| (u32::from(v) * (100 - pct) / 100) as u8)
 }
 
+/// The background of the cells around the cards: the footer's surface, so the
+/// cards are on one sheet with it and only what is in them is on the
+/// terminal's own background.
+///
+/// None where there is nothing darker to make it of, and the cards are then
+/// outlines.
+fn backdrop(fg: [u8; 3], bg: [u8; 3]) -> Option<String> {
+    let [r, g, b] = shade(fg, bg);
+    ([r, g, b] != bg).then(|| format!("\x1b[48;2;{r};{g};{b}m"))
+}
+
 /// Write a row, unless it is what is there.
 fn send(
     out: &mut impl Write,
@@ -2909,6 +3030,12 @@ fn sunk(line: &[u8]) -> Vec<u8> {
 /// Greys come out six steps brighter. The band eats their contrast, and the
 /// dimmest, a pull request's number, was all but gone from the picked row.
 fn on_band(line: &[u8], band: &str) -> Vec<u8> {
+    laid(line, band, 6)
+}
+
+/// `line` on the background `band`, put back after every reset in it, with its
+/// greys `lift` steps brighter.
+fn laid(line: &[u8], band: &str, lift: u8) -> Vec<u8> {
     let mut out = Vec::from(band);
     let mut rest = line;
     while let Some(at) = rest.windows(2).position(|w| w == b"\x1b[") {
@@ -2924,7 +3051,7 @@ fn on_band(line: &[u8], band: &str) -> Vec<u8> {
         match grey {
             Some(n) => {
                 out.extend_from_slice(&rest[..at]);
-                out.extend_from_slice(format!("\x1b[38;5;{}m", n + 6).as_bytes());
+                out.extend_from_slice(format!("\x1b[38;5;{}m", n + lift).as_bytes());
             }
             None => out.extend_from_slice(seen),
         }
@@ -2975,6 +3102,10 @@ struct Layout {
     list_h: usize,
     /// The row the columns' headers are on, on a screen that has them.
     head: Option<u16>,
+    /// The rows the cards' top and bottom borders are on, on a framed screen.
+    card: Option<(u16, u16)>,
+    /// The row of the line under a header that is inside its card.
+    rule: Option<u16>,
 }
 
 impl Layout {
@@ -2993,6 +3124,123 @@ impl Layout {
             ..self
         }
     }
+
+    /// The same window with each column in a card.
+    ///
+    /// The cards start on the first row, or under a tab strip's rule, and end
+    /// on the row above the footer, which a flat list leaves blank. So with no
+    /// tabs and the header in the border a list keeps every row it had flat,
+    /// and a pane, which had that blank row, gives up one. Under tabs the top
+    /// border is a row more. A header inside is two more: itself and its line.
+    fn framed(self, screen_rows: u16, tabbed: bool, header: HeaderAt) -> Self {
+        let top = if tabbed { 2 } else { 0 };
+        let bottom = screen_rows.saturating_sub(self.footer_h + 1);
+        let (head, rule, header_h) = match header {
+            HeaderAt::Border => (top, None, top + 1),
+            HeaderAt::Inside => (top + 1, Some(top + 2), top + 3),
+        };
+        Self {
+            header_h,
+            list_h: bottom.saturating_sub(header_h).max(1) as usize,
+            head: Some(head),
+            card: Some((top, bottom)),
+            rule,
+            ..self
+        }
+    }
+}
+
+/// A box of cells: its first column and row, and how many of each it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rect {
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+}
+
+/// Where one column is on the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Seat {
+    /// All of it. On a framed screen that is its card, border and all; on a
+    /// flat one it is `inner`.
+    outer: Rect,
+    /// What is the column's own: where its rows, or a pane's lines, picture
+    /// and canvas, are drawn. Nothing of the column is drawn outside it but
+    /// its header.
+    inner: Rect,
+}
+
+/// The cells of the window's width each column on the screen has, in the
+/// order of `COLUMNS`.
+///
+/// A flat pane with the window to itself keeps a cell clear of the edge. A
+/// framed one starts at the edge: the card's border is that cell.
+fn spans(columns: Columns, split: &Split, cols: u16, framed: bool) -> [Option<(u16, u16)>; 3] {
+    let pane = columns.pane_span(split, cols);
+    [
+        columns.sidebar_span(split, cols),
+        columns.list_span(split, cols),
+        match columns {
+            Columns::Right if framed => pane.map(|(_, x1)| (0, x1)),
+            _ => pane,
+        },
+    ]
+}
+
+/// The cells a column's header is placed in: from the first that is the
+/// column's own to the one after the last.
+///
+/// A card's is one cell short on the right, where a row leaves one too. In a
+/// border that keeps the bracket of the last stop off the corner, as `MARGIN`
+/// keeps the first one's off the other.
+fn head_span(seat: Seat, framed: bool) -> (u16, u16) {
+    let Rect { x, w, .. } = seat.inner;
+    (x, x + if framed { w.saturating_sub(1) } else { w })
+}
+
+/// Where the column that has `span` of the window's width is, in `geo`.
+///
+/// The one place that knows a card has a border. Rows, a pane, a canvas and a
+/// header are all given their cells from this, so none of them can be drawn on
+/// a border and none has to know there is one.
+fn seat(column: Column, span: (u16, u16), geo: &Layout, screen_rows: u16) -> Seat {
+    let (x0, x1) = span;
+    let w = x1.saturating_sub(x0);
+    let rows = u16::try_from(geo.list_h).unwrap_or(u16::MAX);
+    match geo.card {
+        None => {
+            // A pane has the row a list leaves blank above the footer.
+            let h = match column {
+                Column::Pane => screen_rows.saturating_sub(geo.header_h + geo.footer_h),
+                Column::Sidebar | Column::List => rows,
+            };
+            let all = Rect {
+                x: x0,
+                y: geo.header_h,
+                w,
+                h,
+            };
+            Seat {
+                outer: all,
+                inner: all,
+            }
+        }
+        Some((top, bottom)) => Seat {
+            outer: Rect {
+                x: x0,
+                y: top,
+                w,
+                h: (bottom + 1).saturating_sub(top),
+            },
+            inner: Rect {
+                x: x0 + CARD / 2,
+                y: geo.header_h,
+                w: w.saturating_sub(CARD),
+                h: rows,
+            },
+        },
+    }
 }
 
 fn layout(screen_rows: u16, tabbed: bool, footer_lines: u16) -> Layout {
@@ -3005,6 +3253,8 @@ fn layout(screen_rows: u16, tabbed: bool, footer_lines: u16) -> Layout {
         // which the original `rows - 3` also left.
         list_h: screen_rows.saturating_sub(header_h + footer_h + 1).max(1) as usize,
         head: None,
+        card: None,
+        rule: None,
     }
 }
 
@@ -3511,16 +3761,19 @@ pub(crate) fn truncate(s: &str, width: u16) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{backdrop, draw_card, head_span, laid, seat, spans, Rect, Seat};
     use super::{
         band, draw_rows, fg, filled, first_selectable, footer_lines, full_label_cells, item, jump,
         kept, landed, layout, leap, on_band, poll_timeout, rest, ruled, scrolled, seek, settled,
         shade, stride, title_line, under_cursor, Duration, Focus, View, BAR, BAR_KEYS, FRAME,
     };
     use super::{place, Placed, COLUMNS, MARGIN};
+    use crate::columns::{Columns, CARD, GAP};
     use crate::nav::Action;
     use crate::reticle::Reticle;
     use crate::screen::FooterItem;
     use crate::screen::Row;
+    use crate::screen::{Column, HeaderAt, Split};
     use crate::screen::{Header, HeaderItem};
 
     /// A hole in the band wherever a piece of the row ended is what it looks
@@ -3772,6 +4025,197 @@ mod tests {
             (3, 43, Some(2))
         );
         assert_eq!(layout(48, true, 1).head, None);
+    }
+
+    /// Every column that a three-column screen 24 cells wide on its left has
+    /// room for in the window, where it is. `header` is where a framed one's
+    /// headers are, and None is a flat screen with headers.
+    fn seated(cols: u16, rows: u16, tabbed: bool, header: Option<HeaderAt>) -> Vec<(Column, Seat)> {
+        let split = Split::SidebarListPane;
+        let card = if header.is_some() { CARD } else { 0 };
+        let columns = Columns::of(&split, cols, 24, 0, false, false, card);
+        let geo = layout(rows, tabbed, 1);
+        let geo = match header {
+            Some(at) => geo.framed(rows, tabbed, at),
+            None => geo.headed(rows, tabbed),
+        };
+        let spans = spans(columns, &split, cols, header.is_some());
+        let seats = COLUMNS.iter().zip(spans);
+        seats
+            .filter_map(|(&column, span)| Some((column, seat(column, span?, &geo, rows))))
+            .collect()
+    }
+
+    const BORDER: Option<HeaderAt> = Some(HeaderAt::Border);
+    const INSIDE: Option<HeaderAt> = Some(HeaderAt::Inside);
+
+    /// Everything drawn in a column is given its cells by `seat`, so this is
+    /// all that keeps a row or a pane's picture off a border.
+    #[test]
+    fn a_card_is_its_column_with_the_border_inside_it() {
+        let cards = seated(140, 40, false, BORDER);
+        assert_eq!(cards.len(), 3);
+        // Side by side across the whole window, a cell between two.
+        assert_eq!(cards[0].1.outer.x, 0);
+        for pair in cards.windows(2) {
+            let (left, right) = (pair[0].1.outer, pair[1].1.outer);
+            assert_eq!(left.x + left.w + GAP, right.x);
+        }
+        let last = cards[2].1.outer;
+        assert_eq!(last.x + last.w, 140);
+        for (column, Seat { outer, inner }) in &cards {
+            // From the first row to the one over the footer.
+            assert_eq!((outer.y, outer.h), (0, 39), "{column:?}");
+            assert_eq!((inner.x, inner.w), (outer.x + 1, outer.w - 2));
+            // The header is in the top border: the two borders are all it costs.
+            assert_eq!((inner.y, inner.h), (1, 37));
+        }
+        // A header inside is a row, and the line under it another.
+        for (_, Seat { outer, inner }) in seated(140, 40, false, INSIDE) {
+            assert_eq!((outer.y, outer.h), (0, 39));
+            assert_eq!((inner.y, inner.h), (3, 35));
+        }
+        // Under a strip the cards start below its rule.
+        for (at, inside) in [(BORDER, (3, 35)), (INSIDE, (5, 33))] {
+            for (_, Seat { outer, inner }) in seated(140, 40, true, at) {
+                assert_eq!((outer.y, outer.h), (2, 37));
+                assert_eq!((inner.y, inner.h), inside);
+            }
+        }
+    }
+
+    /// A flat column is all its own, and a pane has the row a list leaves
+    /// blank over the footer.
+    #[test]
+    fn a_flat_column_has_no_border_to_keep_off() {
+        let flat = seated(140, 40, false, None);
+        assert_eq!(flat.len(), 3);
+        for (column, Seat { outer, inner }) in &flat {
+            assert_eq!(outer, inner);
+            let rows = if *column == Column::Pane { 38 } else { 37 };
+            assert_eq!((inner.y, inner.h), (1, rows), "{column:?}");
+        }
+        let tabbed = seated(140, 40, true, None);
+        assert_eq!((tabbed[1].1.inner.y, tabbed[1].1.inner.h), (3, 35));
+        // The only pane on the screen keeps off the window's edge, and a card
+        // is at it.
+        let split = Split::ListPane;
+        let alone = |framed| spans(Columns::Right, &split, 60, framed)[2];
+        assert_eq!((alone(false), alone(true)), (Some((1, 60)), Some((0, 60))));
+    }
+
+    /// What the cards cost, measured: the cells and rows that are a column's
+    /// own in three windows, flat and framed.
+    #[test]
+    fn what_a_card_costs() {
+        use Column::{List, Pane, Sidebar};
+        let own = |cols, rows, header| -> Vec<(Column, u16, u16)> {
+            let seats = seated(cols, rows, false, header);
+            let own = seats.iter().map(|(c, s)| (*c, s.inner.w, s.inner.h));
+            own.collect()
+        };
+        // Three cards in a wide window: three cells of the list and of the
+        // pane, and the row the pane had over the footer.
+        assert_eq!(
+            own(140, 40, None),
+            [(Sidebar, 24, 37), (List, 71, 37), (Pane, 43, 38)]
+        );
+        assert_eq!(
+            own(140, 40, BORDER),
+            [(Sidebar, 24, 37), (List, 68, 37), (Pane, 40, 37)]
+        );
+        assert_eq!(
+            own(140, 40, INSIDE),
+            [(Sidebar, 24, 35), (List, 68, 35), (Pane, 40, 35)]
+        );
+        // A window that holds three flat columns and not three cards gives up
+        // the sidebar.
+        assert_eq!(
+            own(100, 30, None),
+            [(Sidebar, 24, 27), (List, 42, 27), (Pane, 32, 28)]
+        );
+        assert_eq!(own(100, 30, BORDER), [(List, 59, 27), (Pane, 36, 27)]);
+        assert_eq!(own(100, 30, INSIDE), [(List, 59, 25), (Pane, 36, 25)]);
+        // And one that holds two flat columns has one card across it.
+        assert_eq!(own(80, 24, None), [(List, 47, 21), (Pane, 32, 22)]);
+        assert_eq!(own(80, 24, BORDER), [(List, 78, 21)]);
+        assert_eq!(own(80, 24, INSIDE), [(List, 78, 19)]);
+    }
+
+    /// A window with no room for a card is not one anybody reads, and it must
+    /// not be one that stops the program.
+    #[test]
+    fn a_card_with_no_room_is_not_drawn() {
+        for (rows, cols) in [(1, 1), (2, 2), (3, 40), (24, 1)] {
+            let geo = layout(rows, true, 1).framed(rows, true, HeaderAt::Inside);
+            let Seat { outer, inner } = seat(Column::List, (0, cols), &geo, rows);
+            assert!(inner.w <= outer.w && inner.h >= 1);
+            let mut out = Vec::new();
+            draw_card(&mut out, outer, 240).unwrap();
+            assert_eq!(out.is_empty(), outer.w < 2 || outer.h < 2, "{rows}x{cols}");
+        }
+    }
+
+    #[test]
+    fn a_card_is_drawn_corner_to_corner() {
+        let mut out = Vec::new();
+        let outer = Rect {
+            x: 2,
+            y: 1,
+            w: 4,
+            h: 3,
+        };
+        draw_card(&mut out, outer, 211).unwrap();
+        let pink = |text: &str| format!("\x1b[38;5;211m{text}\x1b[0m");
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            [
+                format!("\x1b[2;3H{}", pink("\u{256d}\u{2500}\u{2500}\u{256e}")),
+                format!("\x1b[3;3H{}\x1b[3;6H{}", pink("\u{2502}"), pink("\u{2502}")),
+                format!("\x1b[4;3H{}", pink("\u{2570}\u{2500}\u{2500}\u{256f}")),
+            ]
+            .concat()
+        );
+    }
+
+    /// `╭─[ Acme ]` at one end and `[ new ]─╮` at the other: a stop in a border
+    /// has its brackets two cells out like any other, and neither is a corner.
+    #[test]
+    fn a_header_in_a_border_keeps_off_the_corners() {
+        let h = header(&[("Acme", true)], &[("new", true)]);
+        // A card 26 cells wide at the window's edge: corners in cells 0 and 25.
+        let geo = layout(24, false, 1).framed(24, false, HeaderAt::Border);
+        let card = seat(Column::Sidebar, (0, 26), &geo, 24);
+        let (x0, x1) = head_span(card, true);
+        let placed = place(&h, x0, x1, MARGIN);
+        let (first, last) = (&placed[0], &placed[1]);
+        assert_eq!(first.x - 2, 2, "a cell of border left of the bracket");
+        assert_eq!(last.x + last.cells + 1, 23, "and one right of the other");
+        // Where a row's label starts, so the name is over the names.
+        assert_eq!(first.x, card.inner.x + MARGIN);
+        // On the border's row, which is the card's first.
+        assert_eq!(geo.head, Some(card.outer.y));
+        // Inside, the same cells a row down, and a line under them.
+        let inside = layout(24, false, 1).framed(24, false, HeaderAt::Inside);
+        assert_eq!((inside.head, inside.rule), (Some(1), Some(2)));
+        // A flat header has every cell of its column.
+        let flat = seat(Column::Sidebar, (0, 26), &layout(24, false, 1), 24);
+        assert_eq!(head_span(flat, false), (0, 26));
+    }
+
+    /// The cards are on the footer's surface. Black has nothing darker.
+    #[test]
+    fn what_is_around_the_cards_is_darker_or_not_there() {
+        let (fg, bg) = ([0xc0, 0xca, 0xf5], [0x1a, 0x1b, 0x26]);
+        let [r, g, b] = shade(fg, bg);
+        assert_eq!(backdrop(fg, bg), Some(format!("\x1b[48;2;{r};{g};{b}m")));
+        assert_eq!(backdrop([0xff; 3], [0; 3]), None);
+        // What is drawn on it stays on it after a reset, in its own greys.
+        let strip = laid(b"\x1b[38;5;240mOne\x1b[0m Two", "<S>", 0);
+        assert_eq!(
+            String::from_utf8(strip).unwrap(),
+            "<S>\x1b[38;5;240mOne\x1b[0m<S> Two\x1b[0m"
+        );
     }
 
     fn header(left: &[(&str, bool)], right: &[(&str, bool)]) -> Header {

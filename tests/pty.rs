@@ -40,6 +40,7 @@ use tui_core::{
     Action, Canvas, Column, CommandLine, Flow, FooterItem, Header, HeaderItem, Host, Paint, Pane,
     Row, Screen, Split, Tabs, Tick,
 };
+use tui_core::{Chrome, HeaderAt};
 
 /// Set in the child: which screen to show.
 const SCREEN: &str = "TUI_CORE_PTY_SCREEN";
@@ -90,6 +91,35 @@ const CHECKS: &[(&str, Check)] = &[
         "a_header_is_between_the_tabs_and_the_rows",
         a_header_is_between_the_tabs_and_the_rows,
     ),
+    (
+        "each_column_is_a_card_of_its_own",
+        each_column_is_a_card_of_its_own,
+    ),
+    (
+        "the_card_with_the_keys_is_lit",
+        the_card_with_the_keys_is_lit,
+    ),
+    (
+        "a_header_in_a_border_is_walked_and_pressed",
+        a_header_in_a_border_is_walked_and_pressed,
+    ),
+    (
+        "a_card_costs_a_list_no_rows_until_its_header_is_inside",
+        a_card_costs_a_list_no_rows_until_its_header_is_inside,
+    ),
+    (
+        "cards_start_under_the_tab_strip",
+        cards_start_under_the_tab_strip,
+    ),
+    (
+        "a_window_short_of_three_cards_shows_fewer",
+        a_window_short_of_three_cards_shows_fewer,
+    ),
+    (
+        "a_card_without_a_header_has_the_title",
+        a_card_without_a_header_has_the_title,
+    ),
+    ("a_flat_screen_has_no_cards", a_flat_screen_has_no_cards),
     (
         "the_band_is_on_the_row_under_the_cursor",
         the_band_is_on_the_row_under_the_cursor,
@@ -541,6 +571,306 @@ fn a_header_is_between_the_tabs_and_the_rows() -> Result<(), String> {
     })?;
     t.send("j")?;
     t.wait("and again, the rows", |t| t.shows("[ msg-one ]"))
+}
+
+/// The four corners of a card.
+const CORNERS: [char; 4] = ['\u{256d}', '\u{256e}', '\u{2570}', '\u{256f}'];
+/// The side of a card, and the divider of a flat screen.
+const SIDE: char = '\u{2502}';
+
+/// The columns of `row` that `what` is in.
+fn columns_of(t: &Term, row: usize, what: char) -> Vec<usize> {
+    let cells = t.grid.cells.get(row).map_or(&[][..], Vec::as_slice);
+    let found = cells.iter().enumerate().filter(|(_, &c)| c == what);
+    found.map(|(x, _)| x).collect()
+}
+
+/// The column `text` starts in on `row`. Right only where nothing on the row
+/// before it is two cells wide.
+fn column_of(t: &Term, row: usize, text: &str) -> Option<usize> {
+    let line = t.line(row);
+    line.find(text).map(|at| line[..at].chars().count())
+}
+
+/// Which cards are in the focus colour, counting from the left, of those with
+/// their top border on `row`.
+fn lit_cards(t: &Term, row: usize) -> Vec<usize> {
+    let corners = columns_of(t, row, CORNERS[0]);
+    let lit = corners
+        .iter()
+        .enumerate()
+        .filter(|(_, &x)| t.grid.ink[row][x] == Some(211));
+    lit.map(|(card, _)| card).collect()
+}
+
+/// Whether `text` on `row` is between the sides of card `card`, counting from
+/// the left, whose top border is on `top`.
+fn in_card(t: &Term, top: usize, card: usize, row: usize, text: &str) -> bool {
+    let (left, right) = (
+        columns_of(t, top, CORNERS[0]),
+        columns_of(t, top, CORNERS[1]),
+    );
+    let (Some(&left), Some(&right)) = (left.get(card), right.get(card)) else {
+        return false;
+    };
+    column_of(t, row, text).is_some_and(|x| left < x && x + text.chars().count() <= right)
+}
+
+/// Whether the last thing in a frame of the `framed` screens is drawn: a check
+/// that reads the screen without waiting has to start from a whole one.
+fn whole(t: &Term) -> bool {
+    t.footer().contains("quit")
+}
+
+/// How many rows of the list are on the screen.
+fn rows_shown(t: &Term) -> usize {
+    let screen = t.grid.to_string();
+    let rows = screen
+        .lines()
+        .filter(|l| l.contains("msg-") || l.contains("row-"));
+    rows.count()
+}
+
+fn each_column_is_a_card_of_its_own() -> Result<(), String> {
+    let mut t = Term::open("framed", 28, 140)?;
+    t.wait("three cards, and the list's has the keys", |t| {
+        whole(t) && columns_of(t, 0, CORNERS[0]).len() == 3 && lit_cards(t, 0) == [1]
+    })?;
+    let (left, right) = (columns_of(&t, 0, CORNERS[0]), columns_of(&t, 0, CORNERS[1]));
+    if (left[0], right[2]) != (0, 139) {
+        return Err(format!("  the cards do not fill the window\n{}", t.grid));
+    }
+    // The footer has the last row, and the cards end on the one above it.
+    let bottom = 26;
+    if columns_of(&t, bottom, CORNERS[2]) != left || columns_of(&t, bottom, CORNERS[3]) != right {
+        return Err(format!(
+            "  the bottom corners are not under the top\n{}",
+            t.grid
+        ));
+    }
+    let mut sides: Vec<usize> = left.iter().chain(&right).copied().collect();
+    sides.sort_unstable();
+    for row in 1..bottom {
+        // Forty rows in the list, so every row of its card is written on.
+        if columns_of(&t, row, SIDE) != sides {
+            return Err(format!("  row {row} is drawn on a border\n{}", t.grid));
+        }
+    }
+    for card in 0..2 {
+        // One cell between two cards, on the surface around them.
+        let gap = right[card] + 1;
+        if gap + 1 != left[card + 1] {
+            return Err(format!("  no cell between two cards\n{}", t.grid));
+        }
+        if !(0..=bottom).all(|row| t.grid.lifted[row][gap]) {
+            return Err(format!(
+                "  the cell between two cards is not shaded\n{}",
+                t.grid
+            ));
+        }
+    }
+    // Inside a card is the terminal's own background.
+    if t.grid.lifted[5][left[1] + 1] || t.grid.lifted[5][left[2] + 1] {
+        return Err(format!("  the inside of a card is shaded\n{}", t.grid));
+    }
+    let inside = [
+        (0, 0, "Acme"),
+        (0, 0, "new"),
+        (0, 1, "side-one"),
+        (1, 0, "#general"),
+        (1, 0, "find"),
+        (1, 1, "msg-one"),
+        (2, 0, "Thread"),
+        (2, 0, "close"),
+        (2, 1, "reply"),
+    ];
+    match inside
+        .iter()
+        .find(|(card, row, text)| !in_card(&t, 0, *card, *row, text))
+    {
+        Some((card, row, text)) => Err(format!(
+            "  {text:?} is not in card {card} on row {row}\n{}",
+            t.grid
+        )),
+        None => Ok(()),
+    }
+}
+
+fn the_card_with_the_keys_is_lit() -> Result<(), String> {
+    let mut t = Term::open("framed", 28, 140)?;
+    t.wait("the list's card", |t| lit_cards(t, 0) == [1])?;
+    for (key, card, what) in [
+        ("h", 0, "h is the sidebar's"),
+        ("l", 1, "l is the list's again"),
+        ("l", 2, "and then the pane's"),
+        ("0", 0, "0 is the leftmost"),
+        ("$", 2, "$ is the rightmost"),
+    ] {
+        t.send(key)?;
+        t.wait(what, |t| lit_cards(t, 0) == [card])?;
+    }
+    Ok(())
+}
+
+fn a_header_in_a_border_is_walked_and_pressed() -> Result<(), String> {
+    let mut t = Term::open("framed", 28, 140)?;
+    t.wait("the cards", |t| whole(t) && lit_cards(t, 0) == [1])?;
+    let corners = columns_of(&t, 0, CORNERS[0]);
+    t.send("k")?;
+    t.wait("k from the first row is the stop in the border", |t| {
+        in_card(t, 0, 1, 0, "[ find ]") && lit_cards(t, 0) == [1]
+    })?;
+    t.send("h")?;
+    t.wait("h goes on into the next card's border", |t| {
+        in_card(t, 0, 0, 0, "[ new ]") && lit_cards(t, 0) == [0]
+    })?;
+    t.send("0")?;
+    t.wait("0 is the first stop of them all", |t| {
+        in_card(t, 0, 0, 0, "[ Acme ]")
+    })?;
+    t.send("$")?;
+    t.wait("$ is the last", |t| {
+        in_card(t, 0, 2, 0, "[ close ]") && lit_cards(t, 0) == [2]
+    })?;
+    if columns_of(&t, 0, CORNERS[0]) != corners {
+        return Err(format!("  the brackets took a corner\n{}", t.grid));
+    }
+    t.send("\r")?;
+    t.wait("enter is the screen's, and it is told which stop", |t| {
+        t.line(0).contains("#general Pane:0")
+    })?;
+    t.send("hj")?;
+    t.wait("j comes back down into the rows", |t| {
+        t.shows("[ msg-one ]") && !t.line(0).contains('[')
+    })
+}
+
+fn a_card_costs_a_list_no_rows_until_its_header_is_inside() -> Result<(), String> {
+    // 28 rows less the header, the footer and the row over it that is blank
+    // on a flat screen and a border on a framed one.
+    let rows = 25;
+    let mut flat = Term::open("headed-long", 28, 140)?;
+    flat.wait("the flat list", |t| {
+        t.line(1).contains("[ msg-one ]") && rows_shown(t) == rows
+    })?;
+    let mut t = Term::open("framed", 28, 140)?;
+    t.wait("the header in the border, and as many rows", |t| {
+        t.line(0).contains("#general") && t.line(1).contains("[ msg-one ]") && rows_shown(t) == rows
+    })?;
+    let mut t = Term::open("framed-inside", 28, 140)?;
+    t.wait("the header under the border, and two rows fewer", |t| {
+        whole(t)
+            && t.line(1).contains("#general")
+            && t.line(3).contains("[ msg-one ]")
+            && rows_shown(t) == rows - 2
+    })?;
+    if t.line(0).chars().any(char::is_alphanumeric) {
+        return Err(format!("  something is written in the border\n{}", t.grid));
+    }
+    // The line under the header, from one side of the card to the other.
+    let sides = columns_of(&t, 1, SIDE);
+    let ruled = sides.chunks(2).all(|card| {
+        let inside = &t.grid.cells[2][card[0] + 1..card[1]];
+        inside.iter().all(|&c| c == '\u{2500}')
+    });
+    if sides.len() != 6 || columns_of(&t, 2, SIDE) != sides || !ruled {
+        return Err(format!("  no line under the headers\n{}", t.grid));
+    }
+    t.send("k")?;
+    t.wait("its stop is reached the same", |t| {
+        in_card(t, 0, 1, 1, "[ find ]")
+    })
+}
+
+fn cards_start_under_the_tab_strip() -> Result<(), String> {
+    let mut t = Term::open("framed-tabs", 28, 140)?;
+    t.wait("the strip, its rule, then the cards", |t| {
+        whole(t)
+            && t.line(0).contains("One")
+            && t.grid.cells[1][0] == '\u{2500}'
+            && columns_of(t, 2, CORNERS[0]).len() == 3
+            && in_card(t, 2, 1, 2, "#general")
+            && t.line(3).contains("[ msg-one ]")
+    })?;
+    // The strip is not in a card, so it is on what is around them.
+    if !(0..2).all(|row| t.grid.lifted[row].iter().all(|&l| l)) {
+        return Err(format!("  the strip is not shaded\n{}", t.grid));
+    }
+    t.send("kk")?;
+    t.wait("with the keys on the strip, no card has them", |t| {
+        t.footer().contains("pick a tab") && lit_cards(t, 2).is_empty()
+    })?;
+    t.send("j")?;
+    t.wait("j from the strip is the border under it", |t| {
+        in_card(t, 2, 1, 2, "[ find ]") && lit_cards(t, 2) == [1]
+    })
+}
+
+fn a_window_short_of_three_cards_shows_fewer() -> Result<(), String> {
+    let cards = |t: &Term| columns_of(t, 0, CORNERS[0]).len();
+    let mut t = Term::open("framed", 28, 140)?;
+    t.wait("three cards", |t| cards(t) == 3)?;
+    // Six cells of border more than three flat columns need.
+    t.resize(28, 104)?;
+    t.wait("still three, at the least they fit in", |t| {
+        cards(t) == 3 && columns_of(t, 0, CORNERS[1]).last() == Some(&103)
+    })?;
+    t.resize(28, 103)?;
+    t.wait("two, a cell short of it", |t| {
+        cards(t) == 2 && !t.shows("side-one") && t.shows("reply")
+    })?;
+    t.resize(28, 83)?;
+    t.wait("one across the window, a cell short of two", |t| {
+        cards(t) == 1
+            && columns_of(t, 0, CORNERS[1]) == [82]
+            && lit_cards(t, 0) == [0]
+            && t.shows("[ msg-one ]")
+    })?;
+    // What it costs: the same windows hold a column more without the borders.
+    let mut flat = Term::open("headed", 28, 103)?;
+    flat.wait("three flat columns in the same window", |t| {
+        columns_of(t, 3, SIDE).len() == 2
+    })?;
+    flat.resize(28, 83)?;
+    flat.wait("and two", |t| columns_of(t, 3, SIDE).len() == 1)
+}
+
+fn a_card_without_a_header_has_the_title() -> Result<(), String> {
+    let mut t = Term::open("framed-bare", 28, 140)?;
+    t.wait("the title in the border of the list's card", |t| {
+        whole(t) && columns_of(t, 0, CORNERS[0]).len() == 3 && in_card(t, 0, 1, 0, "headed")
+    })?;
+    let first = t.line(0);
+    let words = first.split(|c: char| !c.is_alphanumeric());
+    if words.filter(|w| !w.is_empty()).ne(["headed"]) {
+        return Err(format!(
+            "  more than the title is in the borders\n{}",
+            t.grid
+        ));
+    }
+    t.send("k")?;
+    t.send("j")?;
+    t.wait("with no stop, k from the first row goes nowhere", |t| {
+        t.shows("[ msg-two ]")
+    })
+}
+
+fn a_flat_screen_has_no_cards() -> Result<(), String> {
+    let mut t = Term::open("headed", 28, 140)?;
+    t.wait("the headers on the first line, a divider between", |t| {
+        whole(t) && t.line(0).contains("Acme") && columns_of(t, 0, SIDE).len() == 2
+    })?;
+    let screen = t.grid.to_string();
+    if screen.contains(CORNERS) {
+        return Err(format!("  a corner on a flat screen\n{}", t.grid));
+    }
+    // And nothing around the columns to shade: only the footer has a surface.
+    let shaded = |row: &Vec<bool>| row.iter().any(|&l| l);
+    match t.grid.lifted[..27].iter().position(shaded) {
+        // The row under the cursor has its band.
+        Some(1) | None => Ok(()),
+        Some(row) => Err(format!("  row {row} is shaded\n{}", t.grid)),
+    }
 }
 
 fn a_sidebar_cursor_follows_its_row_id() -> Result<(), String> {
@@ -2056,6 +2386,9 @@ struct Grid {
     /// Which cells were drawn with a background colour.
     lifted: Vec<Vec<bool>>,
     background: bool,
+    /// Which of the 256 colours each cell was written in, if it was one.
+    ink: Vec<Vec<Option<u8>>>,
+    colour: Option<u8>,
     row: usize,
     col: usize,
     state: State,
@@ -2080,6 +2413,8 @@ impl Grid {
             cells: vec![vec![' '; cols as usize]; rows as usize],
             lifted: vec![vec![false; cols as usize]; rows as usize],
             background: false,
+            ink: vec![vec![None; cols as usize]; rows as usize],
+            colour: None,
             row: 0,
             col: 0,
             state: State::Text,
@@ -2096,6 +2431,10 @@ impl Grid {
         for line in &mut self.lifted {
             line.resize(cols as usize, false);
         }
+        self.ink.resize(rows as usize, Vec::new());
+        for line in &mut self.ink {
+            line.resize(cols as usize, None);
+        }
     }
 
     fn clear(&mut self) {
@@ -2104,6 +2443,9 @@ impl Grid {
         }
         for line in &mut self.lifted {
             line.fill(false);
+        }
+        for line in &mut self.ink {
+            line.fill(None);
         }
     }
 
@@ -2156,7 +2498,16 @@ impl Grid {
                 }
                 'J' if params == "2" => self.clear(),
                 'm' if params.starts_with("48;") => self.background = true,
-                'm' if params.is_empty() || params.starts_with('0') => self.background = false,
+                'm' => {
+                    if params.is_empty() || params.starts_with('0') {
+                        self.background = false;
+                        self.colour = None;
+                    }
+                    // `38;5;n`, alone or after a reset or a weight.
+                    if let Some((_, n)) = params.split_once("38;5;") {
+                        self.colour = n.split(';').next().and_then(|n| n.parse().ok());
+                    }
+                }
                 '\x40'..='\x7e' => {}
                 c => {
                     params.push(c);
@@ -2182,6 +2533,7 @@ impl Grid {
                     *cell = CONTINUED;
                 }
                 self.lifted[self.row][self.col..self.col + wide].fill(self.background);
+                self.ink[self.row][self.col..self.col + wide].fill(self.colour);
             }
         }
         self.col += wide;
@@ -2245,6 +2597,26 @@ fn show(which: &str) {
         }),
         "three" => Box::new(ThreePane::new()),
         "headed" => Box::new(Headed::default()),
+        "headed-long" => Box::new(Headed {
+            long: true,
+            ..Headed::default()
+        }),
+        "framed" => Box::new(Headed::framed(HeaderAt::Border)),
+        "framed-inside" => Box::new(Headed::framed(HeaderAt::Inside)),
+        "framed-bare" => Box::new(Headed {
+            bare: true,
+            ..Headed::framed(HeaderAt::Border)
+        }),
+        "framed-tabs" => Box::new(Host::new(
+            None,
+            vec![
+                (
+                    "One".into(),
+                    Box::new(Headed::framed(HeaderAt::Border)) as Box<dyn Screen>,
+                ),
+                ("Two".into(), Box::new(Plain::named("two"))),
+            ],
+        )),
         "headed-tabs" => Box::new(Host::new(
             None,
             vec![
@@ -3212,9 +3584,25 @@ impl Screen for Portrait {
 /// Three columns with a header each. The sidebar's has a stop at either end,
 /// the list's and the pane's a name and one stop. The list's says what was
 /// last done, because the footer is the header's while it has the keys.
+///
+/// `chrome` puts each column in a card, `long` gives the list more rows than a
+/// window holds, and `bare` takes the headers away.
 #[derive(Default)]
 struct Headed {
     picked: String,
+    chrome: Chrome,
+    long: bool,
+    bare: bool,
+}
+
+impl Headed {
+    fn framed(header: HeaderAt) -> Self {
+        Self {
+            chrome: Chrome::Framed { header },
+            long: true,
+            ..Self::default()
+        }
+    }
 }
 
 impl Screen for Headed {
@@ -3224,7 +3612,13 @@ impl Screen for Headed {
     fn split(&self) -> Split {
         Split::SidebarListPane
     }
+    fn chrome(&self) -> Chrome {
+        self.chrome
+    }
     fn header(&self, column: Column) -> Option<Header> {
+        if self.bare {
+            return None;
+        }
         let (name, stop) = match column {
             Column::Sidebar => (HeaderItem::stop("Acme"), "new"),
             Column::List => (
@@ -3249,7 +3643,11 @@ impl Screen for Headed {
         vec![Row::leaf("side-one"), Row::leaf("side-two")]
     }
     fn rows(&mut self) -> Vec<Row> {
-        vec![Row::leaf("msg-one"), Row::leaf("msg-two")]
+        let mut rows = vec![Row::leaf("msg-one"), Row::leaf("msg-two")];
+        if self.long {
+            rows.extend((3..=40).map(|n| Row::leaf(format!("row-{n}"))));
+        }
+        rows
     }
     fn footer(&self) -> String {
         String::new()

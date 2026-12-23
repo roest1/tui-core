@@ -30,7 +30,9 @@
 use crate::canvas::Canvas;
 use crate::command::CommandLine;
 use crate::nav::Action;
-use crate::screen::{Column, Flow, FooterItem, Header, Pane, Row, Screen, Split, Tabs, Tick};
+use crate::screen::{
+    Chrome, Column, Flow, FooterItem, Header, Pane, Row, Screen, Split, Tabs, Tick,
+};
 
 pub struct Host {
     label: Option<String>,
@@ -290,6 +292,10 @@ impl Screen for Host {
         self.active().block_step()
     }
 
+    fn chrome(&self) -> Chrome {
+        self.active().chrome()
+    }
+
     fn on_action(&mut self, action: Action, sel: usize) -> Flow {
         match action {
             Action::NextTab | Action::PrevTab => {
@@ -307,6 +313,7 @@ impl Screen for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screen::HeaderAt;
 
     struct Fake(&'static str, usize);
     impl Screen for Fake {
@@ -594,6 +601,11 @@ mod tests {
             fn block_step(&self) -> bool {
                 false
             }
+            fn chrome(&self) -> Chrome {
+                Chrome::Framed {
+                    header: HeaderAt::Border,
+                }
+            }
             fn footer_items(&self) -> Option<Vec<FooterItem>> {
                 Some(vec![FooterItem::new("enter", "open")])
             }
@@ -625,6 +637,7 @@ mod tests {
         let on_stop = h.on_header(Column::List, 0, Action::Activate);
         assert!(matches!(on_stop, Flow::Continue));
         assert!(h.block_step());
+        assert_eq!(h.chrome(), Chrome::Flat);
 
         h.on_action(Action::NextTab, 0);
 
@@ -666,6 +679,10 @@ mod tests {
         );
         assert!(h.name().ends_with("Wide"), "{}", h.name());
         assert!(!h.block_step());
+        let framed = Chrome::Framed {
+            header: HeaderAt::Border,
+        };
+        assert_eq!(h.chrome(), framed, "the cards came from the host");
     }
 
     #[test]

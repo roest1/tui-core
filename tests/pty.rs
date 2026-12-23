@@ -288,6 +288,10 @@ const CHECKS: &[(&str, Check)] = &[
         "a_picture_scrolls_with_the_text_it_is_in",
         a_picture_scrolls_with_the_text_it_is_in,
     ),
+    (
+        "a_title_has_its_picture_and_its_end",
+        a_title_has_its_picture_and_its_end,
+    ),
 ];
 
 // ─── The checks ──────────────────────────────────────────────────────────
@@ -390,6 +394,31 @@ fn a_picture_scrolls_with_the_text_it_is_in() -> Result<(), String> {
         1 => Ok(()),
         n => Err(format!("  the picture was sent {n} times")),
     }
+}
+
+/// The title is drawn apart from the rows, so its picture is sent apart too.
+fn a_title_has_its_picture_and_its_end() -> Result<(), String> {
+    let mut t = Term::open_unanswered("portrait", 14, 60)?;
+    t.wait("the question about pictures", |t| {
+        contains(&t.raw, b"\x1b_Gi=31") && contains(&t.raw, b"\x1b[c")
+    })?;
+    t.send("\x1b_Gi=31;OK\x1b\\\x1bP>|WezTerm 1\x1b\\\x1b[1;2R\x1b[1;1R\x1b[?65;1c")?;
+    t.wait("the title", |t| t.shows("somebody"))?;
+    let tile = tui_core::image::PLACEHOLDER.to_string();
+    let first = |what: &[u8]| t.raw.windows(what.len()).position(|w| w == what);
+    let (sent, drawn) = (first(b"\x1b_Ga=t,"), first(tile.as_bytes()));
+    if sent.is_none() || drawn.is_none() || sent > drawn {
+        return Err(format!("  sent at {sent:?}, drawn at {drawn:?}"));
+    }
+    // In cells: the marks on the picture's take none.
+    let ends = |t: &Term, at: usize| {
+        let title = t.grid.line(0);
+        let title = title.trim_end();
+        title.ends_with("END") && tui_core::width::width(title) == at
+    };
+    t.wait("its end at the right", |t| ends(t, 58))?;
+    t.resize(14, 80)?;
+    t.wait("it at the new right", |t| ends(t, 78))
 }
 
 /// The PTY holds only part of a long paste until the program reads. The rest was
@@ -1912,6 +1941,7 @@ fn show(which: &str) {
             asks: false,
         }),
         "three" => Box::new(ThreePane::new()),
+        "portrait" => Box::new(Portrait),
         "album" => Box::new(Album),
         "long" => Box::new(Plain::named(
             "a-label-that-is-much-longer-than-the-left-column-can-possibly-hold",
@@ -2730,6 +2760,31 @@ impl Screen for Album {
         let picture = tui_core::image::tiles(&ALBUM, 8, 3).unwrap_or_default();
         rows.splice(26..26, picture.into_iter().map(Row::leaf));
         rows
+    }
+    fn footer(&self) -> String {
+        String::new()
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane::default()
+    }
+    fn on_action(&mut self, _: Action, _: usize) -> Flow {
+        Flow::Continue
+    }
+}
+
+/// A picture in the title, and something at its right end.
+struct Portrait;
+
+impl Screen for Portrait {
+    fn title(&self) -> String {
+        let picture = tui_core::image::tiles(&ALBUM, 2, 1).unwrap_or_default();
+        format!("{} somebody", picture.concat())
+    }
+    fn title_end(&self) -> String {
+        "END".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        vec![Row::leaf("row")]
     }
     fn footer(&self) -> String {
         String::new()

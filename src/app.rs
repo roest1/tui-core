@@ -1850,8 +1850,8 @@ fn draw_frame(
     queue!(out, cursor::MoveTo(0, 0))?;
     match tabs {
         None => {
-            let title = screen.title();
-            let title = crate::width::clean(&title);
+            let title = title_line(&screen.title(), &screen.title_end(), cols);
+            out.write_all(&crate::image::before_line(&title))?;
             queue!(out, style::Print(format!("\x1b[1m{title}\x1b[0m")))?;
         }
         Some(t) => {
@@ -1883,6 +1883,22 @@ fn draw_frame(
         }
     }
     Ok(())
+}
+
+/// The title with `end` at the right, as far from the edge as a row's badges are.
+/// Without an `end`, or room for it, the title alone.
+fn title_line(title: &str, end: &str, cols: u16) -> String {
+    const EDGE: usize = 2;
+    let title = crate::width::clean(title);
+    let end = crate::width::clean(end);
+    let taken = crate::width::width(&end) + EDGE;
+    // Two more, so that a cut title does not touch it.
+    let room = usize::from(cols).saturating_sub(taken + 2);
+    if end.is_empty() || room == 0 {
+        return title.into_owned();
+    }
+    let title = crate::width::pad(&crate::width::truncate(&title, room), room);
+    format!("{title}  {end}")
 }
 
 /// Render one tab's label (bracketed when active) and return `(styled, cells)`.
@@ -2714,7 +2730,8 @@ pub(crate) fn truncate(s: &str, width: u16) -> String {
 mod tests {
     use super::{
         band, draw_rows, first_selectable, footer_lines, full_label_cells, jump, landed, layout,
-        on_band, poll_timeout, ruled, scrolled, seek, settled, under_cursor, Duration, View, FRAME,
+        on_band, poll_timeout, ruled, scrolled, seek, settled, title_line, under_cursor, Duration,
+        View, FRAME,
     };
     use crate::nav::Action;
     use crate::screen::Row;
@@ -2733,6 +2750,26 @@ mod tests {
         for other in ["\x1b[38;5;211m", "\x1b[1m", "\x1b[10;20H", "\x1b[H"] {
             assert_eq!(drawn(&format!("a{other}b")), format!("<B>a{other}b\x1b[0m"));
         }
+    }
+
+    #[test]
+    fn a_title_gives_way_to_what_is_at_its_end() {
+        assert_eq!(title_line("Sam", "", 20), "Sam");
+        for (title, cols) in [
+            ("Sam", 20),
+            ("\x1b[1mSam\x1b[22m", 33),
+            ("A longer one", 14),
+        ] {
+            let line = title_line(title, "\u{1f514}", cols);
+            assert_eq!(
+                crate::width::width(&line),
+                usize::from(cols) - 2,
+                "{line:?}"
+            );
+            assert!(line.ends_with("  \u{1f514}"), "{line:?}");
+        }
+        assert!(title_line("A longer one", "\u{1f514}", 14).starts_with("A longe\u{2026}"));
+        assert_eq!(title_line("Sam", "\u{1f514}", 5), "Sam", "no room");
     }
 
     /// Only greys, and not the ones already bright.

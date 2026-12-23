@@ -246,21 +246,26 @@ impl Docked {
         };
         let prompting = self.text.text.is_empty() && look.at != Some(At::Typing);
 
-        // A raised box is on its surface border and all. A line is in the
-        // middle of its cell, so half a cell of the surface is outside it: the
-        // box is a lighter slab with its outline a little way in. Filled
-        // between the lines only, the gap is the screen's and the box is a
-        // frame with a panel loose inside it.
-        let on_surface = |row: String| match look.surface.is_empty() {
-            true => row,
-            false => {
-                let laid = crate::app::laid(row.as_bytes(), &look.surface, 0);
+        let raised = !look.surface.is_empty();
+        let on_surface = |cells: String| match raised {
+            false => cells,
+            true => {
+                let laid = crate::app::laid(cells.as_bytes(), &look.surface, 0);
                 String::from_utf8_lossy(&laid).into_owned()
             }
         };
-        let dashes = "\u{2500}".repeat(inner);
-        let mut bodies = vec![on_surface(format!("{edge}\u{256d}{dashes}\u{256e}"))];
-        let row = |inside: String| on_surface(format!("{edge}\u{2502}{inside}{edge}\u{2502}"));
+        let line = if raised { RAISED } else { ROUND };
+        let across = |glyph: &str| glyph.repeat(inner);
+        let row = |inside: String| {
+            let inside = on_surface(inside);
+            format!("{edge}{}{inside}{edge}{}", line.left, line.right)
+        };
+        let ends = |(first, last): (&str, &str), inside: String| match raised {
+            true => row(inside),
+            false => format!("{edge}{first}{inside}{edge}{last}"),
+        };
+        let top = format!("{edge}{}", across(line.top));
+        let mut bodies = vec![ends(("\u{256d}", "\u{256e}"), top)];
         for i in 0..shown {
             let line = self.text.scroll + i;
             let (text, cells) = match lines.get(line) {
@@ -275,15 +280,25 @@ impl Docked {
         }
         let on = (look.at == Some(At::Tools)).then_some(self.stop);
         let first = berth.x + INSET + 1;
-        let strip = |fill| strip(tools, first, inner, fill, on, (colour, look.lit));
+        let strip = |fill| {
+            strip(
+                tools,
+                first,
+                inner,
+                fill,
+                line.bottom,
+                on,
+                (colour, look.lit),
+            )
+        };
         if berth.tools_row {
             bodies.push(row(strip(Ink::Plain)));
         }
         let foot = match dock.tools_in_border {
             true => strip(Ink::Edge),
-            false => dashes,
+            false => format!("{edge}{}", across(line.bottom)),
         };
-        bodies.push(on_surface(format!("{edge}\u{2570}{foot}{edge}\u{256f}")));
+        bodies.push(ends(("\u{2570}", "\u{256f}"), foot));
 
         let gap = " ".repeat(INSET.into());
         let mut out = Vec::with_capacity(bodies.len());
@@ -454,19 +469,61 @@ enum Ink {
     Bracket,
 }
 
+/// The four sides of a box: the glyph of its left and right border cells, and
+/// the one its top and bottom rows are made of.
+struct Line {
+    left: &'static str,
+    right: &'static str,
+    top: &'static str,
+    bottom: &'static str,
+}
+
+/// A border drawn through the middle of its cells, with rounded corners.
+const ROUND: Line = Line {
+    left: "\u{2502}",
+    right: "\u{2502}",
+    top: "\u{2500}",
+    bottom: "\u{2500}",
+};
+
+/// The line around a raised box, which the surface ends at exactly.
+///
+/// A cell has two colors, and a line with the screen on one side of it and
+/// the surface on the other is three, so the line is on the edge of its cell
+/// and the two sides are different cells. Down the sides it is the inner
+/// quarter of the border's cell, which is otherwise the screen's. Across the
+/// top and bottom it is the outer eighth of a row of the surface, and the rest
+/// of that row is the room over and under the text. The corners are square
+/// for it: a rounded one is three colors in one cell again.
+///
+/// A quarter and an eighth because a cell is about twice as tall as it is
+/// wide: the two come out the same thickness, near three times a drawn line.
+/// An eighth on every side was a hair down the sides and a bar across.
+///
+/// U+1FB87, the right quarter, is from Symbols for Legacy Computing. WezTerm
+/// draws it itself (seen 2026-12-23), and a terminal that leaves it to a font
+/// without it shows a missing glyph down the left side.
+const RAISED: Line = Line {
+    left: "\u{1fb87}",
+    right: "\u{258e}",
+    top: "\u{2594}",
+    bottom: "\u{2581}",
+};
+
 /// A toolbar: `inner` cells, the first of them at `first`, with `fill` where
-/// no item is. `on` is the stop the brackets are around, and `colours` the
-/// border's and the brackets'.
+/// no item is: `line`, the border's own, for `Ink::Edge`. `on` is the stop the
+/// brackets are around, and `colours` the border's and the brackets'.
 fn strip(
     tools: &[Tool],
     first: u16,
     inner: usize,
     fill: Ink,
+    line: &str,
     on: Option<usize>,
     (edge, lit): (u8, u8),
 ) -> String {
     let filler = match fill {
-        Ink::Edge => "\u{2500}",
+        Ink::Edge => line,
         _ => " ",
     };
     let mut cells: Vec<(Ink, &str)> = vec![(fill, filler); inner];
@@ -875,10 +932,10 @@ mod tests {
         assert_eq!(rows[2], " \u{2570}── 3 files ─────── Send ──\u{256f} ");
     }
 
-    /// A raised box is its surface from one border to the other, on every
-    /// row, and the screen's own background again after it.
+    /// A raised box is its surface between its two side lines and nowhere
+    /// else, on every row, with its top and bottom lines on rows of it.
     #[test]
-    fn a_raised_box_is_filled_border_and_all() {
+    fn the_surface_of_a_raised_box_ends_at_its_line() {
         let dock = dock("hi", 3);
         let mut d = held(&dock);
         let berth = berth(&dock, &d, (0, 40), 10, 20).unwrap();
@@ -889,21 +946,59 @@ mod tests {
             dim: 240,
             surface: surface.into(),
         };
-        for row in d.rows(&dock, &berth, &[], &look).unwrap() {
-            let row = String::from_utf8(row).unwrap();
-            let from = row.find(surface).expect("the surface");
-            // Put back after every reset inside the box, so no cell of it is
-            // left on the screen's background.
-            let after = format!("\x1b[0m\x1b[0m{}", " ".repeat(INSET.into()));
-            let inside = row[from..].strip_suffix(&after).expect("reset after it");
-            for (at, _) in inside.match_indices("\x1b[0m") {
+        let rows: Vec<String> = d
+            .rows(&dock, &berth, &[], &look)
+            .unwrap()
+            .into_iter()
+            .map(|row| String::from_utf8(row).unwrap())
+            .collect();
+        for row in &rows {
+            let from = row.find(RAISED.left).expect("a left line") + RAISED.left.len();
+            let to = row.rfind(RAISED.right).expect("a right line");
+            let (before, inside, after) = (&row[..from], &row[from..to], &row[to..]);
+            assert!(
+                !before.contains(surface) && !after.contains(surface),
+                "{row:?}"
+            );
+            assert!(inside.starts_with(surface), "{row:?}");
+            // Put back after every reset but the one that ends it, so no cell
+            // between the lines is left on the screen's background.
+            let resets: Vec<usize> = inside.match_indices("\x1b[0m").map(|(at, _)| at).collect();
+            let (end, others) = resets.split_last().expect("a reset after it");
+            for at in others {
                 assert!(inside[at + 4..].starts_with(surface), "{row:?}");
             }
-            for (at, _) in inside.match_indices("\x1b[0;") {
-                let end = at + inside[at..].find('m').unwrap() + 1;
-                assert!(inside[end..].starts_with(surface), "{row:?}");
-            }
+            assert!(!inside[*end..].contains(surface), "{row:?}");
         }
+        // As wide as the box without a surface, with its lines where that
+        // one has its border.
+        let flat = Look {
+            surface: String::new(),
+            ..look
+        };
+        let drawn = |rows: Vec<Vec<u8>>| rows.iter().map(|r| plain(r)).collect::<Vec<_>>();
+        let was = drawn(d.rows(&dock, &berth, &[], &flat).unwrap());
+        let is: Vec<String> = rows.iter().map(|r| plain(r.as_bytes())).collect();
+        let cells = |row: &String| row.chars().count();
+        assert_eq!(
+            was.iter().map(cells).collect::<Vec<_>>(),
+            is.iter().map(cells).collect::<Vec<_>>()
+        );
+        assert!(
+            is[0]
+                .trim()
+                .chars()
+                .skip(1)
+                .take(5)
+                .all(|c| c == '\u{2594}'),
+            "{:?}",
+            is[0]
+        );
+        let last = is.last().unwrap().trim();
+        assert!(
+            last.chars().skip(1).take(5).all(|c| c == '\u{2581}'),
+            "{last:?}"
+        );
     }
 
     #[test]

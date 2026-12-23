@@ -374,13 +374,17 @@ were; trim them here.
   nothing left after a send.
 
   *`Dock::raised` fills the box* with the background part of the way to the foreground
-  (`RAISED`), lighter in a dark theme, so it stands over the rows where a border alone is
-  an outline on them. The border's cells are filled too, which leaves half a cell of the
-  surface outside the line: a line is in the middle of its cell. Two ways around that were
-  drawn and rejected (2026-12-23). A line an eighth of a cell wide on the edge of the
-  surface, from the block elements, was exact and Riley found it worse: square, and
-  heavier across than down the sides. The surface between the lines only left the
-  screen's background in the gap, a frame with a panel loose inside it.
+  (`app::RAISED`), lighter in a dark theme, so it stands over the rows where a border
+  alone is an outline on them. The surface ends at the line exactly, which a border drawn
+  through the middle of its cells cannot do: filled with the box, half a cell of the
+  surface is outside the line, and filled between the lines only, the gap is the screen's.
+  So the line is block elements on the edges of cells (`dock::RAISED`): the inner quarter
+  of the border's cell down each side, and the outer eighth of a row of the surface across
+  the top and bottom, which come out one thickness because a cell is twice as tall as
+  wide. Its corners are square. Rejected (Riley, 2026-12-23): the filled border, for the
+  band outside the line, and an eighth on every side, a hair down the sides and a bar
+  across. The left side is U+1FB87 from Symbols for Legacy Computing, which WezTerm draws
+  itself (seen 2026-12-23).
 
   *On a flat screen a box ends on the row above the footer*, which a list leaves blank.
 

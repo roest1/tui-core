@@ -377,7 +377,9 @@ pub struct Dock {
     pub tools_in_border: bool,
     /// Fill the box with a tone of the screen's background that is nearer the
     /// foreground: lighter in a dark theme. It then reads as standing over
-    /// the messages, where a border alone is an outline drawn on them.
+    /// the messages, where a border alone is an outline drawn on them. Its
+    /// line is thicker than a border's, with square corners, and the fill
+    /// ends at it.
     pub raised: bool,
 }
 

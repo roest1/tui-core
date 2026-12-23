@@ -260,7 +260,10 @@ impl VtScreen {
                     self.csi_buf.clear();
                     self.state = ParseState::Csi;
                 }
-                b']' => self.state = ParseState::Osc,
+                b']' => {
+                    self.csi_buf.clear();
+                    self.state = ParseState::Osc;
+                }
                 b'P' | b'_' | b'^' | b'X' => self.state = ParseState::StringSkip,
                 b'(' | b')' | b'*' | b'+' | b'#' | b' ' => {
                     self.state = ParseState::EscIntermediate;
@@ -316,12 +319,17 @@ impl VtScreen {
                 }
             }
             ParseState::Osc => match b {
-                0x07 => self.state = ParseState::Ground,
+                0x07 => {
+                    self.asked();
+                    self.state = ParseState::Ground;
+                }
                 0x1b => self.state = ParseState::OscEsc,
+                _ if self.csi_buf.len() < 128 => self.csi_buf.push(b),
                 _ => {}
             },
             ParseState::OscEsc => {
                 self.state = if b == b'\\' {
+                    self.asked();
                     ParseState::Ground
                 } else {
                     ParseState::Osc
@@ -613,6 +621,20 @@ impl VtScreen {
             }
             _ => {}
         }
+    }
+
+    /// Answer a program that asks for a color of the terminal, in the string
+    /// that just ended. Neovim asks what is behind it to choose between a light
+    /// and a dark theme, and waits: unanswered, it opens late and says so.
+    fn asked(&mut self) {
+        let info = crate::term_info();
+        let (which, [r, g, b]) = match self.csi_buf.as_slice() {
+            b"10;?" => (10, info.fg),
+            b"11;?" => (11, info.bg),
+            _ => return,
+        };
+        let answer = format!("\x1b]{which};rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}\x1b\\");
+        self.replies.extend_from_slice(answer.as_bytes());
     }
 
     fn handle_private_csi(&mut self, params: &str, final_byte: u8) {
@@ -1270,6 +1292,19 @@ mod tests {
         assert_eq!(vt.row_text(2), "ccc");
         vt.feed(b"\x1b[6n");
         assert_eq!(vt.replies, b"\x1b[3;4R");
+    }
+
+    #[test]
+    fn a_program_that_asks_for_the_background_is_told() {
+        let [r, g, b] = crate::term_info().bg;
+        let want = format!("\x1b]11;rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}\x1b\\");
+        // Ended either way a string can be, and after a title, which is not
+        // a question.
+        for ask in ["\x1b]11;?\x07", "\x1b]0;a title\x07\x1b]11;?\x1b\\"] {
+            let mut vt = VtScreen::new(20, 4);
+            vt.feed(ask.as_bytes());
+            assert_eq!(String::from_utf8_lossy(&vt.replies), want);
+        }
     }
 
     #[test]

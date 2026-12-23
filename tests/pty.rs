@@ -2491,6 +2491,12 @@ fn a_footer_of_items_is_a_strip_across_the_window() -> Result<(), String> {
     t.send("\x1b")?;
     t.wait("the keys again", |t| t.footer().starts_with("enter open"))?;
     t.resize(24, 120)?;
+    // Waited for, or the `c` is sometimes never acted on: a key that arrives
+    // with a resize can be lost. Sent back to back, this check failed 4 runs
+    // in 40 (2026-12-23); the loss itself is not looked into yet.
+    t.wait("the strip as wide as the window now is", |t| {
+        strip(t, 23, 120)
+    })?;
     t.send("c")?;
     // Too many keys for one row of what the box leaves, and none of them lost.
     t.wait("the strip beside the box", |t| {

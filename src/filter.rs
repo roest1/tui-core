@@ -275,7 +275,8 @@ pub fn visible(rows: &[Row], typed: &str) -> Vec<usize> {
             }
         };
         line = whole.map(|whole| (whole, found));
-        keep.push(r.selectable && found);
+        // A block's picture is a row of it like any other.
+        keep.push((r.selectable || r.block.is_some()) && found);
     }
     // What a heading says BESIDE its name counts for what is under it too, but
     // only where nothing there matched without: a folder's heading names
@@ -288,6 +289,19 @@ pub fn visible(rows: &[Row], typed: &str) -> Vec<usize> {
                 keep[j] = met(&rows[j], &format!("{}\n{head}", says(&rows[j])));
             }
         }
+    }
+    // A block is found whole (`Row::block`): the line that matched without the
+    // name over it does not say whose it is.
+    let mut i = 0;
+    while i < rows.len() {
+        let n = match rows[i].block {
+            Some(id) => rows[i..].iter().take_while(|r| r.block == Some(id)).count(),
+            None => 1,
+        };
+        if rows[i].block.is_some() && keep[i..i + n].contains(&true) {
+            keep[i..i + n].fill(true);
+        }
+        i += n;
     }
     // A COLLAPSED group always survives, whatever the needle. Its children are
     // not in `rows` at all -- the screen never emitted them -- so the filter
@@ -310,7 +324,7 @@ pub fn visible(rows: &[Row], typed: &str) -> Vec<usize> {
         }
     }
     (0..rows.len())
-        .filter(|&i| keep[i] && (rows[i].selectable || rows[i].group))
+        .filter(|&i| keep[i] && (rows[i].selectable || rows[i].group || rows[i].block.is_some()))
         .collect()
 }
 
@@ -630,6 +644,29 @@ mod tests {
 
     /// A line in two rows is found by a word the cut went through, and found
     /// whole.
+    #[test]
+    fn a_block_is_found_whole() {
+        let photo = || {
+            let mut r = Row::leaf("photo").block(2);
+            r.selectable = false;
+            r
+        };
+        let rows = vec![
+            Row::leaf("mika").block(1),
+            Row::leaf("the tide is in").block(1),
+            Row::leaf("ravi").block(2),
+            photo(),
+            Row::leaf("low water at six").block(2),
+            Row::leaf("a plain row"),
+        ];
+        assert_eq!(visible(&rows, "tide"), [0, 1]);
+        // The picture too, which no cursor stops on.
+        assert_eq!(visible(&rows, "water"), [2, 3, 4]);
+        assert_eq!(visible(&rows, "photo"), [2, 3, 4]);
+        assert_eq!(visible(&rows, "plain"), [5]);
+        assert!(visible(&rows, "nobody").is_empty());
+    }
+
     #[test]
     fn a_line_in_pieces_is_found_whole() {
         let line: Arc<str> = "\x1b[32malpha beta\x1b[0m".into();

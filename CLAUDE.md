@@ -569,6 +569,13 @@ Five slots, and three of them exist because the first version got it wrong:
   cursor. Brackets say which region has the keys; the band says which row is
   picked, so a region without the keys keeps one, dimmer. It is put back after
   every reset in the row (`app::on_band`), or it has a hole after each piece.
+- **bar** — a `┃` down the left edge of every row of the block under the cursor
+  (`Row::block`), in place of the brackets and, while `j` and `k` go block by block
+  (`Screen::block_step`), of the band. A message is several rows, and brackets or a band
+  on one of them said that line was picked. A block taller than the window is scrolled a
+  row at a key before it is left (`app::stride`), or the rest of it could not be read.
+  The brackets do not travel to a row with a bar: they would not be drawn, and the loop
+  would wake for them.
 
 The reticle brackets the NAME, not the padded label, so a header padded for
 column alignment does not render as `[ claude      ]`.

@@ -309,9 +309,129 @@ const CHECKS: &[(&str, Check)] = &[
         "a_title_has_its_picture_and_its_end",
         a_title_has_its_picture_and_its_end,
     ),
+    (
+        "j_goes_to_the_next_block_and_the_bar_with_it",
+        j_goes_to_the_next_block_and_the_bar_with_it,
+    ),
+    (
+        "a_tall_block_is_scrolled_before_it_is_left",
+        a_tall_block_is_scrolled_before_it_is_left,
+    ),
+    (
+        "a_block_can_be_gone_through_row_by_row",
+        a_block_can_be_gone_through_row_by_row,
+    ),
+    ("a_filter_finds_a_block_whole", a_filter_finds_a_block_whole),
+    (
+        "a_list_without_blocks_has_no_bar",
+        a_list_without_blocks_has_no_bar,
+    ),
 ];
 
 // ─── The checks ──────────────────────────────────────────────────────────
+
+/// One `j` is one message, whatever it is made of: the screen is told the
+/// first row of the next one, and the bar is on all of its rows, the picture
+/// no cursor stops on among them. Nothing else marks it.
+fn j_goes_to_the_next_block_and_the_bar_with_it() -> Result<(), String> {
+    let mut t = Term::open("talk", 24, 100)?;
+    t.wait("the first message, marked", |t| {
+        t.barred() == ["mika", "the tide is in"] && t.footer().starts_with("on row 1.")
+    })?;
+    t.quiet()?;
+    let from = t.raw.len();
+    t.send("j")?;
+    t.wait("the second message, marked", |t| {
+        t.barred() == ["ravi", "photo", "low water at six"]
+            && t.footer().starts_with("on row 4.")
+            && t.bracketed().is_none()
+            && t.banded().is_empty()
+    })?;
+    t.quiet()?;
+    // The brackets take some ten frames to get to a row. On their way to one
+    // where they are not drawn, that was ten frames of nothing.
+    const FRAME: &[u8] = b"\x1b[?2026h";
+    let frames = (from..t.raw.len())
+        .filter(|&at| t.raw[at..].starts_with(FRAME))
+        .count();
+    if frames > 2 {
+        return Err(format!("  {frames} frames drawn for one key"));
+    }
+    t.send("k")?;
+    t.wait("the first message again", |t| {
+        t.barred() == ["mika", "the tide is in"] && t.footer().starts_with("on row 1.")
+    })
+}
+
+/// Twenty rows in a window with eleven for the list. Going straight on to the
+/// next message left nine of them unread, with no key that would show them.
+fn a_tall_block_is_scrolled_before_it_is_left() -> Result<(), String> {
+    let mut t = Term::open("talk", 14, 100)?;
+    t.wait("the first frame", |t| t.footer().starts_with("on row 1."))?;
+    t.send("jj")?;
+    t.wait("the long message from its first row", |t| {
+        t.line(1).contains("long-00") && t.footer().starts_with("on row 8.")
+    })?;
+    t.send("j")?;
+    t.wait("one row further, and the cursor still on it", |t| {
+        t.line(1).contains("long-01") && t.footer().starts_with("on row 8.")
+    })?;
+    t.send("jjjjjjjj")?;
+    t.wait("its last row, and the cursor still on it", |t| {
+        t.line(11).contains("long-19") && t.footer().starts_with("on row 8.")
+    })?;
+    t.send("j")?;
+    t.wait("the row after it", |t| t.footer().starts_with("on row 29."))?;
+    // And back up into it, which is from its last row.
+    t.send("k")?;
+    t.wait("the long message from its last row", |t| {
+        t.line(11).contains("long-19") && t.footer().starts_with("on row 8.")
+    })?;
+    t.send("k")?;
+    t.wait("one row back, and the cursor still on it", |t| {
+        t.line(1).contains("long-08") && t.footer().starts_with("on row 8.")
+    })
+}
+
+/// A screen whose keys are about a line of a message asks for the rows, and
+/// gets the cursor it always had under the bar.
+fn a_block_can_be_gone_through_row_by_row() -> Result<(), String> {
+    let mut t = Term::open("talk-rows", 24, 100)?;
+    t.wait("the first frame", |t| t.footer().starts_with("on row 1."))?;
+    t.send("j")?;
+    t.wait("the second row of the first message", |t| {
+        let banded = t.banded();
+        t.footer().starts_with("on row 2.")
+            && t.barred() == ["mika", "the tide is in"]
+            && banded.len() == 1
+            && banded[0].ends_with("the tide is in")
+    })
+}
+
+/// The line that was looked for, under the name of who wrote it.
+fn a_filter_finds_a_block_whole() -> Result<(), String> {
+    let mut t = Term::open("talk", 24, 100)?;
+    t.wait("the first frame", |t| t.footer().starts_with("on row 1."))?;
+    t.send("/water")?;
+    t.wait("the message that says it, all of it", |t| {
+        t.barred() == ["ravi", "photo", "low water at six"] && !t.shows("mika")
+    })
+}
+
+/// The other half of `j_goes_to_the_next_block_and_the_bar_with_it`: a list
+/// that marks no block is what it was.
+fn a_list_without_blocks_has_no_bar() -> Result<(), String> {
+    let mut t = Term::open("plain", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("plain-0"))?;
+    t.send("j")?;
+    t.wait("the second row, in the brackets and on the band", |t| {
+        t.bracketed().as_deref() == Some("plain-1") && t.banded() == ["plain-1"]
+    })?;
+    match t.barred().as_slice() {
+        [] => Ok(()),
+        rows => Err(format!("  a bar on {rows:?}")),
+    }
+}
 
 fn three_pane_collapses_in_two_stages_and_esc_closes_pane() -> Result<(), String> {
     let mut t = Term::open("three", 28, 140)?;
@@ -1831,6 +1951,19 @@ impl Term {
         .collect()
     }
 
+    /// What is on the rows with a block's bar at their left edge, up to the
+    /// divider.
+    fn barred(&self) -> Vec<String> {
+        let rows = self.grid.cells.iter();
+        rows.filter(|cells| cells.get(1) == Some(&'\u{2503}'))
+            .map(|cells| {
+                let edge = cells.iter().position(|&c| c == '\u{2502}');
+                let text: String = cells[2..edge.unwrap_or(cells.len())].iter().collect();
+                text.trim().to_string()
+            })
+            .collect()
+    }
+
     /// What the reticle's brackets are around.
     fn bracketed(&self) -> Option<String> {
         self.grid.to_string().lines().find_map(|l| {
@@ -2074,6 +2207,14 @@ fn show(which: &str) {
         )),
         "portrait" => Box::new(Portrait),
         "album" => Box::new(Album),
+        "talk" => Box::new(Talk {
+            rows: false,
+            told: 0,
+        }),
+        "talk-rows" => Box::new(Talk {
+            rows: true,
+            told: 0,
+        }),
         "deaf" => {
             // SAFETY: `SIG_IGN` is a valid disposition, and no other thread is running.
             unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
@@ -2091,6 +2232,54 @@ fn show(which: &str) {
 }
 
 const PICTURE: &[u8] = b"\x1b]1337;File=inline=1:AAAA\x07";
+
+/// A conversation, each message a block: two short ones, the second with a
+/// picture no cursor stops on, then one of twenty rows and a row that is
+/// nobody's. The footer names the row `focus` was last told.
+struct Talk {
+    /// Whether `j` and `k` go row by row.
+    rows: bool,
+    told: usize,
+}
+
+impl Screen for Talk {
+    fn title(&self) -> String {
+        "talk".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        let mut photo = Row::leaf("photo").block(2);
+        photo.selectable = false;
+        let mut rows = vec![
+            Row::rule("Today", 240),
+            Row::leaf("mika").block(1),
+            Row::leaf("the tide is in").block(1),
+            Row::spacer(),
+            Row::leaf("ravi").block(2),
+            photo,
+            Row::leaf("low water at six").block(2),
+            Row::spacer(),
+        ];
+        rows.extend((0..20).map(|i| Row::leaf(format!("long-{i:02}")).block(3)));
+        rows.push(Row::spacer());
+        rows.push(Row::leaf("after"));
+        rows
+    }
+    fn block_step(&self) -> bool {
+        !self.rows
+    }
+    fn focus(&mut self, sel: usize) {
+        self.told = sel;
+    }
+    fn footer(&self) -> String {
+        format!("on row {}.", self.told)
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane::default()
+    }
+    fn on_action(&mut self, _: Action, _: usize) -> Flow {
+        Flow::Continue
+    }
+}
 
 /// A pane something else draws into, for every row but the last.
 struct Drawn {

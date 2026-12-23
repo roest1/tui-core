@@ -348,14 +348,37 @@ were; trim them here.
   rightmost column anywhere else. With `gg` and `G` any corner is two keys away. They are
   the framework's, so a screen cannot bind them.
 
+- **Cards are asked for, because they are paid for in columns.** `Screen::chrome` answers
+  `Chrome::Framed` and every column is a card of its own, `╭─╮ │ ╰─╯`, lit for the column
+  with the keys. They are on the footer's surface where the footer is a strip of it, and on
+  the screen's own background where it is not: a gap shaded over a plain footer is a black
+  bar that ends in the air. A border is two cells of each column that hold
+  nothing, and a least width (`columns.rs`) is of what is read, so cards need a wider window
+  before they stand side by side: three from 104 cells where three flat columns fit in 98,
+  two from 84 and not 80. Measured in `app::tests::what_a_card_costs`: at 140 cells the list
+  and the pane are three narrower each, at 100 the sidebar is gone, and at 80 one card has
+  the window. A screen laid out for eighty columns would lose its pane to a default, so the
+  default is `Flat`, which is drawn as it always was.
+
+  *A card costs a list two rows*: the bottom border is the row a flat list leaves blank
+  over the footer, and the top border and the line under the header are new. Rejected (Riley,
+  2026-12-23): writing the header in the top border, and a dock's toolbar in its bottom one,
+  which saves those rows. What can be pressed does not sit on a line.
+
   *`Chrome::Ruled` is flat with a line under the headers*, from edge to edge as under a tab
   strip, for one row of every column. Without it a flat header is the first line of what
   is under it, and is read as one of the rows.
 
+  *`app::seat` is the one place that knows a card has a border.* Rows, a pane and its
+  picture, a canvas and a header are each given their cells from it. Anything new that is
+  drawn in a column, or takes rows from one, takes them from its `inner` there: a second
+  sum of the same cells is how a row gets drawn on a border.
+
 - **A column can have a box to write in under it, and the framework owns what is written.**
   `Screen::dock` puts a text box across the bottom of the list or the pane, and the column's
   own rows end where it begins: `app::above` is the one place that says so. The box has the
-  bottom of the column's cells (`app::seat`). The text and the caret are the loop's, one of each to a `Dock::key`. The screen says what the box opens on
+  bottom of the column's `inner` (`app::seat`), so in a card it is inside the border. The
+  text and the caret are the loop's, one of each to a `Dock::key`. The screen says what the box opens on
   when the key is new, is told every change (`DockEvent::Changed`) and so keeps the draft
   without ever handing it back. A screen that returned the text on every frame would be a
   second owner of it with no caret, and one of the two copies would be wrong after each key.

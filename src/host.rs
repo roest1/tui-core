@@ -637,7 +637,7 @@ mod tests {
                 false
             }
             fn chrome(&self) -> Chrome {
-                Chrome::Ruled
+                Chrome::Framed
             }
             fn footer_items(&self) -> Option<Vec<FooterItem>> {
                 Some(vec![FooterItem::new("enter", "open")])
@@ -745,7 +745,7 @@ mod tests {
         );
         assert!(h.name().ends_with("Wide"), "{}", h.name());
         assert!(!h.block_step());
-        assert_eq!(h.chrome(), Chrome::Ruled, "the look came from the host");
+        assert_eq!(h.chrome(), Chrome::Framed, "the cards came from the host");
     }
 
     #[test]

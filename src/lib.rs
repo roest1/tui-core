@@ -15,6 +15,7 @@ pub mod canvas;
 mod columns;
 mod command;
 pub mod filter;
+mod footer;
 mod glide;
 pub mod host;
 pub mod image;
@@ -53,4 +54,6 @@ pub use canvas::{Canvas, Paint};
 pub use command::CommandLine;
 pub use host::Host;
 pub use nav::Action;
-pub use screen::{Column, Flow, Header, HeaderItem, Image, Pane, Row, Screen, Split, Tabs, Tick};
+pub use screen::{
+    Column, Flow, FooterItem, Header, HeaderItem, Image, Pane, Row, Screen, Split, Tabs, Tick,
+};

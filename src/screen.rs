@@ -463,6 +463,35 @@ pub enum Flow {
     Quit,
 }
 
+/// One thing a footer says, for a screen that names its keys one by one
+/// (`Screen::footer_items`).
+///
+/// `key` is what is pressed and `label` what it does: `enter` and `open`. An
+/// item with no key is a note, a notice or an error, and is drawn as plain
+/// text. Colors in either are kept and everything else that could drive the
+/// terminal is taken out, as for any text a screen supplies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FooterItem {
+    pub key: String,
+    pub label: String,
+}
+
+impl FooterItem {
+    /// A key and what it does.
+    pub fn new(key: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+        }
+    }
+
+    /// Text that names no key. One longer than the footer is wide goes on in
+    /// the next line, between words.
+    pub fn note(text: impl Into<String>) -> Self {
+        Self::new("", text)
+    }
+}
+
 /// What a screen is.
 ///
 /// ## A default body is a `Host` forward
@@ -488,6 +517,20 @@ pub trait Screen {
     }
     fn rows(&mut self) -> Vec<Row>;
     fn footer(&self) -> String;
+    /// The footer as keys and what they do, in place of `footer`.
+    ///
+    /// With `Some`, each key is drawn bright and its label quiet, the keys
+    /// that are the framework's own are drawn the same way after them, and the
+    /// footer's rows are a darker strip from edge to edge. Items that do not
+    /// fit one line go on in the next, each whole, and the list gives up the
+    /// rows. An empty list is the strip with the framework's keys alone.
+    ///
+    /// Asked every frame, whichever region has the keys, because it also says
+    /// how the footer of the other regions is drawn. `None`, the default, is
+    /// `footer` drawn as it always was.
+    fn footer_items(&self) -> Option<Vec<FooterItem>> {
+        None
+    }
     /// Build the right-hand pane for the current selection.
     fn pane(&mut self, sel: usize, cols: u16, rows: u16) -> Pane;
     /// The rest of the pane, when another program draws it.

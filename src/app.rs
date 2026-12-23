@@ -38,7 +38,9 @@ use crate::glide::{Glide, Lift, Places};
 use crate::nav::{Action, Keymap};
 use crate::pty_modal::PtyModal;
 use crate::reticle::Reticle;
-use crate::screen::{Column, Flow, Header, HeaderItem, Pane, Row, Screen, Split, Tabs, Tick};
+use crate::screen::{
+    Column, Flow, FooterItem, Header, HeaderItem, Pane, Row, Screen, Split, Tabs, Tick,
+};
 use crate::term::Terminal;
 use crate::textbox::TextBox;
 
@@ -869,91 +871,109 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         // footer that still advertised `enter runs it` while the keys were
         // talking to the pane would be the kind of small lie that gets
         // believed.
-        let foot = match &frame.edit {
+        //
+        // Each says it key by key, so that a screen that names its own keys as
+        // items has the framework's drawn like them. For any other screen they
+        // are put together as the one string they always were.
+        let key = FooterItem::new;
+        let styled = frame.screen.footer_items();
+        let said = match &frame.edit {
             // The field IS the footer. A separate line for it would cost a row
             // on every screen to serve the one moment something is being
             // typed, and the footer is already where this program answers
             // "what do the keys do now".
-            Some(e) => match &e.what {
-                Asking::Filter { .. } => e.prompt(&rows, &vis),
-                Asking::Screen(label) => {
-                    format!(
-                        "{label}: {}\u{2588}  enter accept \u{b7} esc cancel",
-                        e.text
-                    )
-                }
-            },
-            None => {
-                let region = match frame.focus {
-                    Focus::Sidebar => {
-                        "j/k move \u{b7} enter pick \u{b7} l to the list \u{b7} k for the tabs"
-                            .into()
-                    }
-                    // The pane is not on the screen to be seen, so it has to be
-                    // said that there is one.
-                    Focus::List if paned && !columns.right() => {
-                        format!("l opens what is beside this\n{}", frame.screen.footer())
-                    }
-                    Focus::List => frame.screen.footer(),
-                    Focus::Tabs => {
-                        "h/l pick a tab \u{b7} j into it \u{b7} enter takes you there".into()
-                    }
-                    Focus::Header(_) if tabs.is_some() => {
-                        "h/l along the header \u{b7} enter picks \u{b7} j back down \u{b7} k for the tabs"
-                            .into()
-                    }
-                    Focus::Header(_) => {
-                        "h/l along the header \u{b7} enter picks \u{b7} j back down".into()
-                    }
-                    // The position, not the visible range: the range would need the
-                    // pane height, which comes from the layout, which needs this
-                    // string's line count. Circular for no gain.
-                    Focus::Pane => {
-                        let keys = if columns.left() {
-                            "j/k scroll \u{b7} ctrl-d/u page \u{b7} h back to the list \u{b7} enter full width"
-                        } else {
-                            "j/k scroll \u{b7} ctrl-d/u page \u{b7} h back to the list"
-                        };
-                        match (canvas_at, canvas_place) {
-                            (None, _) => {
-                                format!("{keys} \u{b7} line {} of {pane_lines}", frame.pane_top + 1)
-                            }
-                            (_, Some((line, of))) => {
-                                format!("{keys} \u{b7} line {line} of {of}")
-                            }
-                            _ => keys.into(),
-                        }
+            Some(e) => {
+                let field = match &e.what {
+                    Asking::Filter { .. } => e.prompt(&rows, &vis),
+                    Asking::Screen(label) => {
+                        format!(
+                            "{label}: {}\u{2588}  enter accept \u{b7} esc cancel",
+                            e.text
+                        )
                     }
                 };
-                if frame.filter.is_empty() {
-                    region
-                } else {
-                    // Said out loud, because a list that is quietly hiding rows is
-                    // the worst thing a filter can do -- you look for something,
-                    // it is not there, and nothing says why. Added to whichever
-                    // region's keys are showing, not put in place of them.
-                    format!(
-                        "{region} \u{b7} filtering on \"{}\" \u{b7} / to change \u{b7} esc to clear",
-                        frame.filter
-                    )
+                match styled {
+                    None => Said::Text(field),
+                    // What is typed is no key, so none of it is drawn as one.
+                    Some(_) => {
+                        Said::Items(field.lines().map(|l| vec![FooterItem::note(l)]).collect())
+                    }
+                }
+            }
+            None => {
+                // The position, not the visible range: the range would need the
+                // pane height, which comes from the layout, which needs this
+                // footer's line count. Circular for no gain.
+                let at = match (canvas_at, canvas_place) {
+                    (None, _) => Some((frame.pane_top + 1, pane_lines)),
+                    (_, place) => place,
+                };
+                let own = region_keys(frame.focus, columns.left(), at);
+                // The pane is not on the screen to be seen, so it has to be
+                // said that there is one.
+                let beside = (frame.focus == Focus::List && paned && !columns.right())
+                    .then(|| key("l", "opens what is beside this"));
+                // Said out loud, because a list that is quietly hiding rows is
+                // the worst thing a filter can do -- you look for something,
+                // it is not there, and nothing says why. Added to whichever
+                // region's keys are showing, not put in place of them.
+                let filtering = (!frame.filter.is_empty()).then(|| {
+                    vec![
+                        FooterItem::note(format!("filtering on \"{}\"", frame.filter)),
+                        key("/", "to change"),
+                        key("esc", "to clear"),
+                    ]
+                });
+                match styled {
+                    None => {
+                        let region = match (own, beside) {
+                            (Some(own), _) => crate::footer::said(&own),
+                            (None, Some(beside)) => format!(
+                                "{}\n{}",
+                                crate::footer::said(&[beside]),
+                                frame.screen.footer()
+                            ),
+                            (None, None) => frame.screen.footer(),
+                        };
+                        Said::Text(match filtering {
+                            None => region,
+                            Some(filtering) => format!(
+                                "{region}{}{}",
+                                crate::command::DOT,
+                                crate::footer::said(&filtering)
+                            ),
+                        })
+                    }
+                    Some(items) => {
+                        let mut lines = match (own, beside) {
+                            (Some(own), _) => vec![own],
+                            (None, Some(beside)) => vec![vec![beside], items],
+                            (None, None) => vec![items],
+                        };
+                        if let (Some(last), Some(filtering)) = (lines.last_mut(), filtering) {
+                            last.extend(filtering);
+                        }
+                        Said::Items(lines)
+                    }
                 }
             }
         };
         // What `<` and `>` would do now. Not from the pane while both are there,
         // where `enter` is the same thing and already named; nor in a window
         // with room for one column, where `h` and `l` are.
+        let (narrower, wider) = (key("<", "collapse"), key(">", "expand"));
         let resize = if crowded || !(sided || paned) {
             None
         } else if three_pane {
             match frame.room().collapse {
-                0 => Some("< collapse"),
-                1 => Some("< collapse \u{b7} > expand"),
-                _ => Some("> expand"),
+                0 => Some(vec![narrower]),
+                1 => Some(vec![narrower, wider]),
+                _ => Some(vec![wider]),
             }
         } else if columns == Columns::Right {
-            Some("> expand")
+            Some(vec![wider])
         } else {
-            (frame.focus != Focus::Pane).then_some("< collapse")
+            (frame.focus != Focus::Pane).then_some(vec![narrower])
         };
         bar.show(frame.screen.command());
         let own_keys = if frame.edit.is_some() {
@@ -961,20 +981,38 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         } else {
             framework_keys(frame.filter.is_empty(), bar.key(), resize, depth)
         };
-        let (under, foot, own_keys) = match bar.size(cols) {
-            Some(size) => {
-                let (under, foot) = Foot::beside(&foot, &own_keys, size, cols);
-                (under, foot, Vec::new())
+        let (under, shown) = match (said, bar.size(cols)) {
+            (Said::Text(foot), size) => {
+                let keys: Vec<String> = own_keys.iter().map(|k| crate::footer::said(k)).collect();
+                match size {
+                    Some(size) => {
+                        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+                        let (under, foot) = Foot::beside(&foot, &keys, size, cols);
+                        (under, Shown::Text(foot, Vec::new()))
+                    }
+                    None => (Foot::alone(&foot, cols), Shown::Text(foot, keys)),
+                }
             }
-            None => (Foot::alone(&foot, cols), foot, own_keys),
+            (Said::Items(lines), Some(size)) => {
+                let cells = Foot::text_cells(Foot::room(size, cols));
+                let lines = crate::footer::beside(&lines, &own_keys, cells);
+                (
+                    Foot::by_the_box(rows_of(&lines), size, cols),
+                    Shown::Items(lines),
+                )
+            }
+            (Said::Items(lines), None) => {
+                let lines = crate::footer::alone(&lines, &own_keys, Foot::text_cells(cols));
+                (Foot::of(rows_of(&lines), cols), Shown::Items(lines))
+            }
         };
         // The box names its own keys on its border, and the ones below it would
         // be typed. Blank but as tall, so nothing behind the box moves.
         let boxed = frame.textbox.is_some() || frame.pty_modal.is_some();
-        let (foot, own_keys) = if boxed {
-            ("\n".repeat(under.lines.into()), Vec::new())
-        } else {
-            (foot, own_keys)
+        let shown = match shown {
+            Shown::Text(..) if boxed => Shown::Text("\n".repeat(under.lines.into()), Vec::new()),
+            Shown::Items(_) if boxed => Shown::Items(Vec::new()),
+            shown => shown,
         };
         // The list, the pane and the divider all end where this begins.
         if drawn_foot.replace(under) != Some(under) {
@@ -1207,14 +1245,23 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             )?;
         }
         let typing = frame.edit.is_some() || boxed;
-        draw_footer(
-            &mut buf,
-            &foot,
-            under.cols,
-            screen_rows.saturating_sub(under.height - under.lines),
-            under.lines,
-            own_keys,
-        )?;
+        match &shown {
+            Shown::Text(foot, own_keys) => draw_footer(
+                &mut buf,
+                foot,
+                under.cols,
+                screen_rows.saturating_sub(under.height - under.lines),
+                under.lines,
+                own_keys,
+            )?,
+            Shown::Items(lines) => crate::footer::draw(
+                &mut buf,
+                lines,
+                screen_rows.saturating_sub(under.height),
+                under.cols,
+                under.own_rows(),
+            )?,
+        }
         bar.draw(&mut buf, cols, screen_rows, under.down)?;
         if let Some(at) = canvas_at.filter(|_| !paints.is_empty()) {
             crate::canvas::draw(&mut buf, &paints, at)?;
@@ -2790,6 +2837,27 @@ fn tint(fg: [u8; 3], bg: [u8; 3], pct: u32) -> String {
     format!("\x1b[48;2;{r};{g};{b}m")
 }
 
+/// The background shaded toward black: the surface of what is around the
+/// content and not part of it, such as a footer that names its keys one by one.
+///
+/// `tint` cannot make it. It mixes in the foreground, which in a dark theme is
+/// the lighter of the two, so what it makes is lifted off the screen and never
+/// sunk under it.
+///
+/// A black background has nothing darker and comes back as it is.
+pub(crate) fn shade(fg: [u8; 3], bg: [u8; 3]) -> [u8; 3] {
+    /// Percent of the way to black in a dark theme. Over half, because two dark
+    /// colors are hard to tell apart: `#1a1b26` has to come out near `#0b0c11`
+    /// to be seen as another surface.
+    const DARK: u32 = 55;
+    /// The same in a light theme, where a little grey on white is seen at once
+    /// and more would make the strip the heaviest thing on the screen.
+    const LIGHT: u32 = 6;
+    let lit = |c: [u8; 3]| c.iter().map(|&v| u32::from(v)).sum::<u32>();
+    let pct = if lit(bg) > lit(fg) { LIGHT } else { DARK };
+    bg.map(|v| (u32::from(v) * (100 - pct) / 100) as u8)
+}
+
 /// Write a row, unless it is what is there.
 fn send(
     out: &mut impl Write,
@@ -2956,30 +3024,18 @@ impl Foot {
     /// Beside each other, the box as high as the footer; or in a narrow window
     /// the footer above it. Answers the footer as it is broken there too.
     fn beside(footer: &str, keys: &[&str], size: (u16, u16), cols: u16) -> (Self, String) {
-        let (across, down) = size;
-        let beside = crate::command::beside(cols);
-        // Less the line between them.
-        let room = if beside { cols - across - 1 } else { cols };
-        // `draw_footer` keeps a cell on each side.
-        let text = crate::command::flow(footer, keys, room.saturating_sub(2).max(1).into());
-        let lines = footer_lines(&text);
-        let height = if beside {
-            lines.max(down)
-        } else {
-            lines + down
-        };
-        let foot = Self {
-            height,
-            lines,
-            cols: room,
-            down: if beside { height } else { down },
-        };
-        (foot, text)
+        let cells = Self::text_cells(Self::room(size, cols));
+        let text = crate::command::flow(footer, keys, cells);
+        (Self::by_the_box(footer_lines(&text), size, cols), text)
     }
 
     /// The footer alone.
     fn alone(footer: &str, cols: u16) -> Self {
-        let lines = footer_lines(footer);
+        Self::of(footer_lines(footer), cols)
+    }
+
+    /// A footer of `lines` rows alone.
+    fn of(lines: u16, cols: u16) -> Self {
         Self {
             height: lines,
             lines,
@@ -2987,6 +3043,68 @@ impl Foot {
             down: 0,
         }
     }
+
+    /// A footer of `lines` rows and a box of `size`, in a window `cols` wide.
+    fn by_the_box(lines: u16, size: (u16, u16), cols: u16) -> Self {
+        let down = size.1;
+        let beside = crate::command::beside(cols);
+        let height = if beside {
+            lines.max(down)
+        } else {
+            lines + down
+        };
+        Self {
+            height,
+            lines,
+            cols: Self::room(size, cols),
+            down: if beside { height } else { down },
+        }
+    }
+
+    /// The columns the footer has with a box of `size` there: what the box
+    /// leaves, less the line between them, or the window where it is above.
+    fn room(size: (u16, u16), cols: u16) -> u16 {
+        match crate::command::beside(cols) {
+            true => cols - size.0 - 1,
+            false => cols,
+        }
+    }
+
+    /// The cells of text on a footer row `cols` wide: one is kept clear on
+    /// each side.
+    fn text_cells(cols: u16) -> usize {
+        cols.saturating_sub(2).max(1).into()
+    }
+
+    /// The rows that are the footer's from edge to edge of its columns: all of
+    /// them beside the box, which can be the higher, and its own above it.
+    fn own_rows(&self) -> u16 {
+        match self.down == self.height {
+            true => self.height,
+            false => self.height - self.down,
+        }
+    }
+}
+
+/// What the footer says, before it is fitted to the window.
+enum Said {
+    /// One string, lines and all.
+    Text(String),
+    /// Lines of items, for a screen that names its keys (`Screen::footer_items`).
+    Items(Vec<Vec<FooterItem>>),
+}
+
+/// What the footer shows, fitted.
+enum Shown {
+    /// The string, and the framework's keys to add to its last line.
+    Text(String, Vec<String>),
+    /// A line of items a row.
+    Items(Vec<Vec<FooterItem>>),
+}
+
+/// Rows for `lines` of items.
+fn rows_of(lines: &[Vec<FooterItem>]) -> u16 {
+    lines.len().clamp(1, u16::MAX.into()) as u16
 }
 
 /// Lines a footer string occupies.
@@ -3275,7 +3393,7 @@ fn draw_footer(
     cols: u16,
     rows: u16,
     footer_h: u16,
-    keys: Vec<&str>,
+    keys: &[String],
 ) -> io::Result<()> {
     let lines: Vec<&str> = footer.lines().collect();
     let top = rows.saturating_sub(footer_h);
@@ -3285,7 +3403,7 @@ fn draw_footer(
         if i + 1 == footer_h {
             // Whole or not at all: half of `ctrl-c` is not a key. The last is
             // the first to go, being the one that is tried unasked.
-            for key in &keys {
+            for key in keys {
                 let dot = if text.is_empty() {
                     ""
                 } else {
@@ -3309,6 +3427,44 @@ fn draw_footer(
     Ok(())
 }
 
+/// What the keys do in a region the framework speaks for, or `None` in the
+/// list, where the screen does.
+///
+/// `widens` says whether `enter` in the pane gives it the window, and `at` the
+/// line the pane is scrolled to and how many it has.
+fn region_keys(focus: Focus, widens: bool, at: Option<(usize, usize)>) -> Option<Vec<FooterItem>> {
+    let key = FooterItem::new;
+    match focus {
+        Focus::List => None,
+        Focus::Sidebar => Some(vec![
+            key("j/k", "move"),
+            key("enter", "pick"),
+            key("l", "to the list"),
+            key("k", "for the tabs"),
+        ]),
+        Focus::Tabs => Some(vec![
+            key("h/l", "pick a tab"),
+            key("j", "into it"),
+            key("enter", "takes you there"),
+        ]),
+        Focus::Header(_) => Some(vec![
+            key("h/l", "along the header"),
+            key("enter", "picks"),
+            key("j", "back down"),
+        ]),
+        Focus::Pane => {
+            let mut keys = vec![
+                key("j/k", "scroll"),
+                key("ctrl-d/u", "page"),
+                key("h", "back to the list"),
+            ];
+            keys.extend(widens.then(|| key("enter", "full width")));
+            keys.extend(at.map(|(line, of)| FooterItem::note(format!("line {line} of {of}"))));
+            Some(keys)
+        }
+    }
+}
+
 /// The keys that are the framework's: the screen says what its own do, and
 /// cannot know what these would.
 ///
@@ -3319,19 +3475,23 @@ fn draw_footer(
 /// `/` is named until a filter is on, when the footer says how to change it.
 ///
 /// `copy` is what `y` does, where the screen names a command.
-fn framework_keys<'a>(
+///
+/// Each one answered is a group that is named whole or not at all: `resize`
+/// can be both of its keys.
+fn framework_keys(
     whole: bool,
-    copy: Option<&'a str>,
-    resize: Option<&'a str>,
+    copy: Option<FooterItem>,
+    resize: Option<Vec<FooterItem>>,
     depth: usize,
-) -> Vec<&'a str> {
-    let find = whole.then_some("/ filter");
-    let back = (depth > 1).then_some("- back");
+) -> Vec<Vec<FooterItem>> {
+    let key = |key, label| vec![FooterItem::new(key, label)];
+    let find = whole.then(|| key("/", "filter"));
+    let back = (depth > 1).then(|| key("-", "back"));
     find.into_iter()
-        .chain(copy)
+        .chain(copy.map(|copy| vec![copy]))
         .chain(resize)
         .chain(back)
-        .chain(["ctrl-c quit"])
+        .chain([key("ctrl-c", "quit")])
         .collect()
 }
 
@@ -3354,11 +3514,12 @@ mod tests {
     use super::{
         band, draw_rows, fg, filled, first_selectable, footer_lines, full_label_cells, item, jump,
         kept, landed, layout, leap, on_band, poll_timeout, rest, ruled, scrolled, seek, settled,
-        stride, title_line, under_cursor, Duration, View, BAR, BAR_KEYS, FRAME,
+        shade, stride, title_line, under_cursor, Duration, Focus, View, BAR, BAR_KEYS, FRAME,
     };
     use super::{place, Placed, COLUMNS, MARGIN};
     use crate::nav::Action;
     use crate::reticle::Reticle;
+    use crate::screen::FooterItem;
     use crate::screen::Row;
     use crate::screen::{Header, HeaderItem};
 
@@ -4042,30 +4203,26 @@ mod tests {
     #[test]
     fn editing_footer_omits_q_quit_and_q_back() {
         let mut out = Vec::new();
-        super::draw_footer(
-            &mut out,
-            "filter: em\u{2588}  enter keep",
-            80,
-            24,
-            1,
-            Vec::new(),
-        )
-        .unwrap();
+        super::draw_footer(&mut out, "filter: em\u{2588}  enter keep", 80, 24, 1, &[]).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("filter: em"));
         assert!(!s.contains("ctrl-c quit"), "unexpected quit hint: {s:?}");
         assert!(!s.contains("- back"), "unexpected back hint: {s:?}");
 
         let mut out = Vec::new();
-        let keys = |depth| super::framework_keys(depth > 1, None, Some("< collapse"), depth);
-        super::draw_footer(&mut out, "enter open", 80, 24, 1, keys(1)).unwrap();
+        let keys = |depth| -> Vec<String> {
+            let resize = Some(vec![FooterItem::new("<", "collapse")]);
+            let keys = super::framework_keys(depth > 1, None, resize, depth);
+            keys.iter().map(|k| crate::footer::said(k)).collect()
+        };
+        super::draw_footer(&mut out, "enter open", 80, 24, 1, &keys(1)).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("ctrl-c quit"), "missing quit hint: {s:?}");
         assert!(!s.contains("- back"), "root should not say back: {s:?}");
         assert!(!s.contains("/ filter"), "a filter is on already: {s:?}");
 
         let mut out = Vec::new();
-        super::draw_footer(&mut out, "enter open", 80, 24, 1, keys(2)).unwrap();
+        super::draw_footer(&mut out, "enter open", 80, 24, 1, &keys(2)).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("- back"), "missing back hint: {s:?}");
         assert!(s.contains("/ filter"), "missing filter hint: {s:?}");
@@ -4074,10 +4231,99 @@ mod tests {
 
         // One that does not fit is left out, and not cut in two.
         let mut out = Vec::new();
-        super::draw_footer(&mut out, "enter open", 48, 24, 1, keys(2)).unwrap();
+        super::draw_footer(&mut out, "enter open", 48, 24, 1, &keys(2)).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("- back") && !s.contains("ctrl"), "{s:?}");
         assert!(!s.contains('\u{2026}'), "{s:?}");
+    }
+
+    /// A screen that names no items has the footer it always had, to the byte:
+    /// the framework's keys are items now, and are said as the strings they were.
+    #[test]
+    fn a_footer_of_one_string_is_drawn_as_it_was() {
+        let said = |focus, widens, at| {
+            crate::footer::said(&super::region_keys(focus, widens, at).unwrap())
+        };
+        assert_eq!(
+            said(Focus::Sidebar, false, None),
+            "j/k move \u{b7} enter pick \u{b7} l to the list \u{b7} k for the tabs"
+        );
+        assert_eq!(
+            said(Focus::Tabs, false, None),
+            "h/l pick a tab \u{b7} j into it \u{b7} enter takes you there"
+        );
+        assert_eq!(
+            said(Focus::Pane, true, Some((3, 40))),
+            "j/k scroll \u{b7} ctrl-d/u page \u{b7} h back to the list \u{b7} enter full width \u{b7} line 3 of 40"
+        );
+        assert_eq!(
+            said(Focus::Pane, false, None),
+            "j/k scroll \u{b7} ctrl-d/u page \u{b7} h back to the list"
+        );
+        assert!(super::region_keys(Focus::List, true, None).is_none());
+
+        let copy = Some(FooterItem::new("y", "copy"));
+        let resize = Some(vec![
+            FooterItem::new("<", "collapse"),
+            FooterItem::new(">", "expand"),
+        ]);
+        let keys: Vec<String> = super::framework_keys(true, copy, resize, 2)
+            .iter()
+            .map(|k| crate::footer::said(k))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "/ filter",
+                "y copy",
+                "< collapse \u{b7} > expand",
+                "- back",
+                "ctrl-c quit"
+            ]
+        );
+
+        let mut out = Vec::new();
+        super::draw_footer(&mut out, "enter open", 80, 24, 1, &keys[3..]).unwrap();
+        let drawn = format!(
+            "\x1b[24;1H{}\x1b[24;2H\x1b[38;5;244menter open \u{b7} - back \u{b7} ctrl-c quit\x1b[0m",
+            " ".repeat(80)
+        );
+        assert_eq!(String::from_utf8(out).unwrap(), drawn);
+    }
+
+    /// A key of the framework's is told from its label as a key of the screen's
+    /// is, on a screen that names its keys.
+    #[test]
+    fn the_frameworks_keys_are_drawn_as_the_screens_are() {
+        let lines = [vec![FooterItem::new("enter", "open")]];
+        let keys = super::framework_keys(false, None, None, 1);
+        let lines = crate::footer::alone(&lines, &keys, 78);
+        let mut out = Vec::new();
+        crate::footer::draw(&mut out, &lines, 23, 80, 1).unwrap();
+        let drawn = String::from_utf8(out).unwrap();
+        // The escapes a word is drawn with: every piece starts from a reset.
+        let style = |word: &str| -> String {
+            let (before, _) = drawn.split_once(word).expect(word);
+            before[before.rfind("\x1b[0m").expect("a reset")..].to_string()
+        };
+        assert_eq!(style("enter"), style("ctrl-c"), "{drawn:?}");
+        assert_eq!(style("open"), style("quit"), "{drawn:?}");
+        assert_ne!(style("enter"), style("open"), "{drawn:?}");
+    }
+
+    /// Darker than the screen in either theme, by much where the screen is dark
+    /// and by little where it is light.
+    #[test]
+    fn the_sunk_surface_is_under_the_background() {
+        let lit = |c: [u8; 3]| c.iter().map(|&v| u32::from(v)).sum::<u32>();
+        let (night, day) = ([0x1a, 0x1b, 0x26], [0xe0, 0xde, 0xf4]);
+        assert_eq!(shade(day, night), [0x0b, 0x0c, 0x11]);
+        let light = shade(night, day);
+        assert!(
+            lit(light) < lit(day) && lit(day) - lit(light) < 60,
+            "{light:?}"
+        );
+        assert_eq!(shade([255; 3], [0; 3]), [0; 3], "nothing is under black");
     }
 
     /// A right-pinned tab lands flush against the right edge (1-cell margin)

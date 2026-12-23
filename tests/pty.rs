@@ -37,8 +37,8 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use tui_core::{
-    Action, Canvas, Column, CommandLine, Flow, Header, HeaderItem, Host, Paint, Pane, Row, Screen,
-    Split, Tabs, Tick,
+    Action, Canvas, Column, CommandLine, Flow, FooterItem, Header, HeaderItem, Host, Paint, Pane,
+    Row, Screen, Split, Tabs, Tick,
 };
 
 /// Set in the child: which screen to show.
@@ -325,6 +325,10 @@ const CHECKS: &[(&str, Check)] = &[
     (
         "a_list_without_blocks_has_no_bar",
         a_list_without_blocks_has_no_bar,
+    ),
+    (
+        "a_footer_of_items_is_a_strip_across_the_window",
+        a_footer_of_items_is_a_strip_across_the_window,
     ),
 ];
 
@@ -1771,6 +1775,48 @@ fn y_is_the_screens_while_it_asks() -> Result<(), String> {
     }
 }
 
+/// A screen that names its keys has them on a strip of its own from edge to
+/// edge, the framework's keys with them, whichever region is speaking. Beside
+/// the command's box the strip ends where the box begins.
+fn a_footer_of_items_is_a_strip_across_the_window() -> Result<(), String> {
+    let strip =
+        |t: &Term, row: usize, cols: usize| t.grid.lifted[row][..cols].iter().all(|&lit| lit);
+    let mut t = Term::open("keyed", 24, 100)?;
+    t.wait("its keys, then the framework's", |t| {
+        let footer = t.footer();
+        footer.starts_with("enter open \u{b7} c command \u{b7} 3 unread \u{b7} / filter")
+            && footer.ends_with("ctrl-c quit")
+            && strip(t, 23, 100)
+    })?;
+    if strip(&t, 22, 100) {
+        return Err(format!(
+            "  the row over the footer is on it too:\n{}",
+            t.grid
+        ));
+    }
+    t.send("l")?;
+    t.wait("the pane's keys on the strip", |t| {
+        t.footer().contains("h back to the list") && strip(t, 23, 100)
+    })?;
+    t.send("h/ab")?;
+    t.wait("what is typed on the strip", |t| {
+        t.footer().contains("ab\u{2588}") && strip(t, 23, 100)
+    })?;
+    // Waited for, or the `c` after it is read as alt-c.
+    t.send("\x1b")?;
+    t.wait("the keys again", |t| t.footer().starts_with("enter open"))?;
+    t.resize(24, 120)?;
+    t.send("c")?;
+    // Too many keys for one row of what the box leaves, and none of them lost.
+    t.wait("the strip beside the box", |t| {
+        let lined = |row| t.line(row).chars().nth(59) == Some('\u{2502}');
+        t.shows("$ make")
+            && t.line(22).starts_with(" enter open")
+            && t.line(23).contains("ctrl-c quit")
+            && (22..24).all(|row| lined(row) && strip(t, row, 59))
+    })
+}
+
 /// A child on a pty, and what its screen would be showing.
 struct Term {
     master: File,
@@ -2191,6 +2237,7 @@ fn show(which: &str) {
         "teams" => Box::new(Teams::default()),
         "canvas" => Box::new(Drawn::new()),
         "emoji" => Box::new(Emoji),
+        "keyed" => Box::new(Keyed { command: false }),
         "typist" => Box::new(Typist {
             words: 1,
             got_y: false,
@@ -2557,6 +2604,46 @@ impl Screen for Typist {
             Action::Key('n') => self.words = 0,
             Action::Key('a') => self.asks = true,
             Action::Key('y') => self.got_y = true,
+            _ => return Flow::Continue,
+        }
+        Flow::Dirty
+    }
+}
+
+/// A screen that names its keys one by one, and after `c` a command too.
+struct Keyed {
+    command: bool,
+}
+
+impl Screen for Keyed {
+    fn title(&self) -> String {
+        "keyed".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        (0..40).map(|i| Row::leaf(format!("row-{i}"))).collect()
+    }
+    fn footer(&self) -> String {
+        "the footer of one string".into()
+    }
+    fn footer_items(&self) -> Option<Vec<FooterItem>> {
+        Some(vec![
+            FooterItem::new("enter", "open"),
+            FooterItem::new("c", "command"),
+            FooterItem::note("3 unread"),
+        ])
+    }
+    fn pane(&mut self, sel: usize, _: u16, _: u16) -> Pane {
+        Pane {
+            image: None,
+            lines: vec![format!("pane {sel}")],
+        }
+    }
+    fn command(&self) -> Option<CommandLine> {
+        self.command.then(|| CommandLine::new(["make"]))
+    }
+    fn on_action(&mut self, action: Action, _: usize) -> Flow {
+        match action {
+            Action::Key('c') => self.command = true,
             _ => return Flow::Continue,
         }
         Flow::Dirty

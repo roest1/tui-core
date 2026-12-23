@@ -385,14 +385,17 @@ were; trim them here.
   and an eighth on every side, a hair down the sides and a bar across. The left side is
   U+1FB87 from Symbols for Legacy Computing, which WezTerm draws itself (seen 2026-12-23).
 
-  *Its corners are pictures* (`dock::corner`), because a rounded one is three colors in a
-  cell too: the screen outside the curve, the line, the surface inside. Each is two cells
-  of text (`image::tiles`) drawn here pixel by pixel and sent as a PNG `image::png` writes,
-  so it is erased and redrawn with its row like any other text. Its line is as thick as
-  the glyphs beside it, which WezTerm draws to the nearest pixel (measured 2026-12-23 at a
-  cell of 11 by 25); a cell size that rounds another way is a step of a pixel where the
-  two meet. A terminal without pictures in text has square corners, and so has a box with
-  its toolbar in the border, which is written from corner to corner.
+  *Where the terminal draws pictures in text the whole line is pictures* (`dock::Pictured`).
+  A rounded corner is three colors in a cell too, the screen outside the curve, the line
+  and the surface inside, and a picture has them. Each corner is two cells of text
+  (`image::tiles`) and each side one cell repeated, drawn here pixel by pixel and sent as
+  a PNG `image::png` writes, so a piece is erased and redrawn with its row like any other
+  text. The sides are pictures as well as the corners because glyphs do not keep one
+  thickness: at a cell 10 pixels wide WezTerm draws a quarter block from the right as 2
+  pixels and from the left as 3 (seen 2026-12-23), and the corners made the step plain. A
+  picture's line is an eighth of the cell's height on every side. A terminal without
+  pictures in text has the glyphs and square corners, and a box with its toolbar in the
+  border has square corners under it, where the toolbar is written from end to end.
 
   *`enter` is a new line.* A message is as often three lines as one, and without a keyboard
   protocol this never turns on, a terminal sends the same byte for shift-enter as for

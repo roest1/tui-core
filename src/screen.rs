@@ -378,9 +378,9 @@ pub struct Dock {
     /// Fill the box with a tone of the screen's background that is nearer the
     /// foreground: lighter in a dark theme. It then reads as standing over
     /// the messages, where a border alone is an outline drawn on them. Its
-    /// line is thicker than a border's and the fill ends at it. Its corners
-    /// are rounded where the terminal draws pictures in text, and square
-    /// elsewhere.
+    /// line is thicker than a border's and the fill ends at it. Where the
+    /// terminal draws pictures in text the line is pictures, with rounded
+    /// corners; elsewhere it is glyphs, with square ones.
     pub raised: bool,
 }
 

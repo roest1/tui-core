@@ -13,7 +13,7 @@ were; trim them here.
   other half), `textbox` (the bordered editor `Flow::Edit` opens), `pty_modal` (a real program, such as Neovim, in a
   bordered box over the screen, for `Flow::EditPty`), `width` (how many CELLS a string occupies), `app` (the loop),
   `menu` (a few things to pick from, beside what was pressed), `grid` (many small things side by side in a window,
-  with a filter, for `Flow::Grid`), `dock` (the box under a column that `Screen::dock` asks
+  with a filter, for `Flow::Grid`), `tiles` (a list as boxes with cards in them, for `Screen::boxes`), `dock` (the box under a column that `Screen::dock` asks
   for), `edge` (the line and surface of a box, and the rounded button `pill` makes),
   `glide` (rows changing places), `image` (pictures, by kitty's graphics protocol, in the pane and on rows), `canvas` (a
   pane another program draws into), `filter` (what

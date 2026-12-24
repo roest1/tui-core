@@ -289,13 +289,17 @@ fn row_width(row: &Row) -> u16 {
     } else {
         0
     };
-    crate::app::indent(row)
+    // Two borders of its own, and those of the box it is in.
+    let card = row.card.iter().flat_map(|c| &c.lines);
+    let card = card.map(|(l, r)| cells(l) + cells(r) + 10).max();
+    let name = crate::app::indent(row)
         + marker
         + picture
         + cells(&row.label)
         + detail
         + badges_width(row, 0).max(1)
-        + 1
+        + 1;
+    name.max(card.unwrap_or(0))
 }
 
 /// The cells a row's badges take, with a space before each and one before the

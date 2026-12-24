@@ -62,6 +62,8 @@ pub struct Row {
     pub fields: Vec<(&'static str, String)>,
     /// See `Row::block`.
     pub block: Option<u64>,
+    /// See `Row::carded`.
+    pub card: Option<Card>,
 }
 
 impl Row {
@@ -91,6 +93,7 @@ impl Row {
             id: None,
             fields: Vec::new(),
             block: None,
+            card: None,
         }
     }
 
@@ -146,6 +149,13 @@ impl Row {
         r
     }
 
+    /// A card with the row's label as its name, on a screen whose list is
+    /// `Screen::boxes`. Any other list draws the row as if it had none.
+    pub fn carded(mut self, card: Card) -> Self {
+        self.card = Some(card);
+        self
+    }
+
     /// A line across the whole list with `label` in the middle of it, in this
     /// 256-color, or an unbroken one if `label` is empty. Navigation skips it.
     ///
@@ -195,6 +205,17 @@ impl Row {
         self.detail = Some(text.into());
         self
     }
+}
+
+/// What is in a card, under its name. See `Row::carded`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Card {
+    /// Each line's left end, and what is at its right end. The left one is cut
+    /// where both do not fit. They are drawn as given, colours and all.
+    pub lines: Vec<(String, String)>,
+    /// The 256-color of its edge, for a card that is to be seen from the others.
+    /// The one under the cursor has the cursor's.
+    pub edge: Option<u8>,
 }
 
 /// How a screen wants the body divided.
@@ -888,6 +909,23 @@ pub trait Screen {
     /// `dyn Screen`. `Host` forwards it, so a host answers for the tab showing.
     fn name(&self) -> &'static str {
         std::any::type_name::<Self>()
+    }
+
+    /// Whether the list is drawn as boxes: each `group` row the box around the
+    /// rows deeper than it, those with a `Card` (`Row::carded`) side by side in
+    /// it, and `hjkl` going from each to the one beside it. False, the default,
+    /// is a list.
+    ///
+    /// The rows and every index stay as they are in a list, so a filter and the
+    /// keys work the same. `h` and `l` get to `on_action` only where there is
+    /// nothing on that side, and leave the column if it does nothing with them.
+    ///
+    /// A box in a box is not drawn: a group under a group is a line. Under
+    /// `Chrome::Framed` this column has no card and no header of its own, since
+    /// the boxes are that. A picture, a detail and a block are not drawn, and
+    /// rows do not glide.
+    fn boxes(&self) -> bool {
+        false
     }
 
     /// Whether `j` and `k` take the cursor from one item to the next, in a list

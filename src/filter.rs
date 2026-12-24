@@ -214,6 +214,12 @@ fn says(row: &Row) -> String {
         text.push(' ');
         text.push_str(part);
     }
+    for (left, right) in row.card.iter().flat_map(|c| &c.lines) {
+        for part in [left, right] {
+            text.push(' ');
+            text.push_str(part);
+        }
+    }
     for (_, value) in row.fields.iter().filter(|(_, v)| !v.starts_with('@')) {
         text.push('\n');
         text.push_str(value);

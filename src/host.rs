@@ -319,6 +319,10 @@ impl Screen for Host {
         self.active().block_step()
     }
 
+    fn boxes(&self) -> bool {
+        self.active().boxes()
+    }
+
     fn chrome(&self) -> Chrome {
         self.active().chrome()
     }
@@ -635,6 +639,9 @@ mod tests {
             }
             fn block_step(&self) -> bool {
                 false
+            }
+            fn boxes(&self) -> bool {
+                true
             }
             fn chrome(&self) -> Chrome {
                 Chrome::Framed

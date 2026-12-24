@@ -38,8 +38,8 @@ use std::time::{Duration, Instant};
 
 use tui_core::Chrome;
 use tui_core::{
-    Action, Canvas, Column, CommandLine, Flow, FooterItem, Header, HeaderItem, Host, Paint, Pane,
-    Row, Screen, Split, Tabs, Tick,
+    Action, Canvas, Card, Column, CommandLine, Flow, FooterItem, Header, HeaderItem, Host, Paint,
+    Pane, Row, Screen, Split, Tabs, Tick,
 };
 use tui_core::{Dock, DockEdit, DockEvent};
 
@@ -80,6 +80,19 @@ fn main() {
 type Check = fn() -> Result<(), String>;
 
 const CHECKS: &[(&str, Check)] = &[
+    (
+        "boxes_are_walked_as_they_stand",
+        boxes_are_walked_as_they_stand,
+    ),
+    ("boxes_scroll_with_the_cursor", boxes_scroll_with_the_cursor),
+    (
+        "a_filter_leaves_the_cards_it_finds",
+        a_filter_leaves_the_cards_it_finds,
+    ),
+    (
+        "boxes_have_no_card_around_them",
+        boxes_have_no_card_around_them,
+    ),
     (
         "a_header_is_walked_stop_by_stop",
         a_header_is_walked_stop_by_stop,
@@ -1511,6 +1524,98 @@ fn a_flat_screen_has_no_cards() -> Result<(), String> {
         Some(1) | None => Ok(()),
         Some(row) => Err(format!("  row {row} is shaded\n{}", t.grid)),
     }
+}
+
+/// The label the brackets are closed on.
+fn held(t: &Term) -> Option<String> {
+    let screen = t.grid.to_string();
+    let (_, after) = screen.split_once("[ ")?;
+    Some(after.split_once(" ]")?.0.to_string())
+}
+
+fn walk(t: &mut Term, keys: &[(&str, &str)]) -> Result<(), String> {
+    for (key, to) in keys {
+        t.send(key)?;
+        t.wait(&format!("{key} goes to {to}"), |t| {
+            held(t).as_deref() == Some(to)
+        })?;
+    }
+    Ok(())
+}
+
+fn boxes_are_walked_as_they_stand() -> Result<(), String> {
+    let mut t = Term::open("boxes", 40, 140)?;
+    t.wait("the first card", |t| held(t).as_deref() == Some("ada"))?;
+    walk(
+        &mut t,
+        &[
+            ("l", "brook"),
+            ("j", "dune"),
+            ("h", "cove"),
+            ("j", "2 more"),
+            ("j", "\u{25be} south"),
+            ("j", "elm"),
+            ("gg", "\u{25be} north"),
+        ],
+    )?;
+    // Nothing is left of a card at the edge, so `h` is the sidebar's.
+    t.send("jh")?;
+    t.wait("the sidebar", |t| held(t).as_deref() == Some("side-one"))?;
+    t.send("l")?;
+    t.wait("back on the card", |t| held(t).as_deref() == Some("ada"))?;
+    t.send("ll")?;
+    t.wait("past the last card, the pane", |t| {
+        lit_cards(t, 0).last() == Some(&(columns_of(t, 0, CORNERS[0]).len() - 1))
+    })
+}
+
+fn boxes_scroll_with_the_cursor() -> Result<(), String> {
+    let mut t = Term::open("boxes", 14, 140)?;
+    t.wait("the top", |t| held(t).as_deref() == Some("ada"))?;
+    t.send("G")?;
+    t.wait("the end, and the note after it", |t| {
+        held(t).as_deref() == Some("elm")
+            && t.grid.to_string().contains("nothing else")
+            && !t.grid.to_string().contains("north")
+    })?;
+    t.send("gg")?;
+    t.wait("the top again, with its edge", |t| {
+        held(t).as_deref() == Some("\u{25be} north") && columns_of(t, 0, CORNERS[0]).len() == 3
+    })
+}
+
+fn a_filter_leaves_the_cards_it_finds() -> Result<(), String> {
+    let mut t = Term::open("boxes", 40, 140)?;
+    t.wait("the cards", |t| held(t).as_deref() == Some("ada"))?;
+    // What a card says in its lines is found, and not only its name.
+    t.send("/rowing\r")?;
+    t.wait("only the card that says so", |t| {
+        let screen = t.grid.to_string();
+        held(t).as_deref() == Some("dune") && screen.contains("north") && !screen.contains("cove")
+    })?;
+    t.send("\x1b")?;
+    t.wait("all of them", |t| t.grid.to_string().contains("cove"))
+}
+
+fn boxes_have_no_card_around_them() -> Result<(), String> {
+    let mut t = Term::open("boxes", 40, 140)?;
+    t.wait("the cards", |t| {
+        whole(t) && held(t).as_deref() == Some("ada")
+    })?;
+    // The sidebar, the first box and the pane, level with each other.
+    if columns_of(&t, 0, CORNERS[0]).len() != 3 {
+        return Err(format!("  not three boxes on the first row\n{}", t.grid));
+    }
+    let row = t.grid.to_string();
+    let line = row.lines().position(|l| l.contains("ada")).unwrap_or(0);
+    let edge = column_of(&t, line, "[ ada").map(|x| x - 1);
+    if edge.and_then(|x| t.grid.ink[line][x]) != Some(211) {
+        return Err(format!(
+            "  the card under the cursor is not lit\n{}",
+            t.grid
+        ));
+    }
+    Ok(())
 }
 
 fn a_sidebar_cursor_follows_its_row_id() -> Result<(), String> {
@@ -3275,6 +3380,7 @@ fn show(which: &str) {
             asks: false,
         }),
         "three" => Box::new(ThreePane::new()),
+        "boxes" => Box::new(Boxes),
         "headed" => Box::new(Headed::default()),
         "headed-history" => Box::new(Headed {
             history: Some(0),
@@ -4307,6 +4413,76 @@ impl Screen for Portrait {
     }
     fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
         Pane::default()
+    }
+    fn on_action(&mut self, _: Action, _: usize) -> Flow {
+        Flow::Continue
+    }
+}
+
+/// Two boxes of cards, four in the first, between a sidebar and a pane.
+struct Boxes;
+
+impl Screen for Boxes {
+    fn title(&self) -> String {
+        "boxes".into()
+    }
+    fn boxes(&self) -> bool {
+        true
+    }
+    fn chrome(&self) -> Chrome {
+        Chrome::Framed
+    }
+    fn split(&self) -> Split {
+        Split::SidebarListPane
+    }
+    fn sidebar(&mut self) -> Vec<Row> {
+        vec![Row::leaf("side-one")]
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        let head = |name: &str| {
+            let mut row = Row::leaf(name).badged("up", 150);
+            (row.group, row.expanded) = (true, true);
+            row
+        };
+        let card = |name: &str, says: &str| {
+            let mut row = Row::leaf(name).carded(Card {
+                lines: vec![
+                    (says.into(), "4m".into()),
+                    ("since dawn".into(), String::new()),
+                ],
+                edge: None,
+            });
+            row.depth = 1;
+            row
+        };
+        let under = |text: &str, selectable| {
+            let mut row = Row::leaf(text);
+            (row.depth, row.selectable) = (1, selectable);
+            row
+        };
+        vec![
+            head("north"),
+            card("ada", "reading"),
+            card("brook", "asleep"),
+            card("cove", "reading"),
+            card("dune", "rowing"),
+            under("2 more", true),
+            head("south"),
+            card("elm", "asleep"),
+            under("nothing else", false),
+        ]
+    }
+    fn initial_sel(&self) -> usize {
+        1
+    }
+    fn footer(&self) -> String {
+        "enter opens it".into()
+    }
+    fn pane(&mut self, sel: usize, _: u16, _: u16) -> Pane {
+        Pane {
+            image: None,
+            lines: vec![format!("about row {sel}")],
+        }
     }
     fn on_action(&mut self, _: Action, _: usize) -> Flow {
         Flow::Continue

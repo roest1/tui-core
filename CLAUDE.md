@@ -415,6 +415,14 @@ were; trim them here.
   picture's line is an eighth of the cell's height on every side. A terminal without
   pictures in text has the glyphs and square corners.
 
+  *Of two boxes one can be drawn and the other quiet* (`Dock::quiet`): a line of the screen's
+  words where its text was, and no border or toolbar. The box is that of the column the keys
+  are in, or were in last (`Frame::wrote`), so it also says where a letter would go. The
+  quiet one keeps its rows. Rejected (Riley, 2026-12-23): taking it off the screen, because a
+  list at its end then moves by a box's height at every `h` and `l`, and because what was
+  written in it is out of sight. The screen writes the line, since only it knows what is
+  waiting there: a draft, or files picked for a message.
+
   *`pill` is a button with rounded ends*, two pictures of one cell each made the same way.
   It is as wide without pictures, where its ends are square, so a toolbar is laid out once.
 

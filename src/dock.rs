@@ -4,8 +4,8 @@
 //! `Screen::dock` says there is one. Everything about it that is not the
 //! screen's is here: the text and the caret, what each key does to them and
 //! where it leaves the box, the rows the box takes from its column, and its
-//! lines as they are drawn. `app` decides who has the keys and sends the
-//! lines.
+//! lines as they are drawn. `app` decides who has the keys, and so which of
+//! two boxes is the quiet one, and sends the lines.
 
 use std::io;
 
@@ -265,20 +265,41 @@ impl Docked {
             bodies.push(edge.row(strip(tools, first, inner, on, look.lit)));
         }
         bodies.push(edge.bottom());
-
-        let gap = " ".repeat(INSET.into());
-        let mut out = Vec::with_capacity(bodies.len());
-        for (i, body) in bodies.iter().enumerate() {
-            let mut row = Vec::new();
-            queue!(
-                row,
-                cursor::MoveTo(berth.x, berth.y + i as u16),
-                style::Print(format!("{OFF}{gap}{body}{OFF}{gap}"))
-            )?;
-            out.push(row);
-        }
-        Ok(out)
+        across(berth, &bodies)
     }
+}
+
+/// The rows of a box that is not drawn (`Dock::quiet`): `line` where the first
+/// line of the text was, and the others empty. As many as the box has, each as
+/// wide as the column.
+pub(crate) fn quiet(line: &str, berth: &Berth) -> io::Result<Vec<Vec<u8>>> {
+    let inner = usize::from(berth.width.saturating_sub(2 * INSET));
+    // In from the box's side by the border and the space, as the text is.
+    let line = truncate(&clean(line), inner.saturating_sub(4));
+    let pad = " ".repeat(inner.saturating_sub(2 + width(&line)));
+    let mut bodies = vec![" ".repeat(inner); berth.height().into()];
+    // After the top border's row.
+    if let Some(body) = bodies.get_mut(1) {
+        *body = format!("  \x1b[38;5;{QUIET}m{line}{OFF}{pad}");
+    }
+    across(berth, &bodies)
+}
+
+/// `bodies` as the rows of `berth`, each sent to its place and with the cells
+/// a box leaves empty at its sides.
+fn across(berth: &Berth, bodies: &[String]) -> io::Result<Vec<Vec<u8>>> {
+    let gap = " ".repeat(INSET.into());
+    let mut out = Vec::with_capacity(bodies.len());
+    for (i, body) in bodies.iter().enumerate() {
+        let mut row = Vec::new();
+        queue!(
+            row,
+            cursor::MoveTo(berth.x, berth.y + i as u16),
+            style::Print(format!("{OFF}{gap}{body}{OFF}{gap}"))
+        )?;
+        out.push(row);
+    }
+    Ok(out)
 }
 
 /// `text` as a box of any number of lines, the caret at its end.
@@ -527,6 +548,7 @@ mod tests {
                 right: vec![HeaderItem::stop("Send")],
             },
             raised: false,
+            quiet: None,
         }
     }
 
@@ -826,6 +848,37 @@ mod tests {
 
     /// The line is between the text and the toolbar, a cell clear of the box at
     /// each end, and the first thing a short column gives up.
+    #[test]
+    fn a_quiet_box_is_one_line_where_its_text_was() {
+        let dock = dock("one\ntwo", 4);
+        let mut d = held(&dock);
+        let berth = berth(&dock, &d, (0, 30), 20, 18).unwrap();
+        let boxed = drawn(&mut d, &dock, None);
+        let row = |line: &str| -> Vec<String> {
+            let rows = super::quiet(line, &berth).unwrap();
+            rows.iter().map(|row| plain(row)).collect()
+        };
+        let rows = row("one");
+        // The same rows and the same cells, so nothing of the box is left.
+        assert_eq!(rows.len(), boxed.len());
+        assert!(rows.iter().all(|row| width(row) == 30), "{rows:?}");
+        let at = |rows: &[String]| rows.iter().position(|row| row.contains("one"));
+        assert_eq!(at(&rows), at(&boxed));
+        let text = &boxed[at(&boxed).unwrap()];
+        let cells = |row: &str| width(&row[..row.find("one").unwrap()]);
+        assert_eq!(cells(&rows[1]), cells(text));
+        assert!(rows
+            .iter()
+            .enumerate()
+            .all(|(i, row)| i == 1 || row.trim().is_empty()));
+
+        // Cut to the column, and what is in it cannot leave its row.
+        let long = row(&"word ".repeat(20));
+        assert!(long.iter().all(|row| width(row) == 30), "{long:?}");
+        assert!(long[1].contains('\u{2026}'));
+        assert!(row("a\x1b[2Jb\nc")[1].trim() == "abc");
+    }
+
     #[test]
     fn a_line_parts_the_text_from_the_toolbar_where_there_is_room() {
         let dock = dock("hello", 4);

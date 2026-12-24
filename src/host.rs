@@ -323,6 +323,15 @@ impl Screen for Host {
         self.active().boxes()
     }
 
+    fn pane_stops(&self) -> Vec<usize> {
+        self.active().pane_stops()
+    }
+
+    fn on_pane_stop(&mut self, sel: usize, stop: usize, action: Action) -> Flow {
+        let flow = self.current().on_pane_stop(sel, stop, action);
+        self.answer_of_tab(flow)
+    }
+
     fn chrome(&self) -> Chrome {
         self.active().chrome()
     }
@@ -642,6 +651,9 @@ mod tests {
             }
             fn boxes(&self) -> bool {
                 true
+            }
+            fn pane_stops(&self) -> Vec<usize> {
+                vec![7]
             }
             fn chrome(&self) -> Chrome {
                 Chrome::Framed

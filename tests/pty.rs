@@ -384,6 +384,10 @@ const CHECKS: &[(&str, Check)] = &[
         a_footer_of_items_is_a_strip_across_the_window,
     ),
     (
+        "an_app_can_have_its_footer_wrap",
+        an_app_can_have_its_footer_wrap,
+    ),
+    (
         "j_past_the_last_row_is_the_box_and_types_nothing",
         j_past_the_last_row_is_the_box_and_types_nothing,
     ),
@@ -2791,6 +2795,32 @@ fn a_footer_of_items_is_a_strip_across_the_window() -> Result<(), String> {
     })
 }
 
+/// An app says what becomes of the framework's keys that do not fit: left out,
+/// or on a line under the footer that the list gives up. The same for a footer
+/// of items and for one of a single string.
+fn an_app_can_have_its_footer_wrap() -> Result<(), String> {
+    for (screen, says) in [("keyed", "3 unread"), ("plain", "answers=")] {
+        let mut t = Term::open(screen, 24, 24)?;
+        t.wait("cut, as it is unasked", |t| t.shows(says))?;
+        if t.shows("ctrl-c") {
+            return Err(format!("  {screen}: a key past the line\n{}", t.grid));
+        }
+        let mut wrapped = Term::open(&format!("{screen}-wraps"), 24, 24)?;
+        wrapped.wait("every key, the last one at the bottom", |t| {
+            t.shows(says) && t.shows("/ filter") && t.footer().ends_with("ctrl-c quit")
+        })?;
+        let rows = |t: &Term| {
+            (0..24)
+                .filter(|&r| t.line(r).contains("row-") || t.line(r).contains("plain-"))
+                .count()
+        };
+        if rows(&wrapped) >= rows(&t) {
+            return Err(format!("  {screen}: no row given up\n{}", wrapped.grid));
+        }
+    }
+    Ok(())
+}
+
 /// A child on a pty, and what its screen would be showing.
 struct Term {
     master: File,
@@ -3195,8 +3225,13 @@ impl std::fmt::Display for Grid {
 
 // ─── The screens ─────────────────────────────────────────────────────────
 
-/// The child: put up the named screen and run it.
+/// The child: put up the named screen and run it. `-wraps` after the name is
+/// an app that wants the framework's keys on lines of their own.
 fn show(which: &str) {
+    let (which, wraps) = match which.strip_suffix("-wraps") {
+        Some(which) => (which, true),
+        None => (which, false),
+    };
     let screen: Box<dyn Screen> = match which {
         "side" => Box::new(Side { mode: 0 }),
         "tabs" => Box::new(Host::new(
@@ -3329,7 +3364,13 @@ fn show(which: &str) {
         )),
         _ => Box::new(Plain::named("plain")),
     };
-    if let Err(e) = tui_core::app::run(screen) {
+    let settings = tui_core::app::Settings {
+        footer_keys: match wraps {
+            true => tui_core::app::FooterKeys::Wrap,
+            false => tui_core::app::FooterKeys::Cut,
+        },
+    };
+    if let Err(e) = tui_core::app::run_with(vec![screen], settings) {
         eprintln!("pty child: {e}");
         std::process::exit(1);
     }

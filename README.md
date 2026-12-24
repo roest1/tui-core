@@ -13,7 +13,7 @@ tui-core = { git = "https://github.com/roest1/tui-core", branch = "main" }
 
 `Cargo.lock` pins the commit. `cargo update -p tui-core` moves it to `main`'s head. Use this same spec everywhere: two crates that pass `tui_core` types to each other must resolve to one copy, and a different `rev` or `tag` counts as a different crate.
 
-A screen implements `tui_core::Screen` and runs with `tui_core::app::run(Box::new(screen))`. `Flow::Push` opens another screen on top, and `q` pops back.
+A screen implements `tui_core::Screen` and runs with `tui_core::app::run(Box::new(screen))`. `Flow::Push` opens another screen on top, and `q` pops back. `tui_core::app::run_with` takes what an app decides for all its screens, such as whether the framework's keys wrap onto lines of their own in the footer or are cut (`app::Settings`).
 
 | Module | What it does |
 | --- | --- |

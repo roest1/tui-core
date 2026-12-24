@@ -22,6 +22,20 @@ const THREE_MIN_LIST: u16 = 40;
 /// Minimum right-pane width in a three-column layout.
 const THREE_MIN_PANE: u16 = 32;
 
+/// What a card takes of its column's width: a border on each side.
+///
+/// Passed to `Columns::of` and `crowded` as `card` on a framed screen, and 0
+/// on a flat one. Every least width here is of what is READ, so a card needs
+/// that and its borders: three of them side by side need six cells more than
+/// three flat columns do, and a window that is short of that shows two.
+pub(crate) const CARD: u16 = 2;
+
+/// The cells between two cards.
+///
+/// One, and it costs a framed screen nothing: it is the cell a flat one draws
+/// its divider in, which `Columns` leaves between two spans either way.
+pub(crate) const GAP: u16 = 1;
+
 /// The left column(s) of one tab: how many levels `<` has collapsed, and the
 /// width its rows have needed. One per tab, so a tab comes back as it was left.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -92,16 +106,17 @@ pub(crate) enum Columns {
     Right,
 }
 
-fn list_pane_divider(cols: u16) -> u16 {
-    let pane_w = ((cols as u32 * 38 / 100) as u16).clamp(THREE_MIN_PANE, 52);
-    cols.saturating_sub(pane_w + 1).max(32)
+fn list_pane_divider(cols: u16, card: u16) -> u16 {
+    let pane_w = ((cols as u32 * 38 / 100) as u16).clamp(THREE_MIN_PANE + card, 52 + card);
+    cols.saturating_sub(pane_w + 1).max(32 + card)
 }
 
 impl Columns {
     /// `left` is the width of the left column when drawn. `collapse` is the
     /// number of left columns collapsed via `<`. `on_left` and `on_right` say
     /// which edge region has the keys, and neither is true on the tab strip or
-    /// middle column.
+    /// middle column. `card` is what a border takes of each column: `CARD` on
+    /// a framed screen, where `left` is still the width the rows need.
     pub fn of(
         split: &Split,
         cols: u16,
@@ -109,7 +124,10 @@ impl Columns {
         collapse: u8,
         on_left: bool,
         on_right: bool,
+        card: u16,
     ) -> Self {
+        // Two columns side by side, each with its borders.
+        let two = LIST_AND_PANE + 2 * card;
         if matches!(split, Split::Full) {
             return Columns::Left;
         }
@@ -118,8 +136,8 @@ impl Columns {
                 return Columns::Right;
             }
             if collapse == 1 {
-                if cols >= LIST_AND_PANE {
-                    return Columns::Both(list_pane_divider(cols));
+                if cols >= two {
+                    return Columns::Both(list_pane_divider(cols, card));
                 }
                 return if on_right {
                     Columns::Right
@@ -127,17 +145,17 @@ impl Columns {
                     Columns::Middle
                 };
             }
-            let side_w = left.min(34);
+            let side_w = left.min(34) + card;
             let rem = cols.saturating_sub(side_w + 1);
-            let pane_w = ((rem as u32 * 38 / 100) as u16).clamp(THREE_MIN_PANE, 48);
-            if rem >= THREE_MIN_LIST + 1 + pane_w {
+            let pane_w = ((rem as u32 * 38 / 100) as u16).clamp(THREE_MIN_PANE + card, 48 + card);
+            if rem >= THREE_MIN_LIST + card + 1 + pane_w {
                 return Columns::Three(side_w, cols.saturating_sub(pane_w + 1));
             }
-            if cols >= LIST_AND_PANE {
+            if cols >= two {
                 return if on_left {
                     Columns::Left
                 } else {
-                    Columns::Both(list_pane_divider(cols))
+                    Columns::Both(list_pane_divider(cols, card))
                 };
             }
             return if on_left {
@@ -151,8 +169,8 @@ impl Columns {
         if collapse > 0 {
             return Columns::Right;
         }
-        if !crowded(split, cols, left) {
-            return Columns::Both(left);
+        if !crowded(split, cols, left, card) {
+            return Columns::Both(left + card);
         }
         // The region with the keys is the one on the screen. From the tab strip
         // it is the LIST, whichever side that is on.
@@ -224,13 +242,14 @@ impl Columns {
     }
 }
 
-/// Whether the window has no room for two columns, one of them `left` wide.
-pub(crate) fn crowded(split: &Split, cols: u16, left: u16) -> bool {
+/// Whether the window has no room for two columns, one of them `left` wide,
+/// when a border takes `card` of each.
+pub(crate) fn crowded(split: &Split, cols: u16, left: u16, card: u16) -> bool {
     match split {
         Split::Full => false,
-        Split::ListPane => cols < LIST_AND_PANE,
-        Split::Sidebar => cols < left + 1 + BESIDE_FILTERS,
-        Split::SidebarListPane => cols < LIST_AND_PANE,
+        Split::ListPane => cols < LIST_AND_PANE + 2 * card,
+        Split::Sidebar => cols < left + card + 1 + BESIDE_FILTERS + card,
+        Split::SidebarListPane => cols < LIST_AND_PANE + 2 * card,
     }
 }
 
@@ -340,6 +359,7 @@ mod tests {
             u8::from(hidden),
             !on_right,
             on_right,
+            0,
         )
     }
 
@@ -351,7 +371,7 @@ mod tests {
         assert_eq!(pane(79, false, false), Columns::Left);
         assert_eq!(pane(79, false, true), Columns::Right);
         assert_eq!(pane(140, true, true), Columns::Right);
-        let side = |on_left| Columns::of(&Split::Sidebar, 80, 30, 0, on_left, !on_left);
+        let side = |on_left| Columns::of(&Split::Sidebar, 80, 30, 0, on_left, !on_left, 0);
         assert_eq!(side(true), Columns::Left);
         assert_eq!(side(false), Columns::Right);
         // On the strip, the list: it is what the tab is about.
@@ -359,7 +379,7 @@ mod tests {
             (Split::ListPane, Columns::Left),
             (Split::Sidebar, Columns::Right),
         ] {
-            assert_eq!(Columns::of(&split, 60, 30, 0, false, false), list);
+            assert_eq!(Columns::of(&split, 60, 30, 0, false, false, 0), list);
         }
     }
 
@@ -367,14 +387,63 @@ mod tests {
     fn three_pane_collapses_in_two_stages() {
         let s = Split::SidebarListPane;
         assert!(matches!(
-            Columns::of(&s, 140, 30, 0, false, false),
+            Columns::of(&s, 140, 30, 0, false, false, 0),
             Columns::Three(30, _)
         ));
         assert!(matches!(
-            Columns::of(&s, 140, 30, 1, false, false),
+            Columns::of(&s, 140, 30, 1, false, false, 0),
             Columns::Both(_)
         ));
-        assert_eq!(Columns::of(&s, 140, 30, 2, false, true), Columns::Right);
+        assert_eq!(Columns::of(&s, 140, 30, 2, false, true, 0), Columns::Right);
+    }
+
+    /// A least width is of what is read, so a card has it inside its borders,
+    /// and the window has to be that much wider before cards stand side by side.
+    #[test]
+    fn cards_need_room_for_their_borders() {
+        let s = Split::SidebarListPane;
+        let of = |cols, card| Columns::of(&s, cols, 24, 0, false, false, card);
+        // Three flat columns from 98 cells, three cards from six more.
+        assert!(matches!(of(98, 0), Columns::Three(24, _)));
+        assert!(matches!(of(97, 0), Columns::Both(_)));
+        assert!(matches!(of(104, CARD), Columns::Three(26, _)));
+        assert!(matches!(of(103, CARD), Columns::Both(_)));
+        // Two from 80, two cards from four more, and under that one.
+        assert!(matches!(of(84, CARD), Columns::Both(_)));
+        assert_eq!(of(83, CARD), Columns::Middle);
+        assert_eq!(of(79, 0), Columns::Middle);
+        // In a window of any width, a card has inside it what a flat column
+        // has at its least.
+        for cols in 84..=300 {
+            let columns = of(cols, CARD);
+            let inside = |span: Option<(u16, u16)>| span.map_or(0, |(x0, x1)| x1 - x0 - CARD);
+            let (list, pane) = (
+                inside(columns.list_span(&s, cols)),
+                inside(columns.pane_span(&s, cols)),
+            );
+            match columns {
+                Columns::Three(..) => {
+                    assert_eq!(inside(columns.sidebar_span(&s, cols)), 24);
+                    assert!(list >= THREE_MIN_LIST && pane >= THREE_MIN_PANE, "{cols}");
+                }
+                _ => assert!(list >= 32 && pane >= THREE_MIN_PANE, "{cols}"),
+            }
+        }
+        // The two-column screens, the same.
+        assert!(!crowded(&Split::ListPane, LIST_AND_PANE, 36, 0));
+        assert!(crowded(&Split::ListPane, LIST_AND_PANE + 3, 36, CARD));
+        assert!(!crowded(&Split::ListPane, LIST_AND_PANE + 4, 36, CARD));
+        assert!(!crowded(&Split::Sidebar, 30 + 1 + BESIDE_FILTERS, 30, 0));
+        assert!(crowded(
+            &Split::Sidebar,
+            30 + 1 + BESIDE_FILTERS + 3,
+            30,
+            CARD
+        ));
+        let both = Columns::of(&Split::Sidebar, 95, 30, 0, true, false, CARD);
+        // The left card is as wide as its rows and its borders.
+        assert_eq!(both, Columns::Both(32));
+        assert_eq!(both.list_span(&Split::Sidebar, 95), Some((33, 95)));
     }
 
     /// As wide as its rows, and never more than two fifths of the window.

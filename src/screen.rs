@@ -276,6 +276,22 @@ pub enum Chrome {
     /// first of the rows under it. Costs every column one row, and is `Flat`
     /// on a screen with no headers.
     Ruled,
+    /// Each column in a card of its own, `╭─╮ │ ╰─╯`, and the card of the
+    /// column with the keys lit.
+    ///
+    /// It takes two cells of every column's width, and a window has to be that
+    /// much wider before two or three stand side by side: three cards need
+    /// 104 cells where three flat columns need 98. `pane` is told the width
+    /// inside the card. `full_label_cells` is not: a framed screen that wraps
+    /// its rows with it passes the window less those two cells.
+    ///
+    /// What is between the cards, and a tab strip over them, is on the footer's
+    /// strip where the screen has one (`Screen::footer_strip`), and on the
+    /// screen's own background where it has not.
+    ///
+    /// The column's header, or for a list without one the title, is the card's
+    /// first row with a line under it: two rows the list does not have.
+    Framed,
 }
 
 /// The line above one column: what the column is showing, and the things that
@@ -638,8 +654,9 @@ pub trait Screen {
         None
     }
     /// Whether `footer_items` are on the darker strip. `false` draws them on
-    /// the screen's own background: for a screen that has boxes of its own,
-    /// where a strip is a second kind of box under the first.
+    /// the screen's own background: for a screen whose columns are cards, where
+    /// a strip is a second kind of box under the first. What is around the cards
+    /// is then on that background too.
     fn footer_strip(&self) -> bool {
         true
     }
@@ -838,7 +855,7 @@ pub trait Screen {
         None
     }
 
-    /// Whether there is a line under the columns' headers. Default: no.
+    /// Whether the columns are drawn flat or each in a card. Default: flat.
     ///
     /// Asked on every frame. A screen that answers differently from one to the
     /// next is drawn again whole.

@@ -317,6 +317,63 @@ pub fn pane_box(png: &[u8], cols: u16, rows: u16) -> Option<(u16, u16)> {
     fit(png_size(png)?, crate::term_info().cell, cols, rows)
 }
 
+/// `rgba`, four bytes a pixel and `width` pixels a row, as a PNG.
+///
+/// Not compressed: it is for pictures of a cell or two that are drawn here
+/// (a box's corner), and a deflate of its own or a crate for one is more than
+/// a few hundred bytes are worth. `rgba` that is not whole rows is cut to the
+/// rows it has.
+pub(crate) fn png(width: u32, rgba: &[u8]) -> Vec<u8> {
+    let row = width as usize * 4;
+    let height = rgba.len().checked_div(row).unwrap_or(0);
+    // Every row after a filter byte that says it is as it stands.
+    let mut raw = Vec::with_capacity(height * (row + 1));
+    for pixels in rgba.chunks_exact(row.max(1)).take(height) {
+        raw.push(0);
+        raw.extend_from_slice(pixels);
+    }
+    // zlib around stored blocks, each at most the 65535 bytes its length holds.
+    let mut data = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = raw.chunks(0xffff).collect();
+    for (n, block) in blocks.iter().enumerate() {
+        let len = block.len() as u16;
+        data.push(u8::from(n + 1 == blocks.len()));
+        data.extend_from_slice(&len.to_le_bytes());
+        data.extend_from_slice(&(!len).to_le_bytes());
+        data.extend_from_slice(block);
+    }
+    if blocks.is_empty() {
+        data.extend_from_slice(&[1, 0, 0, 0xff, 0xff]);
+    }
+    let (a, b) = raw.iter().fold((1u32, 0u32), |(a, b), &byte| {
+        let a = (a + u32::from(byte)) % 65521;
+        (a, (b + a) % 65521)
+    });
+    data.extend_from_slice(&((b << 16) | a).to_be_bytes());
+
+    let crc = |bytes: &[u8]| {
+        !bytes.iter().fold(!0u32, |crc, &byte| {
+            (0..8).fold(crc ^ u32::from(byte), |c, _| {
+                (c >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(c & 1))
+            })
+        })
+    };
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |name: &[u8; 4], body: &[u8]| {
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        let named = [name.as_slice(), body].concat();
+        out.extend_from_slice(&named);
+        out.extend_from_slice(&crc(&named).to_be_bytes());
+    };
+    // Eight bits a channel, color and alpha: type 6.
+    let mut header = [width.to_be_bytes(), (height as u32).to_be_bytes()].concat();
+    header.extend_from_slice(&[8, 6, 0, 0, 0]);
+    chunk(b"IHDR", &header);
+    chunk(b"IDAT", &data);
+    chunk(b"IEND", &[]);
+    out
+}
+
 /// Width and height from a PNG's header, which the format puts first.
 fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     if png.len() < 24 || &png[..8] != b"\x89PNG\r\n\x1a\n" || &png[12..16] != b"IHDR" {
@@ -616,6 +673,26 @@ fn leaving_in(k: &mut Kitty) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picture made here is one any reader of the format takes: its size
+    /// where `png_size` looks, its pixels stored whole, and each chunk's
+    /// checksum the one the format gives (the end chunk's is always this).
+    #[test]
+    fn a_png_made_here_is_well_formed() {
+        let rgba: Vec<u8> = (0..3 * 2 * 4).collect();
+        let made = png(3, &rgba);
+        assert_eq!(png_size(&made), Some((3, 2)));
+        assert!(made.ends_with(b"\0\0\0\0IEND\xae\x42\x60\x82"));
+        // The rows, each after its filter byte, inside one stored block.
+        let stored: Vec<u8> = rgba
+            .chunks(12)
+            .flat_map(|row| [&[0], row].concat())
+            .collect();
+        let from = made.windows(4).position(|w| w == b"IDAT").unwrap() + 4;
+        assert_eq!(&made[from..from + 2], [0x78, 0x01]);
+        assert_eq!(&made[from + 2..from + 7], [1, 26, 0, !26, 0xff]);
+        assert_eq!(&made[from + 7..from + 7 + 26], stored);
+    }
 
     fn text(b: &[u8]) -> String {
         String::from_utf8_lossy(b).into_owned()

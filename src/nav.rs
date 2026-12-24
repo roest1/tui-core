@@ -151,6 +151,10 @@ impl Keymap {
                 (KeyCode::Right, true) => Some(Action::WordRight),
                 (KeyCode::Left, false) => Some(Action::Left),
                 (KeyCode::Right, false) => Some(Action::Right),
+                // A chord is not text: `alt-e` typed an `e`, and whoever has
+                // the field (a dock tells its screen) had no way to mean
+                // anything else by it.
+                (KeyCode::Char(c), false) if alt => Some(Action::Alt(c.to_ascii_lowercase())),
                 (KeyCode::Char(c), false) => Some(Action::Type(c)),
                 (KeyCode::Tab, _) => Some(Action::Complete),
                 (KeyCode::Backspace, _) => Some(Action::Backspace),
@@ -226,6 +230,16 @@ mod tests {
         k.typing(true);
         assert_eq!(k.resolve(key('0')), Some(Action::Type('0')));
         assert_eq!(k.resolve(key('$')), Some(Action::Type('$')));
+    }
+
+    /// `alt-e` in a field is the chord and not the letter.
+    #[test]
+    fn an_alt_chord_is_not_typed() {
+        let mut k = Keymap::default();
+        k.typing(true);
+        let chord = KeyEvent::new(KeyCode::Char('E'), KeyModifiers::ALT);
+        assert_eq!(k.resolve(chord), Some(Action::Alt('e')));
+        assert_eq!(k.resolve(key('e')), Some(Action::Type('e')));
     }
 
     #[test]

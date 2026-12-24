@@ -183,7 +183,9 @@ impl Row {
     /// With it, a `tick` that answers `Changed` or `Retarget` with the rows in
     /// another order is shown as rows passing each other, and a `Retarget`
     /// leaves the list scrolled where it was. Give each row of a list that
-    /// sorts itself its own, and the others none.
+    /// sorts itself its own, and of one over a dock (`Screen::dock`), which
+    /// goes on to a row that comes after its last while the keys are in the
+    /// box. Give the others none.
     pub fn moves_as(mut self, id: u64) -> Self {
         self.id = Some(id);
         self
@@ -321,6 +323,70 @@ impl HeaderItem {
             stop: true,
         }
     }
+}
+
+/// A box to write in, across the bottom of a column: a message under the
+/// conversation it is for.
+///
+/// The text and the caret are the framework's. A screen that kept its own copy
+/// and handed it back each frame would have no way to say where the caret is,
+/// and one of the two copies would be the wrong one after every key.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Dock {
+    /// Which piece of writing this is: a channel's, a thread's. `text` is
+    /// taken when the key is one the box does not hold, and not looked at
+    /// while it stays the same.
+    pub key: u64,
+    /// What the box opens on for `key`: a draft kept from before, or nothing.
+    pub text: String,
+    /// Shown, dim, in an empty box nobody is typing in.
+    pub placeholder: String,
+    /// The most lines of text shown at once. The box is as tall as its text up
+    /// to this, and scrolls past it. 0 is read as 1.
+    pub max_lines: u16,
+    /// What can be done with the text, under it: words to read, and stops that
+    /// `enter` acts on, walked with `h` and `l` like a header's. `j` from the
+    /// last line of the text lands on the LAST stop, so that is the one for
+    /// what is done most.
+    pub tools: Header,
+    /// Fill the box with a tone of the screen's background that is nearer the
+    /// foreground: lighter in a dark theme. It then reads as standing over
+    /// the messages, where a border alone is an outline drawn on them. Its
+    /// line is thicker than a border's and the fill ends at it. Where the
+    /// terminal draws pictures in text the line is pictures, with rounded
+    /// corners; elsewhere it is glyphs, with square ones.
+    pub raised: bool,
+}
+
+/// What happened in a `Dock`, for `Screen::on_dock`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DockEvent {
+    /// The text is now this. Told after every change to it, a `DockEdit`
+    /// included, so a draft can be kept as it is written.
+    Changed(String),
+    /// `enter` on a stop of `Dock::tools`, by its number as `HeaderItem::stop`
+    /// counts them. Doing what the text is for is one of these and has no key
+    /// of its own. The box keeps the text until told otherwise
+    /// (`DockEdit::Replace`), since only the screen knows whether it went.
+    Tool(usize),
+    /// A key pressed in the box while nobody is typing, that the box has no
+    /// use for. Answered with `Flow::Continue` it goes on to the column's own
+    /// handler, so a key that works everywhere needs no arm.
+    ///
+    /// Also an `alt` chord pressed while typing, the one kind of key that is
+    /// not text there. That one goes no further than this, whatever is
+    /// answered: the column's handler acts on the row under the cursor, which
+    /// is not what somebody writing is looking at.
+    Key(Action),
+}
+
+/// A change to a `Dock`'s text that is the screen's doing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DockEdit {
+    /// Put this in at the caret, which only the box knows the place of.
+    Insert(String),
+    /// Have this and nothing else, the caret after it. Empty, after a send.
+    Replace(String),
 }
 
 /// The right-hand pane. An image is a first-class member because the font
@@ -672,6 +738,29 @@ pub trait Screen {
     /// everywhere needs no arm here.
     fn on_header(&mut self, _column: Column, _stop: usize, _action: Action) -> Flow {
         Flow::Continue
+    }
+
+    /// The box under `column`, asked on every frame for `Column::List` and
+    /// `Column::Pane`. Default: none.
+    ///
+    /// `j` past the column's last row goes into it, and nothing is typed yet:
+    /// `h j k l` move the caret, and at the text's edges leave it, up to the
+    /// column and down to `Dock::tools`. `i` or `enter` starts typing, where
+    /// `enter` is a new line; `esc` stops. The rows above end where it begins.
+    fn dock(&self, _column: Column) -> Option<Dock> {
+        None
+    }
+
+    /// Told what happened in `column`'s dock.
+    fn on_dock(&mut self, _column: Column, _event: DockEvent) -> Flow {
+        Flow::Continue
+    }
+
+    /// A change the screen wants made to the text of `column`'s dock: an emoji
+    /// picked somewhere else, or nothing left after a send. Asked on every
+    /// frame, so answer once and then `None`. Default: none.
+    fn dock_edit(&mut self, _column: Column) -> Option<DockEdit> {
+        None
     }
 
     /// The answer to a `Flow::Ask`, or `None` if it was abandoned.

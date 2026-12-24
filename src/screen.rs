@@ -492,6 +492,32 @@ pub enum Flow {
         /// Optional character limit shown as a live counter (`n/max`).
         max_len: Option<usize>,
     },
+    /// Ask which of a few things is meant, in a menu beside what was pressed:
+    /// under a header's stop or a row, over a dock's. `Screen::chosen` is told.
+    ///
+    /// For a choice that is read at a glance, such as which workspace. A list
+    /// long enough to be searched is a screen to `Push`, which has `/`. While
+    /// it is open it has every key: `j` and `k` move, `enter` picks, and `esc`
+    /// or `k` from the first item closes it.
+    Menu {
+        /// One line each, colors kept.
+        items: Vec<String>,
+        /// The item the cursor starts on.
+        at: usize,
+    },
+    /// Ask which of many small things is meant, in a window over the middle of
+    /// the screen with the things side by side. `Screen::chosen` is told, and
+    /// `Screen::tile` says what each looks like.
+    ///
+    /// For what is told apart by sight and there are too many of for a menu,
+    /// such as emoji. `h j k l` move, `/` finds by name, `enter` picks, and
+    /// `esc` closes it.
+    Grid {
+        title: String,
+        /// What each item is called, with a space between names where it has
+        /// several. The first is the one shown, and it is found by any.
+        names: Vec<String>,
+    },
     /// Open an interactive program (e.g. `nvim` or `oil.nvim`) on its own PTY
     /// inside a centered, bordered modal overlay, then read `result_path` when
     /// it exits cleanly and deliver the text to `Screen::answered`.
@@ -770,6 +796,20 @@ pub trait Screen {
     /// keeps a field saying which, the same way a pending confirm does.
     fn answered(&mut self, _text: Option<String>) -> Flow {
         Flow::Continue
+    }
+
+    /// The item picked from a `Flow::Menu` or a `Flow::Grid`, counted from 0, or `None` if it was
+    /// closed without one. As for `answered`, the screen remembers what the
+    /// menu was of.
+    fn chosen(&mut self, _item: Option<usize>) -> Flow {
+        Flow::Continue
+    }
+
+    /// What item `item` of the open `Flow::Grid` looks like, in at most two
+    /// cells. Asked on every frame for the items in sight and no others, so a
+    /// picture that has to be fetched can be fetched when it is first asked for.
+    fn tile(&self, _item: usize) -> String {
+        String::new()
     }
 
     /// Which row to open on. Default: the first.

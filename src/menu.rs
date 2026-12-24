@@ -1,0 +1,287 @@
+//! Which of a few things is meant, asked beside what was pressed?
+//!
+//! `Flow::Menu` opens it. A screen pushed over the whole window is a place to
+//! go and look for something; this is for a choice small enough to be read at
+//! a glance, where losing sight of what it is about would be the larger cost.
+
+use std::io::{self, Write};
+
+use crossterm::{cursor, queue, style};
+
+use crate::dock::Look;
+use crate::edge::{Edge, OFF};
+use crate::grid::Grid;
+use crate::nav::Action;
+use crate::screen::FooterItem;
+use crate::width::{clean, truncate, width};
+
+/// The cells of a row before an item's text: the space a bracket is in, and
+/// one on each side of it. As many are after it.
+const PAD: u16 = 3;
+
+/// What is open over the screen, with every key until it is closed.
+/// `Screen::chosen` is told what came of it.
+pub(crate) enum Popup {
+    Menu(Menu),
+    Grid(Grid),
+}
+
+impl Popup {
+    pub fn pressed(&mut self, action: Action) -> Pressed {
+        match self {
+            Popup::Menu(menu) => menu.pressed(action),
+            Popup::Grid(grid) => grid.pressed(action),
+        }
+    }
+
+    /// Whether letters are text and not keys.
+    pub fn typing(&self) -> bool {
+        matches!(self, Popup::Grid(grid) if grid.typing())
+    }
+
+    /// Where it goes: a menu by its `door`, a grid in the middle.
+    pub fn place(&mut self, door: Option<Door>, cols: u16, floor: u16) -> Option<Spot> {
+        match self {
+            Popup::Menu(menu) => menu.place(door?, cols, floor),
+            Popup::Grid(grid) => grid.place(cols, floor),
+        }
+    }
+
+    /// What the keys do meanwhile, whatever region it is over.
+    pub fn keys(&self) -> Vec<FooterItem> {
+        let key = FooterItem::new;
+        match self {
+            Popup::Menu(_) => vec![
+                key("j/k", "move"),
+                key("enter", "pick"),
+                key("esc", "close"),
+            ],
+            Popup::Grid(grid) if grid.typing() => {
+                vec![key("enter", "to the tiles"), key("esc", "clear")]
+            }
+            Popup::Grid(_) => vec![
+                key("hjkl", "move"),
+                key("/", "filter"),
+                key("enter", "pick"),
+                key("esc", "close"),
+            ],
+        }
+    }
+}
+
+/// The choices, and the one the cursor is on.
+pub(crate) struct Menu {
+    items: Vec<String>,
+    sel: usize,
+}
+
+/// What a key did in a popup.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Pressed {
+    /// The cursor moved, or the key is not one it has.
+    Stayed,
+    /// Closed, with the item picked or with none.
+    Done(Option<usize>),
+}
+
+impl Menu {
+    /// With the cursor on item `at`, or the last when there are fewer. `None`
+    /// with no items: a menu with nothing in it cannot be answered.
+    pub fn new(items: Vec<String>, at: usize) -> Option<Self> {
+        let sel = at.min(items.len().checked_sub(1)?);
+        let items = items.iter().map(|item| clean(item).into_owned()).collect();
+        Some(Self { items, sel })
+    }
+
+    pub fn pressed(&mut self, action: Action) -> Pressed {
+        let last = self.items.len() - 1;
+        match action {
+            Action::Activate => return Pressed::Done(Some(self.sel)),
+            // The edge is the door, as it is for a list: what is above the
+            // first item is what the menu was opened from.
+            Action::Up if self.sel == 0 => return Pressed::Done(None),
+            Action::Cancel | Action::Back => return Pressed::Done(None),
+            Action::Up => self.sel -= 1,
+            Action::Down => self.sel = (self.sel + 1).min(last),
+            Action::Top => self.sel = 0,
+            Action::Bottom => self.sel = last,
+            _ => {}
+        }
+        Pressed::Stayed
+    }
+
+    /// Where it goes: under `door`, or over it where there is more room, and
+    /// never past the edges of a window `cols` wide whose rows end above
+    /// `floor`. `None` when not one item fits.
+    pub fn place(&self, door: Door, cols: u16, floor: u16) -> Option<Spot> {
+        let widest = self.items.iter().map(|item| width(item)).max()?;
+        let wanted = u16::try_from(widest).unwrap_or(u16::MAX);
+        let w = wanted.saturating_add(2 * PAD + 2).min(cols);
+        // Two cells of edge, and a cell to write in between the brackets.
+        if w < 2 * PAD + 3 {
+            return None;
+        }
+        let tall = u16::try_from(self.items.len())
+            .unwrap_or(u16::MAX)
+            .saturating_add(2);
+        let (under, over) = (floor.saturating_sub(door.under), door.over);
+        let (y, h) = if tall <= under || under >= over {
+            (door.under, tall.min(under))
+        } else {
+            let h = tall.min(over);
+            (over - h, h)
+        };
+        // Its text starts where that of what it was opened from does.
+        let x = door.x.saturating_sub(PAD + 1).min(cols - w);
+        (h > 2).then_some(Spot { x, y, w, h })
+    }
+
+    /// Drawn at `at`, over whatever is there. More items than it has rows are
+    /// scrolled to the cursor.
+    pub fn draw(&self, out: &mut impl Write, at: Spot, look: &Look) -> io::Result<()> {
+        let edge = Edge::new(usize::from(at.w - 2), true, look);
+        let (rows, room) = (usize::from(at.h - 2), at.w - 2 - 2 * PAD);
+        let top = (self.sel + 1).saturating_sub(rows);
+        let mut lines = vec![edge.top()];
+        for (i, item) in self.items.iter().enumerate().skip(top).take(rows) {
+            let text = truncate(item, room.into());
+            let after = " ".repeat(usize::from(room) - width(&text));
+            lines.push(edge.row(match i == self.sel {
+                true => {
+                    let bracket = format!("\x1b[0;38;5;{}m", look.lit);
+                    format!(" {bracket}[{OFF} \x1b[1;38;5;255m{text}{OFF} {bracket}]{OFF}{after} ")
+                }
+                false => format!("{OFF}   {text}{OFF}{after}   "),
+            }));
+        }
+        lines.push(edge.bottom());
+        for (y, line) in (at.y..).zip(lines) {
+            out.write_all(&crate::image::before_line(&line))?;
+            queue!(
+                out,
+                cursor::MoveTo(at.x, y),
+                style::Print(line),
+                style::Print(OFF)
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// What a menu was opened from: the first cell of its text, the first row
+/// under it, and the row it begins on, which a menu over it ends above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Door {
+    pub x: u16,
+    pub under: u16,
+    pub over: u16,
+}
+
+/// The cells a popup covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Spot {
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+}
+
+impl Spot {
+    /// Whether it covers any of the `w` cells from `x` on row `y`.
+    pub fn covers(&self, x: u16, y: u16, w: u16) -> bool {
+        (self.y..self.y + self.h).contains(&y) && x < self.x + self.w && self.x < x + w
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn menu(items: &[&str], at: usize) -> Menu {
+        let items = items.iter().map(|item| item.to_string()).collect();
+        Menu::new(items, at).expect("a menu with items")
+    }
+
+    #[test]
+    fn it_is_walked_and_left_by_its_top_edge() {
+        let mut m = menu(&["Acme", "Globex", "Initech"], 9);
+        assert_eq!(m.sel, 2, "past the end is the last");
+        assert_eq!(m.pressed(Action::Down), Pressed::Stayed);
+        assert_eq!(m.sel, 2);
+        assert_eq!(m.pressed(Action::Up), Pressed::Stayed);
+        assert_eq!(m.pressed(Action::Activate), Pressed::Done(Some(1)));
+        m.pressed(Action::Top);
+        assert_eq!(m.pressed(Action::Up), Pressed::Done(None));
+        assert_eq!(m.pressed(Action::Cancel), Pressed::Done(None));
+        // Not its own, and not passed on to act on a row under it.
+        assert_eq!(m.pressed(Action::Key('d')), Pressed::Stayed);
+        assert!(Menu::new(Vec::new(), 0).is_none());
+    }
+
+    #[test]
+    fn it_opens_under_its_door_or_over_it_and_stays_in_the_window() {
+        let m = menu(&["Acme", "Globex", "Initech"], 0);
+        let header = Door {
+            x: 10,
+            under: 2,
+            over: 0,
+        };
+        // "Initech" is 7 cells, with 3 on each side and the two edges.
+        let at = m.place(header, 80, 23).unwrap();
+        assert_eq!((at.x, at.y, at.w, at.h), (6, 2, 15, 5));
+        // Near the right edge it moves left, near the left it starts there.
+        assert_eq!(m.place(Door { x: 78, ..header }, 80, 23).unwrap().x, 65);
+        assert_eq!(m.place(Door { x: 3, ..header }, 80, 23).unwrap().x, 0);
+        // A box at the bottom has its room above it.
+        let tool = Door {
+            x: 10,
+            under: 22,
+            over: 18,
+        };
+        let at = m.place(tool, 80, 23).unwrap();
+        assert_eq!((at.y, at.h), (13, 5));
+        // Short of rows it shows fewer, and with none it is not drawn.
+        assert_eq!(m.place(header, 80, 6).unwrap().h, 4);
+        assert!(m.place(header, 80, 4).is_none());
+        assert!(m.place(header, 8, 23).is_none());
+    }
+
+    #[test]
+    fn it_covers_what_it_is_drawn_over() {
+        let at = Spot {
+            x: 6,
+            y: 2,
+            w: 15,
+            h: 5,
+        };
+        assert!(at.covers(5, 2, 2) && at.covers(20, 6, 1));
+        assert!(!at.covers(4, 2, 2) && !at.covers(21, 2, 9) && !at.covers(6, 7, 1));
+    }
+
+    #[test]
+    fn more_than_it_has_rows_for_scroll_to_the_cursor() {
+        let look = Look {
+            at: None,
+            lit: 211,
+            dim: 240,
+            surface: String::new(),
+            faint: String::new(),
+            corners: None,
+        };
+        let m = menu(&["one", "two", "three", "four"], 2);
+        let at = Spot {
+            x: 0,
+            y: 0,
+            w: 13,
+            h: 4,
+        };
+        let mut out = Vec::new();
+        m.draw(&mut out, at, &look).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(!out.contains("one") && !out.contains("four"));
+        assert!(out.contains("two") && out.contains("three"));
+        // The brackets hug the one the cursor is on.
+        let text = clean(&out);
+        assert_eq!(text.matches('[').count(), 1 + text.matches("\x1b[").count());
+    }
+}

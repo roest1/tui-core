@@ -1,10 +1,10 @@
 //! What is a box's edge drawn with, and where does the surface inside it end?
 //!
-//! A raised dock is a line around a surface that is lighter than the screen. A
-//! cell has two colors and such a line needs three, so the line is pictures
-//! where the terminal has them and glyphs on the edges of cells where it does
-//! not. A `pill` is the same problem in one row: a rounded button is the button
-//! and what is behind it.
+//! The dock and the menu are the same kind of box: a line around a surface
+//! that is lighter than the screen. A cell has two colors and such a line
+//! needs three, so the line is pictures where the terminal has them and
+//! glyphs on the edges of cells where it does not. A `pill` is the same
+//! problem in one row: a rounded button is the button and what is behind it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -57,7 +57,8 @@ impl<'a> Edge<'a> {
         }
     }
 
-    fn on_surface(&self, cells: String) -> String {
+    /// `cells` over the surface, for what is drawn inside the box by itself.
+    pub fn on_surface(&self, cells: String) -> String {
         if self.surface.is_empty() {
             return cells;
         }

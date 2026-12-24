@@ -36,6 +36,8 @@ use crate::command::Bar;
 use crate::dock::{At, Berth, Docked, Look, Tool, Typed, Walked};
 use crate::filter::Place;
 use crate::glide::{Glide, Lift, Places};
+use crate::grid::Grid;
+use crate::menu::{Door, Menu, Popup, Pressed, Spot};
 use crate::nav::{Action, Keymap};
 use crate::pty_modal::PtyModal;
 use crate::reticle::Reticle;
@@ -135,6 +137,8 @@ struct Frame {
     edit: Option<Edit>,
     /// The centered bordered text editor modal, when one has the keyboard.
     textbox: Option<TextBox>,
+    /// The menu or the grid over the screen, when one has the keyboard.
+    popup: Option<Popup>,
     /// An embedded PTY modal (e.g. real `nvim`) over the TUI, when open.
     pty_modal: Option<PtyModal>,
     /// False until the screen has been asked where to open. A screen seeded
@@ -177,6 +181,7 @@ impl Frame {
             folded: HashMap::new(),
             edit: None,
             textbox: None,
+            popup: None,
             pty_modal: None,
             opened: false,
             tab: None,
@@ -648,6 +653,21 @@ fn apply(
         } => {
             frame.textbox = Some(TextBox::new(title, initial, multiline, masked, max_len));
         }
+        Flow::Menu { items, at } => match Menu::new(items, at) {
+            Some(menu) => frame.popup = Some(Popup::Menu(menu)),
+            // Nothing to pick from is nothing picked.
+            None => {
+                let follow = frame.screen.chosen(None);
+                return apply(follow, frame, rows, term, out);
+            }
+        },
+        Flow::Grid { title, names } => match Grid::new(&title, names) {
+            Some(grid) => frame.popup = Some(Popup::Grid(grid)),
+            None => {
+                let follow = frame.screen.chosen(None);
+                return apply(follow, frame, rows, term, out);
+            }
+        },
         Flow::EditPty {
             title,
             argv,
@@ -712,6 +732,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
     let mut drawn_as: Option<Columns> = None;
     // And whether there was a line under the headers.
     let mut drawn_look: Option<Chrome> = None;
+    // Where a popup was last drawn: what was under it has to be drawn again.
+    let mut popup_drawn: Option<Spot> = None;
     // What each row of a list was last drawn as.
     let mut painted = Painted::new();
     // The command behind the screen, and how the bottom of the window was
@@ -986,9 +1008,10 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 };
                 // A screen that names its keys one by one has few words for
                 // each, and the framework's beside them are as short.
-                let own = match styled.is_some() {
-                    true => brief_keys(frame.focus, columns.left(), at),
-                    false => region_keys(frame.focus, columns.left(), at),
+                let own = match (&frame.popup, styled.is_some()) {
+                    (Some(popup), _) => Some(popup.keys()),
+                    (None, true) => brief_keys(frame.focus, columns.left(), at),
+                    (None, false) => region_keys(frame.focus, columns.left(), at),
                 };
                 // The pane is not on the screen to be seen, so it has to be
                 // said that there is one.
@@ -1058,7 +1081,9 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         };
         bar.show(frame.screen.command());
         let writing = matches!(frame.focus, Focus::Dock(_, At::Typing));
-        let own_keys = if frame.edit.is_some() || writing {
+        let own_keys = if frame.popup.is_some() {
+            framework_keys(false, None, None, 1)
+        } else if frame.edit.is_some() || writing {
             Vec::new()
         } else {
             framework_keys(frame.filter.is_empty(), bar.key(), resize, depth)
@@ -1250,6 +1275,78 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             }
         }
 
+        // What a menu opens beside: whatever has the keys.
+        let door = || {
+            let row_door = |s: Rect, line: usize| {
+                let y = s.y + u16::try_from(line).unwrap_or(0).min(s.h);
+                Door {
+                    x: s.x + MARGIN,
+                    under: y + 1,
+                    over: y,
+                }
+            };
+            Some(match frame.focus {
+                Focus::Header(column) => {
+                    let items = &placed[column as usize];
+                    let on = items.iter().find(|p| p.stop == Some(frame.stop))?;
+                    Door {
+                        x: on.x,
+                        under: geo.header_h,
+                        over: geo.head?,
+                    }
+                }
+                // Over the whole box: what is being written stays in view.
+                Focus::Dock(column, at) => {
+                    let i = column as usize;
+                    let berth = berths[i]?;
+                    let stop = frame.docks[i].as_ref().map(|docked| docked.stop);
+                    let on = tools[i]
+                        .iter()
+                        .find(|tool| at == At::Tools && tool.stop.is_some() && tool.stop == stop);
+                    Door {
+                        x: on.map_or(berth.x + MARGIN, |tool| tool.x),
+                        under: berth.y + berth.height(),
+                        over: berth.y,
+                    }
+                }
+                Focus::Sidebar => {
+                    row_door(side_seat?, frame.side_sel.saturating_sub(frame.side_top))
+                }
+                // A block taller than the window is scrolled with the cursor on a
+                // row over the top of it.
+                Focus::List => row_door(list_seat?, frame.sel.saturating_sub(frame.top)),
+                Focus::Pane => row_door(pane_seat?, 0),
+                Focus::Tabs => Door {
+                    x: MARGIN,
+                    under: geo.header_h,
+                    over: 0,
+                },
+            })
+        };
+        let door = matches!(frame.popup, Some(Popup::Menu(_)))
+            .then(door)
+            .flatten();
+        let floor = screen_rows.saturating_sub(under.height);
+        let popup_at = frame
+            .popup
+            .as_mut()
+            .and_then(|popup| popup.place(door, cols, floor));
+        // A window too small to show it cannot be asking.
+        if frame.popup.is_some() && popup_at.is_none() {
+            frame.popup = None;
+            told = Some(frame.screen.chosen(None));
+        }
+        if popup_drawn != popup_at {
+            popup_drawn = popup_at;
+            pane_dirty = true;
+        }
+        // What is drawn over the pane, where a picture in it would be over that.
+        let pane_covered = boxed
+            || pane_seat.zip(popup_at).is_some_and(|(s, popup)| {
+                let Rect { x, y, w, h } = s;
+                (y..y + h).any(|row| popup.covers(x, row, w))
+            });
+
         if pane_dirty {
             let ph = pane_seat.map_or(0, |s| {
                 above(berths[Column::Pane as usize].as_ref(), s.y, s.h)
@@ -1265,7 +1362,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             // text box: its pictures would go over the box, and a canvas that
             // was never there is drawn whole once the box has closed.
             let region = pane_seat
-                .zip(pane.as_ref().filter(|_| !boxed))
+                .zip(pane.as_ref().filter(|_| !pane_covered))
                 .and_then(|(s, pane)| {
                     frame.screen.canvas()?;
                     let top = u16::try_from(pane.lines.len()).ok()?;
@@ -1307,7 +1404,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 frame.pane_top = pane_room;
             }
             if let (Some(s), Some(mut pane)) = (pane_seat, pane) {
-                if boxed {
+                if pane_covered {
                     pane.image = None;
                 }
                 draw_pane(
@@ -1350,6 +1447,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                     lifts: &[],
                     marks: frame.side_reticle.row(),
                     pictures: !boxed,
+                    popup: popup_at,
                     stepping: false,
                 },
                 y,
@@ -1391,6 +1489,7 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                         at => at,
                     },
                     pictures: !boxed,
+                    popup: popup_at,
                     stepping,
                 },
                 y,
@@ -1419,8 +1518,12 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 send(&mut buf, &mut painted, (berth.x, berth.y + n as u16), line)?;
             }
         }
-        let typing =
-            frame.edit.is_some() || boxed || matches!(frame.focus, Focus::Dock(_, At::Typing));
+        let typing = match &frame.popup {
+            Some(popup) => popup.typing(),
+            None => {
+                frame.edit.is_some() || boxed || matches!(frame.focus, Focus::Dock(_, At::Typing))
+            }
+        };
         match &shown {
             Shown::Text(foot, own_keys) => draw_footer(
                 &mut buf,
@@ -1442,6 +1545,15 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
         bar.draw(&mut buf, cols, screen_rows, under.down)?;
         if let Some(at) = canvas_at.filter(|_| !paints.is_empty()) {
             crate::canvas::draw(&mut buf, &paints, at)?;
+        }
+        if let (Some(popup), Some(at)) = (&frame.popup, popup_at) {
+            let look = look_of(None, true);
+            match popup {
+                Popup::Menu(menu) => menu.draw(&mut buf, at, &look)?,
+                Popup::Grid(grid) => {
+                    grid.draw(&mut buf, at, &look, &|item| frame.screen.tile(item))?;
+                }
+            }
         }
         if let Some(tb) = frame.textbox.as_mut() {
             tb.draw(&mut buf, cols, screen_rows)?;
@@ -1570,14 +1682,18 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 }
                 None
             }
-            Some(Event::Paste(text)) if frame.edit.is_some() => {
+            Some(Event::Paste(text))
+                if frame.edit.is_some() || frame.popup.as_ref().is_some_and(Popup::typing) =>
+            {
                 let line = text.split(['\r', '\n']).next().unwrap_or_default();
                 pasted.extend(line.chars().filter(|c| !c.is_control()).take(PASTE_MAX));
                 pasted.pop_front().map(Action::Type)
             }
             // Into a dock that is being typed in, whole: its line breaks are
             // lines there.
-            Some(Event::Paste(text)) if matches!(frame.focus, Focus::Dock(_, At::Typing)) => {
+            Some(Event::Paste(text))
+                if frame.popup.is_none() && matches!(frame.focus, Focus::Dock(_, At::Typing)) =>
+            {
                 if let Focus::Dock(column, _) = frame.focus {
                     if let Some(docked) = frame.docks[column as usize].as_mut() {
                         told = Some(frame.screen.on_dock(column, docked.paste(&text)));
@@ -1601,8 +1717,18 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
             // been missed.
             let was = (frame.focus, frame.pane_top, frame.stop);
 
+            if let Some(popup) = frame.popup.as_mut() {
+                match popup.pressed(action) {
+                    Pressed::Stayed if action == Action::Quit => return Ok(()),
+                    Pressed::Stayed => {}
+                    Pressed::Done(item) => {
+                        frame.popup = None;
+                        let flow = frame.screen.chosen(item);
+                        outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                    }
+                }
             // Centered bordered textbox modal owns all keystrokes until saved or cancelled.
-            if let Some(tb) = frame.textbox.as_mut() {
+            } else if let Some(tb) = frame.textbox.as_mut() {
                 let mut done: Option<Option<String>> = None;
                 let inner_w = TextBox::inner_width(cols);
                 match action {
@@ -2850,6 +2976,8 @@ struct View<'a> {
     reticle: Option<&'a Reticle>,
     /// False under a text box, which a picture would be drawn over.
     pictures: bool,
+    /// The cells a popup covers, where a picture would be over it too.
+    popup: Option<Spot>,
     /// How the row at each position is drawn, when some are changing places.
     lifts: &'a [Option<Lift>],
     /// The position the brackets are on.
@@ -2892,6 +3020,7 @@ fn draw_rows(
         sel,
         reticle,
         pictures,
+        popup,
         lifts,
         marks,
         stepping,
@@ -3002,10 +3131,11 @@ fn draw_rows(
             .filter(|_| pictures && avail > marker_w + crate::image::ROW_CELLS + 4);
         let label = match pic {
             Some(png) => {
-                want.push(crate::image::Want {
-                    at: (indent + marker_w, y),
-                    png,
-                });
+                // The label keeps its place either way.
+                let x = indent + marker_w;
+                if !popup.is_some_and(|popup| popup.covers(x, y, crate::image::ROW_CELLS)) {
+                    want.push(crate::image::Want { at: (x, y), png });
+                }
                 format!(
                     "{marker}{}{}",
                     " ".repeat(crate::image::ROW_CELLS as usize + 1),
@@ -4173,6 +4303,7 @@ mod tests {
                 sel: 1,
                 reticle: None,
                 pictures: false,
+                popup: None,
                 lifts: &[],
                 marks: 0,
                 stepping: false,
@@ -4210,6 +4341,7 @@ mod tests {
                 sel: 0,
                 reticle: None,
                 pictures: false,
+                popup: None,
                 lifts: &[],
                 marks: 0,
                 stepping: false,
@@ -4788,6 +4920,7 @@ mod tests {
                 sel,
                 reticle: keys.then_some(&reticle),
                 pictures: false,
+                popup: None,
                 lifts: &[],
                 marks: 4,
                 stepping,

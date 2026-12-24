@@ -793,6 +793,23 @@ pub trait Screen {
         Flow::Continue
     }
 
+    /// The lines of the last `pane` the cursor can be on, counted from 0, top
+    /// to bottom. None, the default, is a pane that is only read.
+    ///
+    /// With some, `j` and `k` in the pane go from one to the next, and scroll
+    /// only past the first and the last. The brackets go two cells out from the
+    /// line's text, so it starts with at least two spaces. A pane with a canvas
+    /// or a picture has none: their lines are not where these are counted.
+    fn pane_stops(&self) -> Vec<usize> {
+        Vec::new()
+    }
+
+    /// A key on one of `pane_stops`, by its place among them. `sel` is the row
+    /// the pane is about. `Flow::Continue` hands the key to `on_pane`.
+    fn on_pane_stop(&mut self, _sel: usize, _stop: usize, _action: Action) -> Flow {
+        Flow::Continue
+    }
+
     /// The line above `column`, in place of the title above all of them.
     ///
     /// Asked for every column on every frame. If any answers, each column has

@@ -81,6 +81,14 @@ type Check = fn() -> Result<(), String>;
 
 const CHECKS: &[(&str, Check)] = &[
     (
+        "a_line_of_the_pane_can_be_picked",
+        a_line_of_the_pane_can_be_picked,
+    ),
+    (
+        "a_stop_out_of_view_is_scrolled_to",
+        a_stop_out_of_view_is_scrolled_to,
+    ),
+    (
         "boxes_are_walked_as_they_stand",
         boxes_are_walked_as_they_stand,
     ),
@@ -1595,6 +1603,33 @@ fn a_filter_leaves_the_cards_it_finds() -> Result<(), String> {
     })?;
     t.send("\x1b")?;
     t.wait("all of them", |t| t.grid.to_string().contains("cove"))
+}
+
+fn a_line_of_the_pane_can_be_picked() -> Result<(), String> {
+    let mut t = Term::open("boxes", 40, 140)?;
+    t.wait("the first card", |t| held(t).as_deref() == Some("ada"))?;
+    walk(
+        &mut t,
+        &[("$", "open"), ("j", "stop"), ("k", "open"), ("j", "stop")],
+    )?;
+    t.send("\r")?;
+    t.wait("the second is done, to the card it is about", |t| {
+        held(t).as_deref() == Some("stop")
+    })?;
+    walk(&mut t, &[("h", "ada")])?;
+    t.wait("said in the footer", |t| {
+        t.grid.to_string().contains("did 1 to row 1")
+    })?;
+    // The next time in is a new question, and starts at the first.
+    walk(&mut t, &[("$", "open")])
+}
+
+fn a_stop_out_of_view_is_scrolled_to() -> Result<(), String> {
+    let mut t = Term::open("boxes", 14, 140)?;
+    t.wait("the pane from its top", |t| {
+        held(t).as_deref() == Some("ada") && t.grid.to_string().contains("fact 0")
+    })?;
+    walk(&mut t, &[("$", "open"), ("j", "stop")])
 }
 
 fn boxes_have_no_card_around_them() -> Result<(), String> {
@@ -3380,7 +3415,7 @@ fn show(which: &str) {
             asks: false,
         }),
         "three" => Box::new(ThreePane::new()),
-        "boxes" => Box::new(Boxes),
+        "boxes" => Box::new(Boxes::default()),
         "headed" => Box::new(Headed::default()),
         "headed-history" => Box::new(Headed {
             history: Some(0),
@@ -4420,7 +4455,11 @@ impl Screen for Portrait {
 }
 
 /// Two boxes of cards, four in the first, between a sidebar and a pane.
-struct Boxes;
+#[derive(Default)]
+struct Boxes {
+    /// The last thing picked in the pane.
+    did: Option<String>,
+}
 
 impl Screen for Boxes {
     fn title(&self) -> String {
@@ -4476,13 +4515,26 @@ impl Screen for Boxes {
         1
     }
     fn footer(&self) -> String {
-        "enter opens it".into()
+        match &self.did {
+            Some(did) => did.clone(),
+            None => "enter opens it".into(),
+        }
     }
     fn pane(&mut self, sel: usize, _: u16, _: u16) -> Pane {
-        Pane {
-            image: None,
-            lines: vec![format!("about row {sel}")],
+        let mut lines = vec![format!("about row {sel}")];
+        lines.extend((0..20).map(|i| format!("fact {i}")));
+        lines.extend(["   open".into(), "   stop".into()]);
+        Pane { image: None, lines }
+    }
+    fn pane_stops(&self) -> Vec<usize> {
+        vec![21, 22]
+    }
+    fn on_pane_stop(&mut self, sel: usize, stop: usize, action: Action) -> Flow {
+        if action != Action::Activate {
+            return Flow::Continue;
         }
+        self.did = Some(format!("did {stop} to row {sel}"));
+        Flow::Dirty
     }
     fn on_action(&mut self, _: Action, _: usize) -> Flow {
         Flow::Continue

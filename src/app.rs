@@ -145,6 +145,8 @@ struct Frame {
     /// First pane line drawn, for when the pane has focus and more lines than
     /// fit.
     pane_top: usize,
+    /// Which of `Screen::pane_stops` the brackets are on.
+    pane_stop: usize,
     /// The sidebar's own cursor, for `Split::Sidebar`. Separate because the
     /// two lists are navigated separately and crossing between them must not
     /// move the cursor you are coming back to.
@@ -210,6 +212,7 @@ impl Frame {
             reticle: Reticle::new(0),
             focus: Focus::List,
             pane_top: 0,
+            pane_stop: 0,
             side_sel: 0,
             side_top: 0,
             side_row_id: None,
@@ -1012,6 +1015,13 @@ fn event_loop(
                 canvas_place = canvas.place();
             }
         }
+        // Where the cursor can be in the pane as it was last drawn, which is
+        // the pane the next key is about.
+        let pane_stops = match paned && canvas_at.is_none() {
+            true => frame.screen.pane_stops(),
+            false => Vec::new(),
+        };
+        frame.pane_stop = frame.pane_stop.min(pane_stops.len().saturating_sub(1));
         // Each region says what ITS keys do. The screen only speaks for the
         // list, because that is the only region whose contents it owns -- and a
         // footer that still advertised `enter runs it` while the keys were
@@ -1058,6 +1068,9 @@ fn event_loop(
                 // each, and the framework's beside them are as short.
                 let own = match (&frame.popup, styled.is_some()) {
                     (Some(popup), _) => Some(popup.keys()),
+                    (None, short) if frame.focus == Focus::Pane && !pane_stops.is_empty() => {
+                        Some(stop_keys(short))
+                    }
                     (None, true) => brief_keys(frame.focus, columns.left(), at),
                     (None, false) => region_keys(frame.focus, columns.left(), at),
                 };
@@ -1505,6 +1518,13 @@ fn event_loop(
                 if pane_covered {
                     pane.image = None;
                 }
+                // Asked again: this pane is a new one.
+                let on = (frame.focus == Focus::Pane && canvas_at.is_none())
+                    .then(|| frame.screen.pane_stops().get(frame.pane_stop).copied())
+                    .flatten();
+                if let Some(line) = on.and_then(|at| pane.lines.get_mut(at)) {
+                    *line = bracketed(line, s.inner.w);
+                }
                 draw_pane(
                     &mut buf,
                     &pane,
@@ -1841,6 +1861,7 @@ fn event_loop(
             // set at each of the places either can change, one of which had
             // been missed.
             let was = (frame.focus, frame.pane_top, frame.stop);
+            let was_stop = frame.pane_stop;
 
             if let Some(popup) = frame.popup.as_mut() {
                 match popup.pressed(action) {
@@ -2162,6 +2183,9 @@ fn event_loop(
                             }
                         }
                         Focus::Pane if canvas_at.is_some() => scroll_canvas(frame, action),
+                        Focus::Pane if frame.pane_stop + 1 < pane_stops.len() => {
+                            frame.pane_stop += 1;
+                        }
                         // Scrolled to its end, the pane has the same door.
                         Focus::Pane
                             if frame.pane_top >= pane_room
@@ -2215,6 +2239,7 @@ fn event_loop(
                             }
                         }
                         Focus::Pane if canvas_at.is_some() => scroll_canvas(frame, action),
+                        Focus::Pane if frame.pane_stop > 0 => frame.pane_stop -= 1,
                         Focus::Pane => match first_stop(&reach, Column::Pane) {
                             // Scrolled to its top, the pane has the same door.
                             Some(stop) if frame.pane_top == 0 => {
@@ -2409,6 +2434,21 @@ fn event_loop(
                         let flow = frame.screen.on_action(to, cur.unwrap_or(0));
                         outcome = apply(flow, frame, &mut rows, term, &mut out)?;
                     }
+                    // A key on a line of the pane that can be picked is about
+                    // that line, and `enter` there never widens the pane.
+                    other if frame.focus == Focus::Pane && !pane_stops.is_empty() => {
+                        let (row, stop) = (cur.unwrap_or(0), frame.pane_stop);
+                        let flow = frame.screen.on_pane_stop(row, stop, other);
+                        outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                        if matches!(outcome, Outcome::Nothing) {
+                            let flow = frame.screen.on_pane(other, row);
+                            outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                        }
+                        if matches!(outcome, Outcome::Nothing) && other != Action::Activate {
+                            let flow = on_row(frame, other, cur);
+                            outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                        }
+                    }
                     // Enter in the pane gives `on_pane` first refusal; when it
                     // does nothing, Enter toggles full width for the pane.
                     Action::Activate if frame.focus == Focus::Pane => {
@@ -2466,7 +2506,17 @@ fn event_loop(
                     }
                 }
             }
-            if (frame.focus, frame.pane_top, frame.stop) != was {
+            // Come into from beside, the pane starts at its first stop.
+            if frame.focus == Focus::Pane && was.0 != Focus::Pane {
+                frame.pane_stop = 0;
+            }
+            if (frame.focus, frame.pane_stop) != (was.0, was_stop) && frame.focus == Focus::Pane {
+                if let Some(&line) = pane_stops.get(frame.pane_stop) {
+                    let height = pane_lines.saturating_sub(pane_room);
+                    frame.pane_top = scrolled(frame.pane_top, line, height);
+                }
+            }
+            if (frame.focus, frame.pane_top, frame.stop) != was || frame.pane_stop != was_stop {
                 pane_dirty = true;
             }
 
@@ -4317,6 +4367,22 @@ fn draw_pane(
     Ok(())
 }
 
+/// A pane's line with the brackets round its text, two cells out as a row's
+/// are, and the text in the colour of the row under a cursor.
+fn bracketed(line: &str, width: u16) -> String {
+    let text = crate::width::unstyled(line).into_owned();
+    let label = text.trim();
+    let indent = text.chars().take_while(|c| *c == ' ').count();
+    let label = truncate(label, width.saturating_sub(indent as u16 + 2));
+    format!(
+        "{}{}{}{}",
+        " ".repeat(indent.saturating_sub(2)),
+        fg(211, '['),
+        if indent > 1 { " " } else { "" },
+        format_args!("{}{}", lit(&label), fg(211, ']')),
+    )
+}
+
 /// The footer, one terminal row per line of it.
 ///
 /// Each line is positioned with its own absolute `MoveTo` and the newlines are
@@ -4411,6 +4477,20 @@ fn region_keys(focus: Focus, widens: bool, at: Option<(usize, usize)>) -> Option
             key("k", "back to the text"),
         ]),
     }
+}
+
+/// What the keys do on `Screen::pane_stops`, in the words of `brief_keys` if
+/// `short` and of `region_keys` if not.
+fn stop_keys(short: bool) -> Vec<FooterItem> {
+    let key = FooterItem::new;
+    if short {
+        return vec![key("hjkl", "navigate"), key("enter", "pick")];
+    }
+    vec![
+        key("j/k", "move"),
+        key("enter", "picks"),
+        key("h", "back to the list"),
+    ]
 }
 
 /// `region_keys` in as few words, for a footer of items: one `hjkl navigate`

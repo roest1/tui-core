@@ -30,6 +30,7 @@ pub mod reticle;
 pub mod screen;
 pub mod term;
 mod textbox;
+mod tiles;
 pub mod width;
 
 use std::sync::{LazyLock, OnceLock};
@@ -60,6 +61,6 @@ pub use edge::pill;
 pub use host::Host;
 pub use nav::Action;
 pub use screen::{
-    Chrome, Column, Dock, DockEdit, DockEvent, Flow, FooterItem, Header, HeaderItem, Image, Pane,
-    Row, Screen, Split, Tabs, Tick,
+    Card, Chrome, Column, Dock, DockEdit, DockEvent, Flow, FooterItem, Header, HeaderItem, Image,
+    Pane, Row, Screen, Split, Tabs, Tick,
 };

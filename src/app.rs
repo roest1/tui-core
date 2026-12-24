@@ -48,6 +48,7 @@ use crate::screen::{
 };
 use crate::term::Terminal;
 use crate::textbox::TextBox;
+use crate::tiles::{Mark, Tiles, Way};
 
 const FRAME: Duration = Duration::from_millis(16);
 /// The most of a paste a field will take. A field is one line holding one
@@ -1190,9 +1191,19 @@ fn event_loop(
         // own to draw in. Whatever draws in a column, or counts its rows, is
         // told here and nowhere else.
         let spans = spans(columns, &split, cols, framed);
-        let seats: [Option<Seat>; 3] =
-            std::array::from_fn(|i| spans[i].map(|span| seat(COLUMNS[i], span, &geo, screen_rows)));
+        let boxes = frame.screen.boxes();
+        let seats: [Option<Seat>; 3] = std::array::from_fn(|i| {
+            let seat = spans[i].map(|span| seat(COLUMNS[i], span, &geo, screen_rows))?;
+            // Boxes in a card would be a border around borders.
+            let bare = boxes && COLUMNS[i] == Column::List;
+            Some(if bare { seat.bare() } else { seat })
+        });
         let [side_seat, list_seat, pane_seat] = seats;
+        // Where each row is, on a screen whose list is boxes. `frame.top` is
+        // then a line of them and not a position in the list.
+        let tiles = list_seat
+            .filter(|_| boxes)
+            .map(|s| Tiles::of(&rows, &vis, s.inner.w));
         // Each dock is across the bottom of what is its column's own, inside a
         // card's border, and the two are level: the pane's ends where the
         // list's does, a row above the footer on a flat screen. That row is
@@ -1206,7 +1217,7 @@ fn event_loop(
             }
             let (dock, docked) = (docks[i].as_ref()?, frame.docks[i].as_ref()?);
             let Rect { x, y, w, h } = seats[i]?.inner;
-            let rows = h.min(level);
+            let rows = if boxes { h } else { h.min(level) };
             crate::dock::berth(dock, docked, (x, x + w), y + rows, rows)
         });
         // A box that grew a line took it from the rows above.
@@ -1236,15 +1247,23 @@ fn event_loop(
             (frame.sel, frame.sel)
         };
         frame.tail = tail(&rows, &vis, frame.sel);
-        frame.top = filled(&rows, &vis, frame.top, held, list_h);
+        if tiles.is_none() {
+            frame.top = filled(&rows, &vis, frame.top, held, list_h);
+        }
         let side_held = (frame.side_sel, frame.side_sel);
         frame.side_top = filled(&side, &svis, frame.side_top, side_held, side_h);
 
         // Keep each cursor on screen.
-        if std::mem::take(&mut frame.sent) {
-            frame.top = landed(frame.top, held.0, list_h, vis.len());
+        let sent = std::mem::take(&mut frame.sent);
+        if let Some(tiles) = &tiles {
+            frame.top = tiles.scroll(frame.top, frame.sel, list_h);
+            frame.glide = None;
+        } else {
+            if sent {
+                frame.top = landed(frame.top, held.0, list_h, vis.len());
+            }
+            frame.top = kept(&rows, &vis, frame.top, held, list_h);
         }
-        frame.top = kept(&rows, &vis, frame.top, held, list_h);
         frame.side_top = scrolled(frame.side_top, frame.side_sel, side_h);
 
         // Cards have a border each, and the cell between two is not a line.
@@ -1260,7 +1279,8 @@ fn event_loop(
         // A card always has one, as wide as what is in the card and starting
         // where its rows' labels do.
         let placed: [Vec<Placed>; 3] = std::array::from_fn(|i| {
-            let Some(seat) = seats[i].filter(|_| headed || framed) else {
+            let bare = framed && boxes && COLUMNS[i] == Column::List;
+            let Some(seat) = seats[i].filter(|_| (headed || framed) && !bare) else {
                 return Vec::new();
             };
             let (x0, x1) = head_span(seat, framed);
@@ -1379,7 +1399,17 @@ fn event_loop(
                 }
                 // A block taller than the window is scrolled with the cursor on a
                 // row over the top of it.
-                Focus::List => row_door(list_seat?, frame.sel.saturating_sub(frame.top)),
+                Focus::List => match &tiles {
+                    None => row_door(list_seat?, frame.sel.saturating_sub(frame.top)),
+                    Some(tiles) => {
+                        let (x, line) = tiles.label_of(frame.sel)?;
+                        let door = row_door(list_seat?, line.saturating_sub(frame.top));
+                        Door {
+                            x: list_seat?.inner.x + x,
+                            ..door
+                        }
+                    }
+                },
                 Focus::Pane => row_door(pane_seat?, 0),
                 Focus::Tabs => Door {
                     x: MARGIN,
@@ -1458,6 +1488,7 @@ fn event_loop(
                     heads: &placed,
                     stop: frame.stop,
                     seats: &seats,
+                    boxes,
                 },
             )?;
             pane_lines = pane.as_ref().map(|p| p.lines.len()).unwrap_or(0);
@@ -1539,7 +1570,24 @@ fn event_loop(
             .iter()
             .position(|&(i, _)| frame.carried && i == frame.sel)
             .unwrap_or(frame.sel);
-        if let Some(Rect { x, y, w, .. }) = listed {
+        if let (Some(at), Some(tiles)) = (listed, &tiles) {
+            let mark = Mark {
+                sel: frame.sel,
+                brackets: (frame.focus == Focus::List)
+                    .then(|| (frame.reticle.row(), frame.reticle.spread())),
+            };
+            for line in 0..list_h {
+                let pieces = tiles.line(&rows, &vis, frame.top + line, mark);
+                let mut whole: Vec<u8> = Vec::new();
+                let y = at.y + line as u16;
+                let blank = " ".repeat(tiles.width().into());
+                queue!(whole, cursor::MoveTo(at.x, y), style::Print(blank))?;
+                for (x, text) in pieces {
+                    queue!(whole, cursor::MoveTo(at.x + x, y), style::Print(text))?;
+                }
+                send(&mut buf, &mut painted, (at.x, y), whole)?;
+            }
+        } else if let Some(Rect { x, y, w, .. }) = listed {
             draw_rows(
                 &mut buf,
                 &rows,
@@ -1896,7 +1944,11 @@ fn event_loop(
                         Action::Down | Action::Up => {
                             let dir = if action == Action::Down { 1 } else { -1 };
                             let at = (frame.sel, frame.top);
-                            (frame.sel, frame.top) = stride(&rows, &vis, at, list_h, dir, stepping);
+                            let way = if dir > 0 { Way::Down } else { Way::Up };
+                            (frame.sel, frame.top) = match &tiles {
+                                Some(tiles) => (tiles.step(at.0, way).unwrap_or(at.0), at.1),
+                                None => stride(&rows, &vis, at, list_h, dir, stepping),
+                            };
                         }
                         _ => {}
                     }
@@ -2095,7 +2147,10 @@ fn event_loop(
                         // one turns them into potholes.
                         Focus::List => {
                             let at = (frame.sel, frame.top);
-                            let next = stride(&rows, &vis, at, list_h, 1, stepping);
+                            let next = match &tiles {
+                                Some(tiles) => (tiles.step(at.0, Way::Down).unwrap_or(at.0), at.1),
+                                None => stride(&rows, &vis, at, list_h, 1, stepping),
+                            };
                             // Nothing further down, which is the door to the
                             // dock, as the first row is to the header. Onto
                             // its text and not into it: a `j` held down must
@@ -2140,7 +2195,10 @@ fn event_loop(
                         }
                         Focus::List => {
                             let at = (frame.sel, frame.top);
-                            let next = stride(&rows, &vis, at, list_h, -1, stepping);
+                            let next = match &tiles {
+                                Some(tiles) => (tiles.step(at.0, Way::Up).unwrap_or(at.0), at.1),
+                                None => stride(&rows, &vis, at, list_h, -1, stepping),
+                            };
                             let stop = first_stop(&reach, Column::List);
                             let door = stop.is_some() || tabs.is_some();
                             // Already at the first selectable row, so `k` had
@@ -2207,8 +2265,16 @@ fn event_loop(
                                     frame.focus = Focus::List;
                                 }
                                 let at = (frame.sel, frame.top);
-                                (frame.sel, frame.top) =
-                                    leap(&rows, &vis, at, list_h, action, stepping);
+                                (frame.sel, frame.top) = match (&tiles, action) {
+                                    (Some(tiles), Action::PageDown) => {
+                                        (tiles.page(at.0, half, Way::Down), at.1)
+                                    }
+                                    (Some(tiles), Action::PageUp) => {
+                                        (tiles.page(at.0, half, Way::Up), at.1)
+                                    }
+                                    (Some(_), _) => (jump(&rows, &vis, at.0, action, half), at.1),
+                                    (None, _) => leap(&rows, &vis, at, list_h, action, stepping),
+                                };
                                 frame.topped = action == Action::Top;
                             }
                         }
@@ -2295,6 +2361,11 @@ fn event_loop(
                             };
                             outcome = apply(flow, frame, &mut rows, term, &mut out)?;
                         }
+                    }
+                    // ── h and l among boxes: the card on that side. Only where
+                    // there is none do they mean what they do in a list ──
+                    Action::Close | Action::Open if beside(frame, &tiles, action).is_some() => {
+                        frame.sel = beside(frame, &tiles, action).unwrap_or(frame.sel);
                     }
                     // ── h: collapse, or leftwards out of a region ──
                     Action::Close if frame.focus == Focus::Pane => frame.focus = Focus::List,
@@ -2488,6 +2559,17 @@ fn on_row(frame: &mut Frame, action: Action, cur: Option<usize>) -> Flow {
 }
 
 /// A motion in the pane, when what is in it scrolls itself.
+/// The position of the card `h` or `l` goes to, with the keys in a list of boxes.
+fn beside(frame: &Frame, tiles: &Option<Tiles>, action: Action) -> Option<usize> {
+    let way = match action {
+        Action::Close => Way::Left,
+        Action::Open => Way::Right,
+        _ => return None,
+    };
+    let tiles = tiles.as_ref().filter(|_| frame.focus == Focus::List)?;
+    tiles.step(frame.sel, way)
+}
+
 fn scroll_canvas(frame: &mut Frame, action: Action) {
     if let Some(canvas) = frame.screen.canvas() {
         canvas.scroll(action);
@@ -2654,6 +2736,8 @@ struct Surround<'a> {
     stop: usize,
     /// Where each column on the screen is. A framed one is drawn its card.
     seats: &'a [Option<Seat>; 3],
+    /// Whether the list is boxes, and so has no card around it.
+    boxes: bool,
 }
 
 /// The chrome: the title or the strip, its rule, and the divider or the cards.
@@ -2676,6 +2760,7 @@ fn draw_frame(
         heads,
         stop,
         seats,
+        boxes,
     } = *c;
     let info = crate::term_info();
     let sheet = geo.card.is_some() && on_strip(screen);
@@ -2745,6 +2830,9 @@ fn draw_frame(
                 for r in outer.y..outer.y + outer.h {
                     queue!(out, cursor::MoveTo(x, r), style::Print(&between))?;
                 }
+            }
+            if boxes && *column == Column::List {
+                continue;
             }
             let colour = if lit == Some(*column) { 211 } else { 240 };
             draw_card(out, outer, colour)?;
@@ -3730,6 +3818,16 @@ struct Seat {
     /// and canvas, are drawn. Nothing of the column is drawn outside it but
     /// its header.
     inner: Rect,
+}
+
+impl Seat {
+    /// The same column with nothing around what is its own.
+    fn bare(self) -> Self {
+        Self {
+            inner: self.outer,
+            ..self
+        }
+    }
 }
 
 /// The cells of the window's width each column on the screen has, in the

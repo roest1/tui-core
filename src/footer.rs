@@ -15,6 +15,7 @@ use std::io::{self, Write};
 
 use crossterm::{cursor, queue, style};
 
+use crate::app::FooterKeys;
 use crate::command::{mix, wrap, DOT};
 use crate::screen::FooterItem;
 use crate::width::{clean, truncate, width};
@@ -102,29 +103,57 @@ pub(crate) fn flow(items: &[FooterItem], cells: usize) -> Vec<Vec<FooterItem>> {
 /// The footer with the window to itself: every one of `lines` flowed, and the
 /// framework's `keys` after the last.
 ///
-/// Each of `keys` is a group that is there whole or not at all, and the first
-/// that does not fit ends them: the last is the one tried unasked. They take
-/// no line of their own, so they are in the same place whatever the screen
-/// says above them.
+/// Each of `keys` is a group that stays together, and `rest` is what becomes of
+/// those that do not fit on that line. With `Cut` the first of them ends the
+/// keys, the last being the one tried unasked: they take no line of their own,
+/// so they are in the same place whatever the screen says above them. With
+/// `Wrap` they go on in the next, and are all there.
 pub(crate) fn alone(
     lines: &[Vec<FooterItem>],
     keys: &[Vec<FooterItem>],
     cells: usize,
+    rest: FooterKeys,
 ) -> Vec<Vec<FooterItem>> {
     let mut out: Vec<Vec<FooterItem>> = lines.iter().flat_map(|l| flow(l, cells)).collect();
     if out.is_empty() {
         out.push(Vec::new());
     }
-    let last = out.last_mut().expect("never empty");
     for group in keys {
         let group: Vec<FooterItem> = group.iter().map(cleaned).collect();
+        let last = out.last_mut().expect("never empty");
         let both: Vec<FooterItem> = last.iter().chain(&group).cloned().collect();
-        if taken(&both) > cells {
-            break;
+        if taken(&both) <= cells {
+            *last = both;
+            continue;
         }
-        *last = both;
+        match rest {
+            FooterKeys::Cut => break,
+            // `flow`, for a group no line is long enough for.
+            FooterKeys::Wrap => out.extend(flow(&group, cells)),
+        }
     }
     out
+}
+
+/// `alone` with `FooterKeys::Wrap`, for a footer of one string: its lines as
+/// they are, and `keys` after the last and on lines under it.
+pub(crate) fn under(footer: &str, keys: &[String], cells: usize) -> String {
+    let mut lines: Vec<String> = footer.lines().map(String::from).collect();
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    for key in keys {
+        let last = lines.last_mut().expect("never empty");
+        if last.is_empty() {
+            last.push_str(key);
+        } else if width(last) + width(DOT) + width(key) <= cells {
+            last.push_str(DOT);
+            last.push_str(key);
+        } else {
+            lines.push(key.clone());
+        }
+    }
+    lines.join("\n")
 }
 
 /// The footer beside the command's box, where it has few cells and may have
@@ -336,17 +365,54 @@ mod tests {
             vec![key("ctrl-c", "quit")],
         ];
         let all = "enter open \u{b7} / filter \u{b7} < collapse \u{b7} > expand \u{b7} - back \u{b7} ctrl-c quit";
-        assert_eq!(read(&alone(&lines, &keys, 80)), [all]);
+        let cut = |lines: &[Vec<FooterItem>], keys: &[Vec<FooterItem>], cells| {
+            read(&alone(lines, keys, cells, FooterKeys::Cut))
+        };
+        assert_eq!(cut(&lines, &keys, 80), [all]);
         // The two that go together stay together.
-        assert_eq!(
-            read(&alone(&lines, &keys, 40)),
-            ["enter open \u{b7} / filter"]
-        );
-        assert_eq!(read(&alone(&[], &keys[3..], 80)), ["ctrl-c quit"]);
+        assert_eq!(cut(&lines, &keys, 40), ["enter open \u{b7} / filter"]);
+        assert_eq!(cut(&[], &keys[3..], 80), ["ctrl-c quit"]);
         // Beside the command's box none is lost: there are rows for them.
         let flowed = read(&beside(&lines, &keys, 24));
         assert_eq!(flowed.join(" \u{b7} "), all);
         assert!(flowed.iter().all(|l| width(l) <= 24), "{flowed:?}");
+    }
+
+    /// An app that asks for it has all of them, on as many lines as that takes.
+    #[test]
+    fn wrapped_the_frameworks_keys_are_all_there() {
+        let lines = [vec![key("enter", "open")]];
+        let keys = [
+            vec![key("/", "filter")],
+            vec![key("<", "collapse"), key(">", "expand")],
+            vec![key("-", "back")],
+            vec![key("ctrl-c", "quit")],
+        ];
+        let items = |cells| read(&alone(&lines, &keys, cells, FooterKeys::Wrap));
+        let said: Vec<String> = keys.iter().map(|k| said(k)).collect();
+        let text = |cells| -> Vec<String> {
+            let under = under("enter open", &said, cells);
+            under.lines().map(String::from).collect()
+        };
+        let on_three = [
+            "enter open \u{b7} / filter",
+            // The two that go together stay together.
+            "< collapse \u{b7} > expand \u{b7} - back",
+            "ctrl-c quit",
+        ];
+        assert_eq!(items(40), on_three);
+        assert_eq!(text(40), on_three);
+        // Nothing to wrap, and it is the footer `Cut` draws.
+        assert_eq!(items(80).len(), 1);
+        assert_eq!(items(80), read(&alone(&lines, &keys, 80, FooterKeys::Cut)));
+        assert_eq!(text(80), items(80));
+        // A line too short for the pair has one of them each.
+        assert!(items(11).iter().all(|l| width(l) <= 11), "{:?}", items(11));
+        assert_eq!(items(11).last().unwrap(), "ctrl-c quit");
+        // A screen that says nothing has them from the first line.
+        let none = alone(&[], &keys[2..], 80, FooterKeys::Wrap);
+        assert_eq!(read(&none), ["- back \u{b7} ctrl-c quit"]);
+        assert_eq!(under("", &said[2..], 80), "- back \u{b7} ctrl-c quit");
     }
 
     #[test]

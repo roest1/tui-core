@@ -58,6 +58,33 @@ const PASTE_MAX: usize = 256;
 /// reds a specimen tends to want.
 const PALETTE_WANTED: &[u8] = &[75, 110, 108, 114, 210, 221, 244, 250];
 
+/// What an app decides once, for every screen it has: `run_with`.
+///
+/// Not a method of `Screen`, where a look that is one screen's own goes
+/// (`Screen::chrome`): an app would answer the same on each, and the one it
+/// forgot would be the odd one out with nothing to say so.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub footer_keys: FooterKeys,
+}
+
+/// What becomes of the framework's own keys, `/ filter` and `- back` among
+/// them, that do not fit on the last line of the footer.
+///
+/// Beside the command's box neither is asked: the footer has the box's rows to
+/// fill, and all of them are there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FooterKeys {
+    /// Left out, from the first that does not fit. The footer is as tall as
+    /// what the screen says, and no taller for the framework.
+    #[default]
+    Cut,
+    /// Put on lines of their own under it, and the list gives up the rows. For
+    /// an app whose screens say enough to fill a line: with `Cut` the way back
+    /// is then not named.
+    Wrap,
+}
+
 pub fn run(root: Box<dyn Screen>) -> io::Result<()> {
     run_stack(vec![root])
 }
@@ -76,12 +103,17 @@ pub fn run(root: Box<dyn Screen>) -> io::Result<()> {
 /// load-bearing rather than incidental: a screen that fetched on construction
 /// would make the seeded case slower than the unseeded one.
 pub fn run_stack(screens: Vec<Box<dyn Screen>>) -> io::Result<()> {
+    run_with(screens, Settings::default())
+}
+
+/// `run_stack`, for an app that decides something in `Settings` itself.
+pub fn run_with(screens: Vec<Box<dyn Screen>>, settings: Settings) -> io::Result<()> {
     let mut term = Terminal::take()?;
     // After raw mode, before anything is drawn: the replies are only readable
     // once the terminal has stopped line-buffering, and they would otherwise
     // land in the middle of the first frame.
     crate::set_term_info(crate::probe::probe(PALETTE_WANTED));
-    let res = event_loop(screens, &mut term);
+    let res = event_loop(screens, settings, &mut term);
     term.restore()?;
     res
 }
@@ -704,7 +736,11 @@ fn apply(
     Ok(Outcome::Applied)
 }
 
-fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<()> {
+fn event_loop(
+    screens: Vec<Box<dyn Screen>>,
+    settings: Settings,
+    term: &mut Terminal,
+) -> io::Result<()> {
     let mut out = io::stdout();
     // A frame is assembled here and written once. Queued straight into stdout
     // it left in a thousand small writes through a 1KB buffer, so the terminal
@@ -1108,7 +1144,13 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                         let (under, foot) = Foot::beside(&foot, &keys, size, cols);
                         (under, Shown::Text(foot, Vec::new()))
                     }
-                    None => (Foot::alone(&foot, cols), Shown::Text(foot, keys)),
+                    None => match settings.footer_keys {
+                        FooterKeys::Cut => (Foot::alone(&foot, cols), Shown::Text(foot, keys)),
+                        FooterKeys::Wrap => {
+                            let foot = crate::footer::under(&foot, &keys, Foot::text_cells(cols));
+                            (Foot::alone(&foot, cols), Shown::Text(foot, Vec::new()))
+                        }
+                    },
                 }
             }
             (Said::Items(lines), Some(size)) => {
@@ -1120,7 +1162,8 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 )
             }
             (Said::Items(lines), None) => {
-                let lines = crate::footer::alone(&lines, &own_keys, crate::footer::cells(cols));
+                let cells = crate::footer::cells(cols);
+                let lines = crate::footer::alone(&lines, &own_keys, cells, settings.footer_keys);
                 (Foot::of(rows_of(&lines), cols), Shown::Items(lines))
             }
         };
@@ -5448,7 +5491,7 @@ mod tests {
     fn the_frameworks_keys_are_drawn_as_the_screens_are() {
         let lines = [vec![FooterItem::new("enter", "open")]];
         let keys = super::framework_keys(false, None, None, 1);
-        let lines = crate::footer::alone(&lines, &keys, 78);
+        let lines = crate::footer::alone(&lines, &keys, 78, super::FooterKeys::Cut);
         let mut out = Vec::new();
         crate::footer::draw(&mut out, &lines, 23, 80, 1, true).unwrap();
         let drawn = String::from_utf8(out).unwrap();

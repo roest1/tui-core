@@ -141,10 +141,19 @@ were; trim them here.
 
   *The strip's colors come from the terminal's two*, the key in the foreground and the
   rest part of the way to the surface: a grey picked from the 256 for a dark theme is white
-  on white in a light one. *Items wrap whole*, where a string footer is cut, and the
-  framework's are still on the last line and whole or not there. *A screen can refuse the
+  on white in a light one. *Items wrap whole*, where a string footer is cut. *A screen can refuse the
   strip* (`Screen::footer_strip`): the keys are then on its own background, which is the
   terminal's default and no color of ours.
+- **What becomes of the framework's keys that do not fit is the app's to say, once.**
+  `app::Settings::footer_keys`, given to `app::run_with`: `Cut` leaves them out from the first
+  that does not fit on the footer's last line, and `Wrap` puts them on lines under it, which
+  the list gives up. `Cut` is what `run` and `run_stack` do, so an app that says nothing is
+  drawn as it was. It lost `- back` on the screens of an app whose own keys fill the line, and
+  wrapped for everyone it takes a row from lists that had no such trouble (Riley, 2026-12-24).
+
+  *Not a method of `Screen`.* An app answers the same on every screen, and one that forgot, or
+  a wrapper that did not hand it on, would cut its keys with nothing to say so. What is one
+  screen's own look stays there (`Screen::chrome`).
 - **The two redraws are deliberate.** `app` redraws the row list per frame and
   the right-hand pane only when the *selection* changes, because a pane
   redraw is a full-screen clear and repaint. At 60fps that is megabytes a

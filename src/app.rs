@@ -159,6 +159,10 @@ struct Frame {
     /// by `Column as usize`. Here and not with the screen, because the caret
     /// is in it and the screen is never told where that is.
     docks: [Option<Docked>; 3],
+    /// Of the list and the pane, the one the keys are in or were in last:
+    /// whose box is drawn where the other is quiet (`Dock::quiet`). Kept,
+    /// because the sidebar has no box and going there would leave none.
+    wrote: Column,
 }
 
 impl Frame {
@@ -190,6 +194,7 @@ impl Frame {
             carried: false,
             stop: 0,
             docks: [None, None, None],
+            wrote: Column::List,
         }
     }
 
@@ -1517,6 +1522,12 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 &mut painted,
             )?;
         }
+        if let Some(column @ (Column::List | Column::Pane)) = frame.focus.column() {
+            frame.wrote = column;
+        }
+        // The rows of a quiet box are kept and not given to its column: a list
+        // at its end would jump by a box's height at every `h` and `l`.
+        let one_of_two = berths.iter().flatten().count() > 1;
         for (i, berth) in berths.iter().enumerate() {
             let (Some(berth), Some(dock), Some(docked)) =
                 (berth, &docks[i], frame.docks[i].as_mut())
@@ -1527,10 +1538,13 @@ fn event_loop(screens: Vec<Box<dyn Screen>>, term: &mut Terminal) -> io::Result<
                 Focus::Dock(column, at) if column == COLUMNS[i] => Some(at),
                 _ => None,
             };
-            let look = look_of(at, dock.raised);
+            let quiet = dock.quiet.as_ref();
             // Through `painted` like the rows above it, so a key typed in the
             // box sends the line it changed and no other.
-            let lines = docked.rows(dock, berth, &tools[i], &look)?;
+            let lines = match quiet.filter(|_| one_of_two && frame.wrote != COLUMNS[i]) {
+                Some(line) => crate::dock::quiet(line, berth)?,
+                None => docked.rows(dock, berth, &tools[i], &look_of(at, dock.raised))?,
+            };
             for (n, line) in lines.into_iter().enumerate() {
                 // A corner that is a picture, sent before the row that has it
                 // and whether or not the row is.

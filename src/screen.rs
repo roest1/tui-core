@@ -372,6 +372,20 @@ pub struct Dock {
     /// terminal draws pictures in text the line is pictures, with rounded
     /// corners; elsewhere it is glyphs, with square ones.
     pub raised: bool,
+    /// What is read in the box's place while it is another column's box that
+    /// is written in, so that one box is on the screen and not two. `None`,
+    /// the default, always draws the box.
+    ///
+    /// Of the list's box and the pane's, the one drawn is that of the column
+    /// the keys are in, or were in last. The other column has this line, dim,
+    /// where the first line of the text was, and nothing else: no toolbar and
+    /// no border. The rows are kept, so nothing moves when the keys do. With
+    /// no other box on the screen this is not looked at.
+    ///
+    /// Asked for on every frame like the rest, so it can say what the box
+    /// holds: text nobody sent is easily forgotten once its box is gone. It is
+    /// cut to the column, and may have colors of its own.
+    pub quiet: Option<String>,
 }
 
 /// What happened in a `Dock`, for `Screen::on_dock`.

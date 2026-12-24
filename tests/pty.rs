@@ -424,6 +424,10 @@ const CHECKS: &[(&str, Check)] = &[
         the_pane_has_a_box_of_its_own,
     ),
     (
+        "the_box_the_keys_are_not_in_is_a_line_on_the_same_rows",
+        the_box_the_keys_are_not_in_is_a_line_on_the_same_rows,
+    ),
+    (
         "a_box_in_a_card_is_inside_its_border",
         a_box_in_a_card_is_inside_its_border,
     ),
@@ -980,6 +984,62 @@ fn the_pane_has_a_box_of_its_own() -> Result<(), String> {
         "h at the start of the line is the list, and the reply stays",
         |t| t.bracketed().as_deref() == Some("msg-one") && t.shows("\u{2502} yo"),
     )
+}
+
+/// Of two boxes the one drawn is where the keys are, and the other is a line on
+/// the rows it had: given back to the list, they would move it at every `h`.
+fn the_box_the_keys_are_not_in_is_a_line_on_the_same_rows() -> Result<(), String> {
+    let mut t = Term::open("docked-quiet", 24, 120)?;
+    let boxes = |t: &Term| {
+        let tops = (0..24).map(|row| columns_of(t, row, '\u{256d}').len());
+        tops.sum::<usize>()
+    };
+    // The list's box is the one on the left of the line between the columns.
+    let left = |t: &Term| {
+        let row = box_top(t)?;
+        let x = columns_of(t, row, '\u{256d}');
+        Some((row, x[0] < 20))
+    };
+    t.wait("the list's box, and the pane's as a line", |t| {
+        boxes(t) == 1
+            && left(t).is_some_and(|(_, left)| left)
+            && t.shows("\u{2502} Message #room-0")
+            && t.shows("Reply in thread")
+            && t.shows("Send")
+            // Not its one stop, which is under the text and says the same word.
+            && (0..24).filter(|&row| t.line(row).contains("Reply")).count() == 1
+    })?;
+    // More rows than fit, and the list at its end.
+    into_the_box(&mut t)?;
+    t.send("r")?;
+    t.wait("more came", |t| t.shows("came-5"))?;
+    t.send("rr")?;
+    t.wait("more than fit", |t| t.shows("came-15"))?;
+    t.send("ihello")?;
+    t.wait("a draft in the list's box", |t| t.shows("\u{2502} hello"))?;
+    stop_typing(&mut t)?;
+    let row_of = |t: &Term, text: &str| (0..24).find(|&row| t.line(row).contains(text));
+    let (last, text) = (row_of(&t, "came-15"), row_of(&t, "\u{2502} hello"));
+    t.send("$l")?;
+    t.wait("in the pane its box is drawn, and the list's is not", |t| {
+        boxes(t) == 1 && left(t).is_some_and(|(_, left)| !left) && t.shows("DRAFT hello")
+    })?;
+    if t.shows("Send") || row_of(&t, "DRAFT hello") != text {
+        return Err(format!("  the line is not where the text was\n{}", t.grid));
+    }
+    if row_of(&t, "came-15") != last {
+        return Err(format!(
+            "  the list moved when the keys left it\n{}",
+            t.grid
+        ));
+    }
+    t.send("h")?;
+    t.wait("and back, with the draft in the box", |t| {
+        left(t).is_some_and(|(_, left)| left)
+            && t.shows("\u{2502} hello")
+            && !t.shows("DRAFT")
+            && row_of(t, "came-15") == last
+    })
 }
 
 /// A card's rows are the ones inside its border, and the box under them is
@@ -3228,6 +3288,11 @@ fn show(which: &str) {
             paned: true,
             ..Docked::default()
         }),
+        "docked-quiet" => Box::new(Docked {
+            paned: true,
+            quiet: true,
+            ..Docked::default()
+        }),
         "docked-framed" => Box::new(Docked {
             paned: true,
             framed: true,
@@ -4360,6 +4425,8 @@ struct Docked {
     paned: bool,
     /// Each column in a card.
     framed: bool,
+    /// One box at a time (`Dock::quiet`).
+    quiet: bool,
     /// Which room's draft the list's box is for: its `Dock::key`.
     room: usize,
     kept: [String; 2],
@@ -4418,6 +4485,10 @@ impl Screen for Docked {
                     right: vec![HeaderItem::stop("Send")],
                 },
                 raised: false,
+                quiet: self.quiet.then(|| match self.kept[self.room].as_str() {
+                    "" => format!("Message #room-{}", self.room),
+                    draft => format!("DRAFT {draft}"),
+                }),
             }),
             Column::Pane if self.paned => Some(Dock {
                 key: 7,
@@ -4428,6 +4499,7 @@ impl Screen for Docked {
                     right: vec![HeaderItem::stop("Reply")],
                 },
                 raised: false,
+                quiet: self.quiet.then(|| "Reply in thread".into()),
                 ..Dock::default()
             }),
             _ => None,

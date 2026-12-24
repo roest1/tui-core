@@ -30,7 +30,9 @@
 use crate::canvas::Canvas;
 use crate::command::CommandLine;
 use crate::nav::Action;
-use crate::screen::{Chrome, Column, Flow, Header, Pane, Row, Screen, Split, Tabs, Tick};
+use crate::screen::{
+    Chrome, Column, Flow, FooterItem, Header, Pane, Row, Screen, Split, Tabs, Tick,
+};
 
 pub struct Host {
     label: Option<String>,
@@ -219,6 +221,20 @@ impl Screen for Host {
         }
     }
 
+    /// The tab's own, with the way to the strip said after them as `footer`
+    /// says it. A tab that names no items is left to `footer`.
+    fn footer_items(&self) -> Option<Vec<FooterItem>> {
+        let mut items = self.active().footer_items()?;
+        if self.screens.len() >= 2 {
+            let label = match items.is_empty() {
+                true => "for the tabs",
+                false => "at the top row reaches the tabs",
+            };
+            items.push(FooterItem::new("k", label));
+        }
+        Some(items)
+    }
+
     fn pane(&mut self, sel: usize, cols: u16, rows: u16) -> Pane {
         self.current().pane(sel, cols, rows)
     }
@@ -266,6 +282,10 @@ impl Screen for Host {
     fn on_header(&mut self, column: Column, stop: usize, action: Action) -> Flow {
         let flow = self.current().on_header(column, stop, action);
         self.answer_of_tab(flow)
+    }
+
+    fn footer_strip(&self) -> bool {
+        self.active().footer_strip()
     }
 
     fn name(&self) -> &'static str {
@@ -587,6 +607,12 @@ mod tests {
             fn chrome(&self) -> Chrome {
                 Chrome::Ruled
             }
+            fn footer_items(&self) -> Option<Vec<FooterItem>> {
+                Some(vec![FooterItem::new("enter", "open")])
+            }
+            fn footer_strip(&self) -> bool {
+                false
+            }
         }
         let mut h = Host::new(
             None,
@@ -609,6 +635,8 @@ mod tests {
         assert!(!h.narrowed(Some(&[])));
         assert!(!h.searched(true, None));
         assert_eq!(h.title_end(), "");
+        assert!(h.footer_items().is_none());
+        assert!(h.footer_strip());
         assert!(h.name().ends_with("Fake"), "{}", h.name());
         assert!(h.header(Column::List).is_none());
         let on_stop = h.on_header(Column::List, 0, Action::Activate);
@@ -647,6 +675,14 @@ mod tests {
         assert!(h.narrowed(Some(&[])));
         assert!(h.searched(true, None));
         assert_eq!(h.title_end(), "end");
+        assert!(!h.footer_strip());
+        assert_eq!(
+            h.footer_items(),
+            Some(vec![
+                FooterItem::new("enter", "open"),
+                FooterItem::new("k", "at the top row reaches the tabs"),
+            ])
+        );
         assert!(h.name().ends_with("Wide"), "{}", h.name());
         assert!(!h.block_step());
         assert_eq!(h.chrome(), Chrome::Ruled, "the look came from the host");

@@ -14,7 +14,7 @@ were; trim them here.
   bordered box over the screen, for `Flow::EditPty`), `width` (how many CELLS a string occupies), `app` (the loop),
   `glide` (rows changing places), `image` (pictures, by kitty's graphics protocol, in the pane and on rows), `canvas` (a
   pane another program draws into), `filter` (what
-  `/` narrows a list to), `command` (the command behind a screen, in a box in the corner), `probe` (asks the terminal for its cell size, its colors,
+  `/` narrows a list to), `command` (the command behind a screen, in a box in the corner), `footer` (the footer of a screen that names its keys one by one), `probe` (asks the terminal for its cell size, its colors,
   whether it speaks kitty's graphics protocol, and whether a symbol with U+FE0F, such as 🛡️,
   is one cell or two, which `width` then uses).
 - `tests/pty.rs` — the event loop, driven through a real pty. The unit tests are of
@@ -125,6 +125,23 @@ were; trim them here.
   *A command that `asks` is the screen's to run on `y`*, so the key goes to the screen, the
   footer does not offer to copy, and the box takes as many lines as the command has. Cut at
   five with `…`, it was agreed to by somebody who had not read the end of it.
+- **A key in the footer is one the screen named, never a word cut out of its string.**
+  `Screen::footer_items` is for a screen that wants its keys bright and what they do quiet,
+  on a strip that is black in a dark theme (`app::shade`), two cells in from each end of it
+  (`footer::MARGIN`), and one that names none is drawn as it
+  always was, to the byte. The first word of each piece of a footer string is a key in
+  `enter open` and is not in `could not send`, so the string is never taken apart. The
+  framework's own keys are items too (`framework_keys`, `region_keys`), drawn like the
+  screen's on a screen with items and said as the strings they were on any other. Beside
+  items a region's keys are in few words (`brief_keys`): `hjkl navigate` once for the four
+  that move, and then only the keys that do something else.
+
+  *The strip's colors come from the terminal's two*, the key in the foreground and the
+  rest part of the way to the surface: a grey picked from the 256 for a dark theme is white
+  on white in a light one. *Items wrap whole*, where a string footer is cut, and the
+  framework's are still on the last line and whole or not there. *A screen can refuse the
+  strip* (`Screen::footer_strip`): the keys are then on its own background, which is the
+  terminal's default and no color of ours.
 - **The two redraws are deliberate.** `app` redraws the row list per frame and
   the right-hand pane only when the *selection* changes, because a pane
   redraw is a full-screen clear and repaint. At 60fps that is megabytes a

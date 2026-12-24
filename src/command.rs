@@ -14,6 +14,7 @@
 //! arriving among words that stay. It has two widths, and takes the second only
 //! for a command that does not fit on one line of the first.
 
+use crate::screen::FooterItem;
 use crate::width::{char_width, clean, truncate, width};
 use crossterm::{cursor, queue, style};
 use std::io::{self, Write};
@@ -129,9 +130,12 @@ impl Bar {
 
     /// What `y` does, for the footer. `None` where it does nothing here: no
     /// command, or one the screen is waiting on `y` to run.
-    pub fn key(&self) -> Option<&'static str> {
+    pub fn key(&self) -> Option<FooterItem> {
         self.line.as_ref().filter(|l| !l.asks)?;
-        Some(if self.copied { "copied" } else { "y copy" })
+        Some(match self.copied {
+            true => FooterItem::note("copied"),
+            false => FooterItem::new("y", "copy"),
+        })
     }
 
     /// Columns and rows of the box in a window this wide, or `None` where the
@@ -279,7 +283,7 @@ fn colors(fg: [u8; 3], bg: [u8; 3], acts: bool) -> ([u8; 3], [u8; 3]) {
 }
 
 /// `a`, `pct` of the way to `b`.
-fn mix(a: [u8; 3], b: [u8; 3], pct: u32) -> [u8; 3] {
+pub(crate) fn mix(a: [u8; 3], b: [u8; 3], pct: u32) -> [u8; 3] {
     std::array::from_fn(|i| ((u32::from(a[i]) * (100 - pct) + u32::from(b[i]) * pct) / 100) as u8)
 }
 
@@ -322,7 +326,7 @@ fn fresh(was: &[String], is: &[String]) -> Vec<bool> {
 /// The words on lines of `cells`, each piece with the number of its word. A
 /// word goes on a line of its own before it is cut, and one longer than a line
 /// goes on in the next.
-fn wrap(words: &[String], cells: usize) -> Vec<Vec<(usize, String)>> {
+pub(crate) fn wrap(words: &[String], cells: usize) -> Vec<Vec<(usize, String)>> {
     let mut lines: Vec<Vec<(usize, String)>> = vec![Vec::new()];
     let mut used = 0;
     for (n, word) in words.iter().enumerate() {
@@ -428,15 +432,16 @@ mod tests {
         let mut bar = Bar::default();
         assert_eq!((bar.copy(), bar.key()), (None, None));
         let line = Some(CommandLine::new(["ls", "'a b'"]));
+        let copy = Some(FooterItem::new("y", "copy"));
         bar.show(line.clone());
-        assert_eq!(bar.key(), Some("y copy"));
+        assert_eq!(bar.key(), copy);
         bar.pressed();
         assert_eq!(bar.copy().as_deref(), Some("\x1b]52;c;bHMgJ2EgYic=\x07"));
         bar.show(line.clone());
-        assert_eq!(bar.key(), Some("copied"));
+        assert_eq!(bar.key(), Some(FooterItem::note("copied")));
         bar.pressed();
         bar.show(line);
-        assert_eq!(bar.key(), Some("y copy"));
+        assert_eq!(bar.key(), copy);
     }
 
     #[test]
@@ -445,7 +450,7 @@ mod tests {
         let mut bar = Bar::default();
         bar.show(Some(CommandLine::new(words(long.trim()))));
         assert_eq!(bar.size(40).map(|s| s.1), Some(LINES as u16));
-        assert_eq!(bar.key(), Some("y copy"));
+        assert_eq!(bar.key(), Some(FooterItem::new("y", "copy")));
         bar.show(Some(CommandLine::new(words(long.trim())).asks(true)));
         // 34 cells of text is seven words a line.
         assert_eq!(bar.size(40).map(|s| s.1), Some(6));

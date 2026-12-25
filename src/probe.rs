@@ -51,6 +51,9 @@ pub struct TermInfo {
     /// False when nothing answered — the caller can then avoid promising
     /// pixel-exact rendering it cannot deliver.
     pub measured: bool,
+    /// Whether it said both its colors, so that `fg` and `bg` are its own and
+    /// not a guess. A surface made from a guess is a dark box on a white screen.
+    pub colors: bool,
     /// The numbers in the device-attributes reply, which are what a terminal
     /// says it can do: 4 is sixel. Empty when it did not answer.
     pub attributes: Vec<u16>,
@@ -78,6 +81,7 @@ impl Default for TermInfo {
             bg: [0x23, 0x21, 0x36],
             palette: HashMap::new(),
             measured: false,
+            colors: false,
             attributes: Vec::new(),
             name: None,
             kitty: false,
@@ -283,12 +287,15 @@ pub fn probe(indices: &[u8]) -> TermInfo {
         }
     }
 
+    let mut said = 0;
     for (marker, slot) in [("\x1b]11;", &mut info.bg), ("\x1b]10;", &mut info.fg)] {
         if let Some(rgb) = text.split(marker).nth(1).and_then(reply_rgb) {
             *slot = rgb;
             info.measured = true;
+            said += 1;
         }
     }
+    info.colors = said == 2;
 
     info.kitty = kitty_ok(&text);
     info.attributes = attributes(&text);

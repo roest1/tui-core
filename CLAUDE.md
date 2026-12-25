@@ -359,9 +359,14 @@ were; trim them here.
 
 - **Cards are asked for, because they are paid for in columns.** `Screen::chrome` answers
   `Chrome::Framed` and every column is a card of its own, `╭─╮ │ ╰─╯`, lit for the column
-  with the keys. They are on the footer's surface where the footer is a strip of it, and on
-  the screen's own background where it is not: a gap shaded over a plain footer is a black
-  bar that ends in the air. A border is two cells of each column that hold
+  with the keys. A card is lifted off the background and a card in it off that
+  (`app::surfaces`), and what is between them is the background. Rejected (Riley,
+  2026-12-24): the gaps on the footer's black, with the cards on the background. The gaps
+  were then the strongest shapes on the screen and stood in front of the cards. The footer
+  keeps its strip. What is drawn in a card goes through `edge::on` or `app::laid_on`, or a
+  reset in it opens a hole in the card; a canvas is the exception, because the program in it
+  draws on the terminal's own background. A terminal that does not say its colors gets
+  outlines. A border is two cells of each column that hold
   nothing, and a least width (`columns.rs`) is of what is read, so cards need a wider window
   before they stand side by side: three from 104 cells where three flat columns fit in 98,
   two from 84 and not 80. Measured in `app::tests::what_a_card_costs`: at 140 cells the list

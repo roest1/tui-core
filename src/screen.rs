@@ -306,9 +306,10 @@ pub enum Chrome {
     /// inside the card. `full_label_cells` is not: a framed screen that wraps
     /// its rows with it passes the window less those two cells.
     ///
-    /// What is between the cards, and a tab strip over them, is on the footer's
-    /// strip where the screen has one (`Screen::footer_strip`), and on the
-    /// screen's own background where it has not.
+    /// A card is a little nearer the foreground than the screen, and a card in
+    /// it (`Screen::boxes`) nearer again. What is between the cards, and a tab
+    /// strip over them, is on the screen's own background. Where the terminal
+    /// does not say its colors the cards are outlines.
     ///
     /// The column's header, or for a list without one the title, is the card's
     /// first row with a line under it: two rows the list does not have.
@@ -689,9 +690,7 @@ pub trait Screen {
         None
     }
     /// Whether `footer_items` are on the darker strip. `false` draws them on
-    /// the screen's own background: for a screen whose columns are cards, where
-    /// a strip is a second kind of box under the first. What is around the cards
-    /// is then on that background too.
+    /// the screen's own background.
     fn footer_strip(&self) -> bool {
         true
     }

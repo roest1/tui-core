@@ -1619,19 +1619,21 @@ fn boxes_are_walked_as_they_stand() -> Result<(), String> {
 fn among_boxes_the_footer_names_the_key_to_the_pane() -> Result<(), String> {
     let mut t = Term::open("boxes", 40, 140)?;
     t.wait("the first of a row, and the way to its pane", |t| {
-        held(t).as_deref() == Some("ada") && t.footer().contains("$ to the pane")
+        held(t).as_deref() == Some("ada") && t.footer().contains("space to the pane")
     })?;
-    t.send("$")?;
+    t.send(" ")?;
     t.wait("the pane", |t| {
         lit_cards(t, 0).last() == Some(&(columns_of(t, 0, CORNERS[0]).len() - 1))
-            && !t.footer().contains("$ to the pane")
+            && !t.footer().contains("space to the pane")
     })?;
     t.send("h")?;
     t.wait("the same card", |t| held(t).as_deref() == Some("ada"))?;
     t.resize(40, 60)?;
     t.wait("the same key with the pane out of sight", |t| {
-        t.shows("$ opens what is beside") && !t.shows("l opens what is beside")
-    })
+        t.shows("space opens what is beside") && !t.shows("l opens what is beside")
+    })?;
+    t.send(" ")?;
+    t.wait("the pane alone", |t| !t.shows("space opens what is beside"))
 }
 
 fn boxes_scroll_with_the_cursor() -> Result<(), String> {

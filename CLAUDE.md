@@ -340,6 +340,12 @@ were; trim them here.
   is a second thing to learn, document and keep working. `k` off the top row
   reaches the strip and `h`/`l` move along it. The `Host` footer says so, since
   there is no key to discover.
+
+  *`space` among boxes is the one exception.* `l` there goes to the next box, so from any
+  but the last in a row no direction leads to that box's own pane. `$` does, but as the end
+  of a line it is not looked for when the thing wanted is this box's buttons. `enter` was
+  rejected: it is what a box is for, and would take two presses. The screen has `space`
+  first, and the footer names it.
 - **A column can have a header, and its stops are walked like tabs.** `Screen::header` puts a
   line above each column where the title was, so a screen names each column in that column
   and does not have to work out where the divider is. A `HeaderItem::stop` is something

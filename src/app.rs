@@ -1081,15 +1081,15 @@ fn event_loop(
                 };
                 // The pane is not on the screen to be seen, so it has to be
                 // said that there is one.
-                // Among boxes that is `$`: `l` goes to the next one first, and
-                // from any but the last in a row it never gets to the pane.
-                let across = if boxes { "$" } else { "l" };
+                // Among boxes that is `space`: `l` goes to the next one first,
+                // and from any but the last in a row it never gets to the pane.
+                let across = if boxes { "space" } else { "l" };
                 let beside = (frame.focus == Focus::List && paned && !columns.right())
                     .then(|| key(across, "opens what is beside this"));
                 // For the same reason it is said with the pane in sight, where
                 // a plain list has `l` go straight there.
                 let to_pane = (frame.focus == Focus::List && paned && boxes && columns.right())
-                    .then(|| key("$", "to the pane"));
+                    .then(|| key("space", "to the pane"));
                 let mut extra: Vec<_> = to_pane.into_iter().collect();
                 // Said out loud, because a list that is quietly hiding rows is
                 // the worst thing a filter can do -- you look for something,
@@ -2513,11 +2513,12 @@ fn event_loop(
                         // to remove. The divider lights up and the footer
                         // changes, so the move is visible even when there is
                         // nothing to scroll once you are there.
-                        if matches!(outcome, Outcome::Nothing)
-                            && other == Action::Open
-                            && paned
-                            && cur.is_some()
-                        {
+                        //
+                        // Among boxes `l` is mostly the next one, so `space` is
+                        // that door from any of them. After the screen, which
+                        // may tick a row with it.
+                        let door = other == Action::Open || (boxes && other == Action::Key(' '));
+                        if matches!(outcome, Outcome::Nothing) && door && paned && cur.is_some() {
                             frame.focus = Focus::Pane;
                         }
                     }

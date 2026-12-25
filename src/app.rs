@@ -1036,6 +1036,7 @@ fn event_loop(
         // items has the framework's drawn like them. For any other screen they
         // are put together as the one string they always were.
         let key = FooterItem::new;
+        let boxes = frame.screen.boxes();
         let styled = frame.screen.footer_items();
         let said = match &frame.edit {
             // The field IS the footer. A separate line for it would cost a row
@@ -1080,19 +1081,27 @@ fn event_loop(
                 };
                 // The pane is not on the screen to be seen, so it has to be
                 // said that there is one.
+                // Among boxes that is `$`: `l` goes to the next one first, and
+                // from any but the last in a row it never gets to the pane.
+                let across = if boxes { "$" } else { "l" };
                 let beside = (frame.focus == Focus::List && paned && !columns.right())
-                    .then(|| key("l", "opens what is beside this"));
+                    .then(|| key(across, "opens what is beside this"));
+                // For the same reason it is said with the pane in sight, where
+                // a plain list has `l` go straight there.
+                let to_pane = (frame.focus == Focus::List && paned && boxes && columns.right())
+                    .then(|| key("$", "to the pane"));
+                let mut extra: Vec<_> = to_pane.into_iter().collect();
                 // Said out loud, because a list that is quietly hiding rows is
                 // the worst thing a filter can do -- you look for something,
                 // it is not there, and nothing says why. Added to whichever
                 // region's keys are showing, not put in place of them.
-                let filtering = (!frame.filter.is_empty()).then(|| {
-                    vec![
+                if !frame.filter.is_empty() {
+                    extra.extend([
                         FooterItem::note(format!("filtering on \"{}\"", frame.filter)),
                         key("/", "to change"),
                         key("esc", "to clear"),
-                    ]
-                });
+                    ]);
+                }
                 match styled {
                     None => {
                         let region = match (own, beside) {
@@ -1104,12 +1113,12 @@ fn event_loop(
                             ),
                             (None, None) => frame.screen.footer(),
                         };
-                        Said::Text(match filtering {
-                            None => region,
-                            Some(filtering) => format!(
+                        Said::Text(match extra.is_empty() {
+                            true => region,
+                            false => format!(
                                 "{region}{}{}",
                                 crate::command::DOT,
-                                crate::footer::said(&filtering)
+                                crate::footer::said(&extra)
                             ),
                         })
                     }
@@ -1119,8 +1128,8 @@ fn event_loop(
                             (None, Some(beside)) => vec![vec![beside], items],
                             (None, None) => vec![items],
                         };
-                        if let (Some(last), Some(filtering)) = (lines.last_mut(), filtering) {
-                            last.extend(filtering);
+                        if let Some(last) = lines.last_mut() {
+                            last.extend(extra);
                         }
                         Said::Items(lines)
                     }
@@ -1208,7 +1217,6 @@ fn event_loop(
         // own to draw in. Whatever draws in a column, or counts its rows, is
         // told here and nowhere else.
         let spans = spans(columns, &split, cols, framed);
-        let boxes = frame.screen.boxes();
         let seats: [Option<Seat>; 3] = std::array::from_fn(|i| {
             let seat = spans[i].map(|span| seat(COLUMNS[i], span, &geo, screen_rows))?;
             // Boxes in a card would be a border around borders.

@@ -92,6 +92,10 @@ const CHECKS: &[(&str, Check)] = &[
         "boxes_are_walked_as_they_stand",
         boxes_are_walked_as_they_stand,
     ),
+    (
+        "among_boxes_the_footer_names_the_key_to_the_pane",
+        among_boxes_the_footer_names_the_key_to_the_pane,
+    ),
     ("boxes_scroll_with_the_cursor", boxes_scroll_with_the_cursor),
     (
         "a_filter_leaves_the_cards_it_finds",
@@ -1607,6 +1611,26 @@ fn boxes_are_walked_as_they_stand() -> Result<(), String> {
     t.send("ll")?;
     t.wait("past the last card, the pane", |t| {
         lit_cards(t, 0).last() == Some(&(columns_of(t, 0, CORNERS[0]).len() - 1))
+    })
+}
+
+/// The footer said `l`, which goes to the next card, so from any but the last in
+/// a row nothing on the screen told how to get to that card's pane.
+fn among_boxes_the_footer_names_the_key_to_the_pane() -> Result<(), String> {
+    let mut t = Term::open("boxes", 40, 140)?;
+    t.wait("the first of a row, and the way to its pane", |t| {
+        held(t).as_deref() == Some("ada") && t.footer().contains("$ to the pane")
+    })?;
+    t.send("$")?;
+    t.wait("the pane", |t| {
+        lit_cards(t, 0).last() == Some(&(columns_of(t, 0, CORNERS[0]).len() - 1))
+            && !t.footer().contains("$ to the pane")
+    })?;
+    t.send("h")?;
+    t.wait("the same card", |t| held(t).as_deref() == Some("ada"))?;
+    t.resize(40, 60)?;
+    t.wait("the same key with the pane out of sight", |t| {
+        t.shows("$ opens what is beside") && !t.shows("l opens what is beside")
     })
 }
 

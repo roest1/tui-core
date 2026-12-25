@@ -148,8 +148,12 @@ const CHECKS: &[(&str, Check)] = &[
     ),
     ("a_card_costs_a_list_two_rows", a_card_costs_a_list_two_rows),
     (
-        "what_is_around_the_cards_goes_with_the_footer",
-        what_is_around_the_cards_goes_with_the_footer,
+        "what_is_around_the_cards_is_the_background",
+        what_is_around_the_cards_is_the_background,
+    ),
+    (
+        "a_card_is_filled_to_its_sides_and_no_further",
+        a_card_is_filled_to_its_sides_and_no_further,
     ),
     (
         "cards_start_under_the_tab_strip",
@@ -1306,7 +1310,7 @@ fn each_column_is_a_card_of_its_own() -> Result<(), String> {
             return Err(format!("  not one cell between two cards\n{}", t.grid));
         }
     }
-    // Inside a card is the terminal's own background.
+    // This terminal does not say its colors, so a card is an outline.
     if t.grid.lifted[5][left[1] + 1] || t.grid.lifted[5][left[2] + 1] {
         return Err(format!("  the inside of a card is shaded\n{}", t.grid));
     }
@@ -1435,11 +1439,12 @@ fn cards_start_under_the_tab_strip() -> Result<(), String> {
     })
 }
 
-/// The cells around the cards are the footer's, or the screen's: never a third
-/// thing that ends before either.
-fn what_is_around_the_cards_goes_with_the_footer() -> Result<(), String> {
-    // How far down the cards start, and what is shaded on each.
-    for (name, top, shaded) in [
+/// The gaps between the cards, and the tabs over them, are the screen's own
+/// background whatever the footer is on: shaded, they stood in front of the
+/// cards.
+fn what_is_around_the_cards_is_the_background() -> Result<(), String> {
+    // How far down the cards start, and whether the footer has a strip.
+    for (name, top, strip) in [
         ("framed-strip", 2, true),
         ("framed-tabs", 2, false),
         ("framed", 0, false),
@@ -1450,18 +1455,46 @@ fn what_is_around_the_cards_goes_with_the_footer() -> Result<(), String> {
             whole(t) && columns_of(t, top, CORNERS[0]).len() == 3
         })?;
         let ends = columns_of(&t, top, CORNERS[1]);
-        let across = |row: usize| (0..140).map(move |x| (row, x));
-        // The tabs and their rule, the footer, and between the cards from the
-        // one to the other with no row left out.
-        let mut around: Vec<_> = (0..top).chain([27]).flat_map(across).collect();
-        around.extend((top..27).flat_map(|row| ends[..2].iter().map(move |end| (row, end + 1))));
-        let is = |&(row, x): &(usize, usize)| t.grid.lifted[row][x];
-        if around.iter().any(|cell| is(cell) != shaded) {
-            return Err(format!("  {name}: shaded should be {shaded}\n{}", t.grid));
+        let shaded = |row: usize, x: usize| t.grid.lifted[row][x];
+        let tabs = (0..top).any(|row| (0..140).any(|x| shaded(row, x)));
+        let gaps = (top..27).any(|row| ends[..2].iter().any(|end| shaded(row, end + 1)));
+        if tabs || gaps {
+            return Err(format!("  {name}: shaded around the cards\n{}", t.grid));
         }
-        // A card is on the screen's own background, its border too.
-        if (0..=ends[0]).any(|x| is(&(top, x)) || is(&(26, x))) {
-            return Err(format!("  {name}: the card is shaded\n{}", t.grid));
+        if (0..140).any(|x| shaded(27, x) != strip) {
+            return Err(format!("  {name}: strip should be {strip}\n{}", t.grid));
+        }
+    }
+    Ok(())
+}
+
+/// In a terminal that says its colors a card is lifted from side to side, with
+/// no hole in it where a text reset its colors or a card in it has its line,
+/// and nothing is lifted beside one.
+fn a_card_is_filled_to_its_sides_and_no_further() -> Result<(), String> {
+    for (name, shows) in [("framed", "reply"), ("boxes", "nothing else")] {
+        let mut t = Term::open_colored(name, 28, 140)?;
+        t.wait("the cards", |t| t.shows(shows) && t.shows("side-one"))?;
+        t.quiet()?;
+        let (left, right) = (columns_of(&t, 0, CORNERS[0]), columns_of(&t, 0, CORNERS[1]));
+        if (left.len(), right.len()) != (3, 3) {
+            return Err(format!("  {name}: not three across\n{}", t.grid));
+        }
+        let mut filled = 0;
+        for row in 0..27 {
+            for x in 0..140 {
+                let mut cards = left.iter().zip(&right);
+                let card = cards.find(|(&l, &r)| l < x && x < r);
+                // Between two boxes a row has no sides, and on an edge corners.
+                let inside = card.is_some_and(|(&l, _)| t.grid.cells[row][l] == SIDE);
+                if t.grid.lifted[row][x] != inside {
+                    return Err(format!("  {name}: cell {x} of row {row}\n{}", t.grid));
+                }
+                filled += usize::from(inside);
+            }
+        }
+        if filled == 0 {
+            return Err(format!("  {name}: nothing is filled\n{}", t.grid));
         }
     }
     Ok(())
@@ -2970,6 +3003,8 @@ struct Term {
     raw: Vec<u8>,
     /// Whether to answer the probe, as a terminal does.
     answers: bool,
+    /// Whether it says its two colors when asked.
+    colored: bool,
     /// The column the cursor is on after the probe's emoji, for a terminal
     /// that says.
     shield: Option<u16>,
@@ -2983,6 +3018,13 @@ impl Term {
     /// A terminal that says nothing until the check speaks for it.
     fn open_unanswered(screen: &str, rows: u16, cols: u16) -> Result<Self, String> {
         Self::spawn(screen, rows, cols, false).map_err(|e| format!("  could not start: {e}"))
+    }
+
+    /// A terminal that says what its two colors are.
+    fn open_colored(screen: &str, rows: u16, cols: u16) -> Result<Self, String> {
+        let mut term = Self::open(screen, rows, cols)?;
+        term.colored = true;
+        Ok(term)
     }
 
     fn spawn(screen: &str, rows: u16, cols: u16, answers: bool) -> io::Result<Self> {
@@ -3032,6 +3074,7 @@ impl Term {
             grid: Grid::new(rows, cols),
             raw: Vec::new(),
             answers,
+            colored: false,
             shield: None,
         })
     }
@@ -3070,6 +3113,9 @@ impl Term {
         let chunk = &chunk[..n];
         if let (Some(col), true) = (self.shield, contains(chunk, b"\x1b[6n")) {
             self.send(&format!("\x1b[1;{col}R"))?;
+        }
+        if self.colored && contains(chunk, b"\x1b[c") {
+            self.send("\x1b]11;rgb:1919/1717/2424\x07\x1b]10;rgb:e0e0/dede/f4f4\x07")?;
         }
         if self.answers && contains(chunk, b"\x1b[c") {
             self.send("\x1b[?65;1c")?;

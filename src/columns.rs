@@ -34,6 +34,7 @@ pub(crate) const CARD: u16 = 2;
 ///
 /// One, and it costs a framed screen nothing: it is the cell a flat one draws
 /// its divider in, which `Columns` leaves between two spans either way.
+#[cfg(test)]
 pub(crate) const GAP: u16 = 1;
 
 /// The left column(s) of one tab: how many levels `<` has collapsed, and the

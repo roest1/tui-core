@@ -31,9 +31,10 @@ use crossterm::{cursor, queue, style, terminal};
 
 use crate::canvas::Region;
 pub use crate::columns::list_label_cells;
-use crate::columns::{badges_width, crowded, dropped, is_dropped, Columns, Room, CARD, GAP};
+use crate::columns::{badges_width, crowded, dropped, is_dropped, Columns, Room, CARD};
 use crate::command::Bar;
 use crate::dock::{At, Berth, Docked, Look, Tool, Typed, Walked};
+use crate::edge::{background, on, CardEdge};
 use crate::filter::Place;
 use crate::glide::{Glide, Lift, Places};
 use crate::grid::Grid;
@@ -984,6 +985,9 @@ fn event_loop(
         // part of what decides how many of them the window has room for.
         let look = frame.screen.chrome();
         let framed = look == Chrome::Framed;
+        // What is in a card is drawn on the card.
+        let levels = framed.then(surfaces).flatten();
+        let surface = levels.map_or(String::new(), |[card, _]| background(card));
         let card = if framed { CARD } else { 0 };
         let fit = frame.room().fit(if sided { &side } else { &rows }, cols);
         let crowded = crowded(&split, cols, fit, card);
@@ -1528,11 +1532,12 @@ fn event_loop(
                 draw_pane(
                     &mut buf,
                     &pane,
-                    s.inner.x,
-                    s.inner.y,
-                    s.inner.w,
-                    region.map_or(ph, |r| r.y - s.inner.y),
+                    Rect {
+                        h: region.map_or(ph, |r| r.y - s.inner.y),
+                        ..s.inner
+                    },
                     frame.pane_top,
+                    &surface,
                 )?;
             }
             canvas_at = region;
@@ -1567,6 +1572,7 @@ fn event_loop(
                     pictures: !boxed,
                     popup: popup_at,
                     stepping: false,
+                    surface: &surface,
                 },
                 y,
                 side_h,
@@ -1597,12 +1603,13 @@ fn event_loop(
                     .then(|| (frame.reticle.row(), frame.reticle.spread())),
             };
             for line in 0..list_h {
-                let pieces = tiles.line(&rows, &vis, frame.top + line, mark);
+                let pieces = tiles.line(&rows, &vis, frame.top + line, mark, levels);
                 let mut whole: Vec<u8> = Vec::new();
                 let y = at.y + line as u16;
                 let blank = " ".repeat(tiles.width().into());
                 queue!(whole, cursor::MoveTo(at.x, y), style::Print(blank))?;
                 for (x, text) in pieces {
+                    buf.extend(crate::image::before_line(&text));
                     queue!(whole, cursor::MoveTo(at.x + x, y), style::Print(text))?;
                 }
                 send(&mut buf, &mut painted, (at.x, y), whole)?;
@@ -1627,6 +1634,7 @@ fn event_loop(
                     pictures: !boxed,
                     popup: popup_at,
                     stepping,
+                    surface: &surface,
                 },
                 y,
                 list_h,
@@ -1660,6 +1668,7 @@ fn event_loop(
                 // A corner that is a picture, sent before the row that has it
                 // and whether or not the row is.
                 buf.extend(crate::image::before_line(&String::from_utf8_lossy(&line)));
+                let line = laid_on(line, &surface);
                 send(&mut buf, &mut painted, (berth.x, berth.y + n as u16), line)?;
             }
         }
@@ -2812,9 +2821,8 @@ fn draw_frame(
         seats,
         boxes,
     } = *c;
-    let info = crate::term_info();
-    let sheet = geo.card.is_some() && on_strip(screen);
-    let around = sheet.then(|| backdrop(info.fg, info.bg)).flatten();
+    let fill = geo.card.and_then(|_| surfaces()).map(|[card, _]| card);
+    let surface = fill.map_or(String::new(), background);
     let tabs_focused = focus == Focus::Tabs;
     let pane_focused = focus == Focus::Pane;
     if let Some(keep) = keep {
@@ -2841,21 +2849,6 @@ fn draw_frame(
             out.write_all(&crate::image::before_line(&title))?;
             queue!(out, style::Print(format!("\x1b[1m{title}\x1b[0m")))?;
         }
-        // Above the cards and not in one, so on what is around them.
-        Some(t) if around.is_some() => {
-            let surface = around.as_deref().unwrap_or_default();
-            let blank = " ".repeat(cols as usize);
-            let rule = fg(240, "\u{2500}".repeat(cols as usize));
-            queue!(out, style::Print(format!("{surface}{blank}")))?;
-            queue!(out, cursor::MoveTo(0, 0))?;
-            let strip = tab_strip(t, cols, tabs_focused);
-            out.write_all(&laid(strip.as_bytes(), surface, 0))?;
-            queue!(
-                out,
-                cursor::MoveTo(0, 1),
-                style::Print(format!("{surface}{rule}"))
-            )?;
-        }
         Some(t) => {
             queue!(out, style::Print(tab_strip(t, cols, tabs_focused)))?;
             // The rule spans the FULL width, above both columns -- the strip
@@ -2874,23 +2867,16 @@ fn draw_frame(
             let Some(Seat { outer, inner }) = *seat else {
                 continue;
             };
-            // The cells between this card and the one on its left.
-            if let (Some(surface), Some(x)) = (&around, outer.x.checked_sub(GAP)) {
-                let between = format!("{surface}{}\x1b[0m", " ".repeat(GAP.into()));
-                for r in outer.y..outer.y + outer.h {
-                    queue!(out, cursor::MoveTo(x, r), style::Print(&between))?;
-                }
-            }
             if boxes && *column == Column::List {
                 continue;
             }
             let colour = if lit == Some(*column) { 211 } else { 240 };
-            draw_card(out, outer, colour)?;
+            draw_card(out, outer, colour, fill, keep)?;
             if let Some(y) = geo.rule {
                 queue!(
                     out,
                     cursor::MoveTo(inner.x, y),
-                    style::Print(fg(240, "\u{2500}".repeat(inner.w.into())))
+                    style::Print(on(&surface, fg(240, "\u{2500}".repeat(inner.w.into()))))
                 )?;
             }
         }
@@ -2927,22 +2913,26 @@ fn draw_frame(
         for (column, items) in COLUMNS.iter().zip(heads) {
             for item in items {
                 out.write_all(&crate::image::before_line(&item.text))?;
-                let on = item.stop == Some(stop) && focus == Focus::Header(*column);
-                if on {
+                let held = item.stop == Some(stop) && focus == Focus::Header(*column);
+                if held {
                     // The same brackets a row wears, the same two cells out.
                     queue!(
                         out,
                         cursor::MoveTo(item.x.saturating_sub(2), y),
-                        style::Print(fg(211, '[')),
+                        style::Print(on(&surface, fg(211, '['))),
                         cursor::MoveTo(item.x + item.cells + 1, y),
-                        style::Print(fg(211, ']'))
+                        style::Print(on(&surface, fg(211, ']')))
                     )?;
                 }
-                let text = match on {
+                let text = match held {
                     true => lit(&item.text),
                     false => format!("{}\x1b[0m", item.text),
                 };
-                queue!(out, cursor::MoveTo(item.x, y), style::Print(text))?;
+                queue!(
+                    out,
+                    cursor::MoveTo(item.x, y),
+                    style::Print(on(&surface, text))
+                )?;
             }
         }
     }
@@ -2959,33 +2949,45 @@ fn lit(text: &str) -> String {
     format!("\x1b[1;38;5;255m{text} \x1b[0m")
 }
 
-/// The border of a card that fills `outer`, in `colour`. One too narrow or too
-/// short to have an inside is not drawn.
-fn draw_card(out: &mut impl Write, outer: Rect, colour: u8) -> io::Result<()> {
+/// The card that fills `outer`: its border in `colour` and its inside on
+/// `fill`, but for the rows of `keep`, which are left as they are. One too
+/// narrow or too short to have an inside is not drawn.
+fn draw_card(
+    out: &mut impl Write,
+    outer: Rect,
+    colour: u8,
+    fill: Option<[u8; 3]>,
+    keep: Option<Region>,
+) -> io::Result<()> {
     let (Some(across), Some(last)) = (outer.w.checked_sub(CARD), outer.h.checked_sub(2)) else {
         return Ok(());
     };
-    let line = "\u{2500}".repeat(across.into());
-    let right = outer.x + outer.w - 1;
-    queue!(
-        out,
-        cursor::MoveTo(outer.x, outer.y),
-        style::Print(fg(colour, format!("\u{256d}{line}\u{256e}")))
-    )?;
-    for r in outer.y + 1..outer.y + 1 + last {
+    let edge = CardEdge::new(across.into(), colour, fill);
+    for piece in [&edge.top, &edge.row, &edge.bottom] {
+        out.write_all(&crate::image::before_line(piece))?;
+    }
+    let mut put = |x: u16, y: u16, text: &str| {
         queue!(
             out,
-            cursor::MoveTo(outer.x, r),
-            style::Print(fg(colour, '\u{2502}')),
-            cursor::MoveTo(right, r),
-            style::Print(fg(colour, '\u{2502}'))
-        )?;
+            cursor::MoveTo(x, y),
+            style::Print(text),
+            style::Print("\x1b[0m")
+        )
+    };
+    put(outer.x, outer.y, &edge.top)?;
+    for y in outer.y + 1..outer.y + 1 + last {
+        // A canvas in another column's card leaves this one's inside alone.
+        let kept = keep.is_some_and(|k| {
+            (k.y..k.y + k.height).contains(&y) && (outer.x..outer.x + outer.w).contains(&k.x)
+        });
+        if kept || fill.is_none() {
+            put(outer.x, y, &edge.sides[0])?;
+            put(outer.x + outer.w - 1, y, &edge.sides[1])?;
+        } else {
+            put(outer.x, y, &edge.row)?;
+        }
     }
-    queue!(
-        out,
-        cursor::MoveTo(outer.x, outer.y + 1 + last),
-        style::Print(fg(colour, format!("\u{2570}{line}\u{256f}")))
-    )
+    put(outer.x, outer.y + 1 + last, &edge.bottom)
 }
 
 /// One item of a header, where it is drawn.
@@ -3276,6 +3278,9 @@ struct View<'a> {
     /// bar is then all that marks a block under the cursor: the band would
     /// pick out one row of it, and no key is about one row.
     stepping: bool,
+    /// What the rows are on, as an escape sequence, or nothing for the screen's
+    /// own background.
+    surface: &'a str,
 }
 
 /// The bytes last written for each row of each region, by its first cell. A row
@@ -3314,6 +3319,7 @@ fn draw_rows(
         lifts,
         marks,
         stepping,
+        surface,
     } = *view;
     // `x0` is where this region starts and `left` where it ends, so one
     // function draws the narrow column, the full width, or the right-hand list
@@ -3353,7 +3359,7 @@ fn draw_rows(
             if barred {
                 queue!(whole, cursor::MoveTo(x0 + BAR_AT, y), style::Print(&bar))?;
             }
-            send(out, painted, (x0, y), whole)?;
+            send(out, painted, (x0, y), laid_on(whole, surface))?;
             continue;
         };
         if barred {
@@ -3371,7 +3377,7 @@ fn draw_rows(
                 style::Print(fg(color, ruled(&row.label, cells)))
             )?;
             whole.append(&mut line);
-            send(out, painted, (x0, y), whole)?;
+            send(out, painted, (x0, y), laid_on(whole, surface))?;
             continue;
         }
 
@@ -3506,7 +3512,7 @@ fn draw_rows(
             None => whole.extend_from_slice(&line),
         }
         line.clear();
-        send(out, painted, (x0, y), whole)?;
+        send(out, painted, (x0, y), laid_on(whole, surface))?;
     }
     if crate::image::supported() {
         out.write_all(&crate::image::sync(x0, left, &want))?;
@@ -3570,6 +3576,12 @@ fn band(fg: [u8; 3], bg: [u8; 3], focused: bool) -> String {
 /// something picked.
 const RAISED: u32 = 7;
 
+/// The same for a card on the background, under what is raised in it. About half
+/// of `RAISED`, so that the two steps look alike: from rose-pine's base, 3 and
+/// 2.5 of OKLab's hundred of lightness, which is where its own `surface` and
+/// `overlay` are.
+const CARDED: u32 = 4;
+
 /// How far to the foreground the line inside a raised box is: seen on the
 /// surface, and quieter than the box's own line (`BAR`).
 const FAINT: u32 = 20;
@@ -3615,7 +3627,7 @@ fn tint(fg: [u8; 3], bg: [u8; 3], pct: u32) -> String {
 /// What xterm draws color `index` of the 256 as, for a terminal that was not
 /// asked or did not say. The first sixteen are a theme's own and come back
 /// as a middle grey.
-fn xterm(index: u8) -> [u8; 3] {
+pub(crate) fn xterm(index: u8) -> [u8; 3] {
     const STEPS: [u8; 6] = [0, 95, 135, 175, 215, 255];
     match index {
         0..=15 => [128; 3],
@@ -3649,23 +3661,20 @@ pub(crate) fn shade(fg: [u8; 3], bg: [u8; 3]) -> [u8; 3] {
     bg.map(|v| (u32::from(v) * (100 - pct) / 100) as u8)
 }
 
-/// Whether the footer of `screen` is on the darker surface from edge to edge.
-fn on_strip(screen: &dyn Screen) -> bool {
-    screen.footer_strip() && screen.footer_items().is_some()
-}
-
-/// The background of the cells around the cards: the footer's surface, so the
-/// cards are on one sheet with it and only what is in them is on the
-/// terminal's own background.
+/// The surfaces of a framed screen (`Chrome::Framed`): that of a card, and that
+/// of a card in a card. Each is nearer to the reader than what it is on, and so
+/// further from the background.
 ///
-/// Only under a footer that is on it (`on_strip`). Over any other, the cells
-/// between two cards were bars that stopped a row short of the window's end.
+/// The cells between two cards are the background itself, which is also what a
+/// terminal draws around its grid. Painted black they were the strongest shape
+/// on the screen and stood in front of the cards.
 ///
-/// None where there is nothing darker to make it of, and the cards are then
-/// outlines.
-fn backdrop(fg: [u8; 3], bg: [u8; 3]) -> Option<String> {
-    let [r, g, b] = shade(fg, bg);
-    ([r, g, b] != bg).then(|| format!("\x1b[48;2;{r};{g};{b}m"))
+/// `None` where the terminal did not say its colors: the cards are then
+/// outlines on whatever it has.
+fn surfaces() -> Option<[[u8; 3]; 2]> {
+    let info = crate::term_info();
+    info.colors
+        .then(|| [CARDED, RAISED].map(|pct| toward(info.fg, info.bg, pct)))
 }
 
 /// Write a row, unless it is what is there.
@@ -3720,6 +3729,14 @@ fn sunk(line: &[u8]) -> Vec<u8> {
 /// dimmest, a pull request's number, was all but gone from the picked row.
 fn on_band(line: &[u8], band: &str) -> Vec<u8> {
     laid(line, band, 6)
+}
+
+/// `line` on `surface`, or as it is without one. A band in it stays.
+fn laid_on(line: Vec<u8>, surface: &str) -> Vec<u8> {
+    match surface.is_empty() {
+        true => line,
+        false => laid(&line, surface, 0),
+    }
 }
 
 /// `line` on the background `band`, put back after every reset in it, with its
@@ -4307,13 +4324,18 @@ fn leap(
 fn draw_pane(
     out: &mut impl Write,
     pane: &Pane,
-    x: u16,
-    y: u16,
-    width: u16,
-    height: u16,
+    at: Rect,
     // First text line to draw, for a pane with focus and more than fits.
     scroll: usize,
+    // What the pane is on, as `View::surface`.
+    surface: &str,
 ) -> io::Result<()> {
+    let Rect {
+        x,
+        y,
+        w: width,
+        h: height,
+    } = at;
     let text_h = (pane.lines.len() + 1).min(height as usize) as u16;
     // No picture, no picture region. Reserving it regardless pushed every
     // TEXT-ONLY pane to the bottom of the screen, under a rule that separated
@@ -4344,7 +4366,7 @@ fn draw_pane(
     let ruled = img_h >= 3;
     let text_y = if ruled { y + img_h + 1 } else { y + img_h };
 
-    let blank = " ".repeat(width as usize);
+    let blank = on(surface, " ".repeat(width as usize));
     for r in text_y..(y + height) {
         queue!(out, cursor::MoveTo(x, r), style::Print(&blank))?;
     }
@@ -4352,7 +4374,7 @@ fn draw_pane(
         queue!(
             out,
             cursor::MoveTo(x, y + img_h),
-            style::Print(fg(240, "\u{2500}".repeat(width as usize)))
+            style::Print(on(surface, fg(240, "\u{2500}".repeat(width as usize))))
         )?;
     }
     for (i, line) in pane.lines.iter().skip(scroll).enumerate() {
@@ -4362,7 +4384,7 @@ fn draw_pane(
         }
         let line = truncate(line, width);
         out.write_all(&crate::image::before_line(&line))?;
-        queue!(out, cursor::MoveTo(x, row), style::Print(line))?;
+        queue!(out, cursor::MoveTo(x, row), style::Print(on(surface, line)))?;
     }
     Ok(())
 }
@@ -4575,12 +4597,12 @@ pub(crate) fn truncate(s: &str, width: u16) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{backdrop, draw_card, head_span, laid, seat, spans, Rect, Seat};
     use super::{
         band, draw_rows, fg, filled, first_selectable, footer_lines, full_label_cells, item, jump,
         kept, landed, layout, leap, on_band, poll_timeout, rest, ruled, scrolled, seek, settled,
         shade, stride, title_line, under_cursor, Duration, Focus, View, BAR, BAR_KEYS, FRAME,
     };
+    use super::{draw_card, head_span, seat, spans, toward, Rect, Region, Seat, CARDED, RAISED};
     use super::{followed, tail};
     use super::{place, Placed, COLUMNS, MARGIN};
     use crate::columns::{Columns, CARD, GAP};
@@ -4746,6 +4768,7 @@ mod tests {
                 lifts: &[],
                 marks: 0,
                 stepping: false,
+                surface: "",
             };
             let mut out = Vec::new();
             let mut painted = super::Painted::new();
@@ -4784,6 +4807,7 @@ mod tests {
                 lifts: &[],
                 marks: 0,
                 stepping: false,
+                surface: "",
             };
             let mut out = Vec::new();
             let mut painted = super::Painted::new();
@@ -5081,31 +5105,51 @@ mod tests {
             let Seat { outer, inner } = seat(Column::List, (0, cols), &geo, rows);
             assert!(inner.w <= outer.w && inner.h >= 1);
             let mut out = Vec::new();
-            draw_card(&mut out, outer, 240).unwrap();
+            draw_card(&mut out, outer, 240, None, None).unwrap();
             assert_eq!(out.is_empty(), outer.w < 2 || outer.h < 2, "{rows}x{cols}");
         }
     }
 
     #[test]
     fn a_card_is_drawn_corner_to_corner() {
-        let mut out = Vec::new();
         let outer = Rect {
             x: 2,
             y: 1,
             w: 4,
-            h: 3,
+            h: 4,
         };
-        draw_card(&mut out, outer, 211).unwrap();
-        let pink = |text: &str| format!("\x1b[38;5;211m{text}\x1b[0m");
-        assert_eq!(
-            String::from_utf8(out).unwrap(),
-            [
-                format!("\x1b[2;3H{}", pink("\u{256d}\u{2500}\u{2500}\u{256e}")),
-                format!("\x1b[3;3H{}\x1b[3;6H{}", pink("\u{2502}"), pink("\u{2502}")),
-                format!("\x1b[4;3H{}", pink("\u{2570}\u{2500}\u{2500}\u{256f}")),
-            ]
-            .concat()
-        );
+        let drawn = |fill, keep| {
+            let mut out = Vec::new();
+            draw_card(&mut out, outer, 211, fill, keep).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let plain = |s: &str| crate::width::unstyled(s).into_owned();
+        let outline = drawn(None, None);
+        for (at, text) in [
+            ("2;3", "\u{256d}\u{2500}\u{2500}\u{256e}"),
+            ("3;3", "\u{2502}"),
+            ("3;6", "\u{2502}"),
+            ("5;3", "\u{2570}\u{2500}\u{2500}\u{256f}"),
+        ] {
+            let put = format!("\x1b[{at}H");
+            let (_, after) = outline.split_once(&put).expect(at);
+            assert!(plain(after).starts_with(text), "{at}: {after:?}");
+        }
+        assert!(!outline.contains("\x1b[48;"), "an outline has no surface");
+
+        // Filled, every row but the ones of a canvas in it.
+        let row = "\x1b[48;2;1;2;3m  ";
+        let fill = Some([1, 2, 3]);
+        assert_eq!(drawn(fill, None).matches(row).count(), 2);
+        let canvas = |x| Region {
+            x,
+            y: 3,
+            width: 2,
+            height: 1,
+        };
+        assert_eq!(drawn(fill, Some(canvas(3))).matches(row).count(), 1);
+        // One beside the card is no concern of it.
+        assert_eq!(drawn(fill, Some(canvas(9))).matches(row).count(), 2);
     }
 
     /// `│ [ Acme ]` at one end and `[ new ] │` at the other: a stop in a card
@@ -5130,18 +5174,31 @@ mod tests {
         assert_eq!(head_span(flat, false), (0, 26));
     }
 
-    /// The cards are on the footer's surface. Black has nothing darker.
+    /// A card is lifted off the background and a card in it off the card, in a
+    /// dark theme and a light one, and neither as far as a row that is picked.
     #[test]
-    fn what_is_around_the_cards_is_darker_or_not_there() {
-        let (fg, bg) = ([0xc0, 0xca, 0xf5], [0x1a, 0x1b, 0x26]);
-        let [r, g, b] = shade(fg, bg);
-        assert_eq!(backdrop(fg, bg), Some(format!("\x1b[48;2;{r};{g};{b}m")));
-        assert_eq!(backdrop([0xff; 3], [0; 3]), None);
-        // What is drawn on it stays on it after a reset, in its own greys.
-        let strip = laid(b"\x1b[38;5;240mOne\x1b[0m Two", "<S>", 0);
+    fn each_card_is_nearer_than_what_it_is_on() {
+        let apart = |a: [u8; 3], b: [u8; 3]| -> u32 {
+            let each = a.iter().zip(b);
+            each.map(|(&a, b)| u32::from(a.abs_diff(b))).sum()
+        };
+        let (night, day) = ([0x19, 0x17, 0x24], [0xe0, 0xde, 0xf4]);
+        for (fg, bg) in [(day, night), (night, day)] {
+            let [card, inner, picked] = [CARDED, RAISED, 9].map(|pct| toward(fg, bg, pct));
+            assert!(0 < apart(card, bg) && apart(card, bg) < apart(inner, bg));
+            assert!(apart(inner, bg) < apart(picked, bg));
+        }
+    }
+
+    /// Text that resets its colors in the middle of a row does not open a hole
+    /// in the card, and a band in the row is not painted over.
+    #[test]
+    fn a_reset_in_a_card_goes_back_to_the_card() {
+        let row = b"\x1b[1mOne\x1b[0m Two \x1b[mThree\x1b[48;2;9;9;9mpicked\x1b[0m".to_vec();
+        assert_eq!(super::laid_on(row.clone(), ""), row);
         assert_eq!(
-            String::from_utf8(strip).unwrap(),
-            "<S>\x1b[38;5;240mOne\x1b[0m<S> Two\x1b[0m"
+            String::from_utf8(super::laid_on(row, "<S>")).unwrap(),
+            "<S>\x1b[1mOne\x1b[0m<S> Two \x1b[m<S>Three\x1b[48;2;9;9;9mpicked\x1b[0m<S>\x1b[0m"
         );
     }
 
@@ -5523,6 +5580,7 @@ mod tests {
                 lifts: &[],
                 marks: 4,
                 stepping,
+                surface: "",
             };
             let mut out = Vec::new();
             let mut painted = super::Painted::new();

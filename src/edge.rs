@@ -35,6 +35,55 @@ pub(crate) struct Edge<'a> {
     pictured: Option<Pictured>,
 }
 
+/// What a card is drawn with: a thin line through the middle of its cells, as
+/// an outline has, and the fill ending at that line.
+///
+/// Not an `Edge`, whose line is on the edges of its cells. That one is thicker,
+/// and two cards with one row between their lines came out touching.
+///
+/// Where the terminal draws no pictures the line is glyphs and the fill starts
+/// at the next cell.
+pub(crate) struct CardEdge {
+    pub top: String,
+    /// A row of the inside, blank, between its sides.
+    pub row: String,
+    pub bottom: String,
+    /// The left and the right cell of a row, for one whose inside is drawn by
+    /// somebody else.
+    pub sides: [String; 2],
+}
+
+impl CardEdge {
+    /// With `inner` cells between its sides, a line in `colour`, one of the
+    /// 256, and `fill` inside it, or the screen's own background without one.
+    pub fn new(inner: usize, colour: u8, fill: Option<[u8; 3]>) -> Self {
+        let pieces = fill.and_then(|fill| {
+            let stroke = crate::term_info().color(colour, crate::app::xterm(colour));
+            Pictured::of(Weight::Thin, stroke, fill)
+        });
+        let glyph = |c: &str| format!("\x1b[38;5;{colour}m{c}{OFF}");
+        let ([tl, t, tr], [l, r], [bl, b, br]) = match pieces {
+            Some(p) => (
+                [p.top_left, p.top, p.top_right],
+                [p.left, p.right],
+                [p.bottom_left, p.bottom, p.bottom_right],
+            ),
+            None => (
+                ["\u{256d}", ROUND.top, "\u{256e}"].map(glyph),
+                [ROUND.left, ROUND.right].map(glyph),
+                ["\u{2570}", ROUND.bottom, "\u{256f}"].map(glyph),
+            ),
+        };
+        let blank = on(&fill.map_or(String::new(), background), " ".repeat(inner));
+        Self {
+            top: format!("{tl}{}{tr}", t.repeat(inner)),
+            row: format!("{l}{blank}{r}"),
+            bottom: format!("{bl}{}{br}", b.repeat(inner)),
+            sides: [l, r],
+        }
+    }
+}
+
 impl<'a> Edge<'a> {
     /// In the colors of `look`, its lit one when the box has the keys.
     pub fn new(inner: usize, lit: bool, look: &'a Look) -> Self {
@@ -52,18 +101,18 @@ impl<'a> Edge<'a> {
                 .corners
                 .filter(|_| raised && inner >= 2)
                 .and_then(|paint| {
-                    Pictured::of(if lit { paint.lit } else { paint.dim }, paint.fill)
+                    Pictured::of(
+                        Weight::Heavy,
+                        if lit { paint.lit } else { paint.dim },
+                        paint.fill,
+                    )
                 }),
         }
     }
 
     /// `cells` over the surface, for what is drawn inside the box by itself.
     pub fn on_surface(&self, cells: String) -> String {
-        if self.surface.is_empty() {
-            return cells;
-        }
-        let laid = crate::app::laid(cells.as_bytes(), self.surface, 0);
-        String::from_utf8_lossy(&laid).into_owned()
+        on(self.surface, cells)
     }
 
     /// A row of the box: `inside`, which is `inner` cells, between its sides.
@@ -111,6 +160,21 @@ impl<'a> Edge<'a> {
     }
 }
 
+/// `color` as the escape sequence of a background.
+pub(crate) fn background([r, g, b]: [u8; 3]) -> String {
+    format!("\x1b[48;2;{r};{g};{b}m")
+}
+
+/// `text` on `surface`, an escape sequence or nothing. What in the text has a
+/// surface of its own keeps it.
+pub(crate) fn on(surface: &str, text: String) -> String {
+    if surface.is_empty() {
+        return text;
+    }
+    let laid = crate::app::laid(text.as_bytes(), surface, 0);
+    String::from_utf8_lossy(&laid).into_owned()
+}
+
 /// `label` as a button: in `ink` on `fill`, a cell of `fill` on each side of
 /// it, with rounded corners where the terminal draws pictures in text and
 /// square ones elsewhere. As wide either way.
@@ -122,8 +186,8 @@ pub fn pill(label: &str, ink: [u8; 3], fill: [u8; 3]) -> String {
     let [fr, fg, fb] = fill;
     let on = format!("\x1b[1;38;2;{r};{g};{b};48;2;{fr};{fg};{fb}m");
     match (
-        piece(Piece::CapLeft, fill, fill),
-        piece(Piece::CapRight, fill, fill),
+        piece(Piece::CapLeft, Weight::Heavy, fill, fill),
+        piece(Piece::CapRight, Weight::Heavy, fill, fill),
     ) {
         (Some(left), Some(right)) => format!("{OFF}{left}{on}{label}{OFF}{right}{OFF}"),
         _ => format!("{on} {label} {OFF}"),
@@ -191,6 +255,16 @@ enum Piece {
     /// The end of a `pill`: filled, with its two outer corners round.
     CapLeft,
     CapRight,
+}
+
+/// Which line a piece is of.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Weight {
+    /// A raised box's, on the edge of its cell (`RAISED`).
+    Heavy,
+    /// A card's, through the middle of its cell. Every piece is one cell and
+    /// has the fill on its inner side.
+    Thin,
 }
 
 impl Piece {
@@ -275,31 +349,75 @@ fn piece_pixels(which: Piece, (w, h): (u32, u32), stroke: [u8; 3], fill: [u8; 3]
     out
 }
 
+/// `piece_pixels` for a card: one cell, and `fill` everywhere inside the line.
+fn thin_pixels(which: Piece, (w, h): (u32, u32), stroke: [u8; 3], fill: [u8; 3]) -> Vec<u8> {
+    let (wide, high) = (w as f32, h as f32);
+    // One pixel at the usual sizes of cell and two on a screen of twice the
+    // density, as a terminal draws the glyph.
+    let thick = (high / 25.0).round().max(1.0);
+    let (left, top) = (
+        ((wide - thick) / 2.0).floor(),
+        ((high - thick) / 2.0).floor(),
+    );
+    let radius = (wide * 0.4).max(thick);
+    let cover = |distance: f32| (0.5 - distance).clamp(0.0, 1.0);
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for py in 0..h {
+        for px in 0..w {
+            // Drawn as the left and the top, and turned over for the others.
+            let px = match which {
+                Piece::TopRight | Piece::BottomRight | Piece::Right => w - 1 - px,
+                _ => px,
+            };
+            let py = match which {
+                Piece::BottomLeft | Piece::BottomRight | Piece::Bottom => h - 1 - py,
+                _ => py,
+            };
+            // How far inside the outer edge of the line.
+            let (x, y) = (px as f32 + 0.5 - left, py as f32 + 0.5 - top);
+            let depth = match which {
+                Piece::Left | Piece::Right => x,
+                Piece::Top | Piece::Bottom => y,
+                _ if x < radius && y < radius => radius - (radius - x).hypot(radius - y),
+                _ => x.min(y),
+            };
+            let (shown, surface) = (cover(-depth), cover(thick - depth));
+            for i in 0..3 {
+                let mixed = f32::from(stroke[i]) * (1.0 - surface) + f32::from(fill[i]) * surface;
+                out.push(mixed.round() as u8);
+            }
+            out.push((shown * 255.0).round() as u8);
+        }
+    }
+    out
+}
+
 /// A piece's picture and the text that draws it. The picture is kept because
 /// the text is blank without it (`image::tiles`).
 type Drawn = (Arc<Vec<u8>>, String);
 
-/// What a piece was drawn from: which, the cell's size, the line, the surface.
-type From = (Piece, (u32, u32), [u8; 3], [u8; 3]);
+/// What a piece was drawn from: which, of which line, the cell's size, the
+/// line's color, the surface.
+type From = (Piece, Weight, (u32, u32), [u8; 3], [u8; 3]);
 
 /// The pieces drawn so far: a handful, eight in each color of the line.
 static PIECES: LazyLock<Mutex<HashMap<From, Drawn>>> = LazyLock::new(Default::default);
 
 /// `which` piece as text, `which.cells()` cells of it, or `None` where the
 /// terminal draws no pictures in text.
-fn piece(which: Piece, stroke: [u8; 3], fill: [u8; 3]) -> Option<String> {
+fn piece(which: Piece, weight: Weight, stroke: [u8; 3], fill: [u8; 3]) -> Option<String> {
     let cell = crate::term_info().cell;
     let mut held = PIECES.lock().ok()?;
-    if let Some((_, text)) = held.get(&(which, cell, stroke, fill)) {
+    if let Some((_, text)) = held.get(&(which, weight, cell, stroke, fill)) {
         return Some(text.clone());
     }
-    let pixels = piece_pixels(which, cell, stroke, fill);
-    let png = Arc::new(crate::image::png(
-        cell.0 * u32::from(which.cells()),
-        &pixels,
-    ));
-    let text = crate::image::tiles(&png, which.cells(), 1)?.pop()?;
-    held.insert((which, cell, stroke, fill), (png, text.clone()));
+    let (cells, pixels) = match weight {
+        Weight::Heavy => (which.cells(), piece_pixels(which, cell, stroke, fill)),
+        Weight::Thin => (1, thin_pixels(which, cell, stroke, fill)),
+    };
+    let png = Arc::new(crate::image::png(cell.0 * u32::from(cells), &pixels));
+    let text = crate::image::tiles(&png, cells, 1)?.pop()?;
+    held.insert((which, weight, cell, stroke, fill), (png, text.clone()));
     Some(text)
 }
 
@@ -319,8 +437,8 @@ struct Pictured {
 impl Pictured {
     /// In `stroke` around `fill`, or `None` where the terminal draws no
     /// pictures in text.
-    fn of(stroke: [u8; 3], fill: [u8; 3]) -> Option<Self> {
-        let of = |which| piece(which, stroke, fill);
+    fn of(weight: Weight, stroke: [u8; 3], fill: [u8; 3]) -> Option<Self> {
+        let of = |which| piece(which, weight, stroke, fill);
         Some(Self {
             top_left: of(Piece::TopLeft)?,
             top_right: of(Piece::TopRight)?,
@@ -393,6 +511,31 @@ mod tests {
             ] {
                 assert_eq!(at(&under, 2, 2 * w - 1 - x, h - 1 - y), c(x, y));
             }
+        }
+    }
+
+    /// A card's pieces are the screen outside a thin line and the fill inside
+    /// it, and a corner meets the sides beside it.
+    #[test]
+    fn a_card_is_filled_up_to_its_line() {
+        let (stroke, fill) = ([200, 0, 0], [0, 0, 200]);
+        for (w, h) in [(10, 25), (11, 22), (20, 50)] {
+            let draw = |which| {
+                let pixels = thin_pixels(which, (w, h), stroke, fill);
+                move |x: u32, y: u32| -> [u8; 4] {
+                    let i = ((y * w + x) * 4) as usize;
+                    pixels[i..i + 4].try_into().unwrap()
+                }
+            };
+            let (left, right) = (draw(Piece::Left), draw(Piece::Right));
+            let (top, corner) = (draw(Piece::Top), draw(Piece::TopLeft));
+            assert_eq!((left(0, 0)[3], top(0, 0)[3], corner(0, 0)[3]), (0, 0, 0));
+            let inside = [0, 0, 200, 255];
+            assert_eq!([left(w - 1, 0), right(0, 0), top(0, h - 1)], [inside; 3]);
+            let line = (0..w).filter(|&x| left(x, 0) == [200, 0, 0, 255]).count();
+            assert_eq!(line, if h == 50 { 2 } else { 1 });
+            assert!((0..w).all(|x| corner(x, h - 1) == left(x, h - 1)));
+            assert!((0..h).all(|y| corner(w - 1, y) == top(w - 1, y)));
         }
     }
 

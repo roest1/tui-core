@@ -12,6 +12,7 @@
 
 use crate::app::truncate;
 use crate::columns::badges_width;
+use crate::edge::{background, on, CardEdge};
 use crate::screen::{Card, Row};
 use crate::width::{clean, width};
 
@@ -293,14 +294,31 @@ impl Tiles {
 
     /// Line `y` of all there is, as what to print and the cell to print it at.
     /// What is not said is blank.
-    pub fn line(&self, rows: &[Row], vis: &[usize], y: usize, mark: Mark) -> Vec<(u16, String)> {
+    ///
+    /// `fills` is what a box is filled with and what a card in it is, or `None`
+    /// for outlines. A card in no box is filled as one: how light a card is
+    /// says that it is a card.
+    pub fn line(
+        &self,
+        rows: &[Row],
+        vis: &[usize],
+        y: usize,
+        mark: Mark,
+        fills: Option<[[u8; 3]; 2]>,
+    ) -> Vec<(u16, String)> {
         let mut out = Vec::new();
+        let [in_box, in_card] = match fills {
+            Some(fills) => fills.map(background),
+            None => Default::default(),
+        };
+        let [box_fill, card_fill] = [0, 1].map(|i| fills.map(|fills| fills[i]));
         for (b, span) in self.boxes.iter().enumerate() {
             if (span.y..span.end).contains(&y) {
-                let on = |s: &Slot| s.kind == Kind::Head && s.inside == Some(b);
-                let held = self.slots.get(mark.sel).is_some_and(on);
+                let head = |s: &Slot| s.kind == Kind::Head && s.inside == Some(b);
+                let held = self.slots.get(mark.sel).is_some_and(head);
                 let edge = edge(held, mark, None);
-                border(&mut out, (0, self.width), (span.y, span.end), y, edge);
+                let span = (span.y, span.end);
+                border(&mut out, (0, self.width), span, y, edge, box_fill);
             }
         }
         for (at, slot) in self.slots.iter().enumerate() {
@@ -308,13 +326,20 @@ impl Tiles {
                 continue;
             }
             let row = &rows[vis[at]];
+            let behind = match slot.inside {
+                Some(_) => in_box.as_str(),
+                None => "",
+            };
+            let from = out.len();
             match slot.kind {
                 Kind::Head | Kind::Line => named(&mut out, row, slot, at, mark),
                 Kind::Card => {
                     let plain = Card::default();
                     let card = row.card.as_ref().unwrap_or(&plain);
                     let edge = edge(at == mark.sel, mark, card.edge);
-                    border(&mut out, (slot.x, slot.w), (slot.y, slot.end()), y, edge);
+                    let span = (slot.y, slot.end());
+                    border(&mut out, (slot.x, slot.w), span, y, edge, card_fill);
+                    let texts = out.len();
                     match (y - slot.y).checked_sub(2) {
                         None if y == slot.y + 1 => named(&mut out, row, slot, at, mark),
                         None => {}
@@ -324,8 +349,11 @@ impl Tiles {
                             }
                         }
                     }
+                    lay(&mut out[texts..], &in_card);
                 }
             }
+            // The edge of a card too: what is outside its line is the box.
+            lay(&mut out[from..], behind);
         }
         out
     }
@@ -348,25 +376,37 @@ fn ink(colour: u8, text: impl std::fmt::Display) -> String {
     format!("\x1b[38;5;{colour}m{text}\x1b[0m")
 }
 
-/// What a box `w` wide has on line `y`: a corner to corner line, or two sides.
+/// Each of `pieces` on `surface`.
+fn lay(pieces: &mut [(u16, String)], surface: &str) {
+    for (_, text) in pieces {
+        *text = on(surface, std::mem::take(text));
+    }
+}
+
+/// What a box `w` wide has on line `y`: a corner to corner line, or two sides
+/// with `fill` between them if it has one.
 fn border(
     out: &mut Vec<(u16, String)>,
     (x, w): (u16, u16),
     (first, end): (usize, usize),
     y: usize,
     colour: u8,
+    fill: Option<[u8; 3]>,
 ) {
     let Some(across) = w.checked_sub(2) else {
         return;
     };
-    let line = "\u{2500}".repeat(across.into());
+    let edge = CardEdge::new(across.into(), colour, fill);
     if y == first {
-        out.push((x, ink(colour, format!("\u{256d}{line}\u{256e}"))));
+        out.push((x, edge.top));
     } else if y + 1 == end {
-        out.push((x, ink(colour, format!("\u{2570}{line}\u{256f}"))));
+        out.push((x, edge.bottom));
+    } else if fill.is_some() {
+        out.push((x, edge.row));
     } else {
-        out.push((x, ink(colour, '\u{2502}')));
-        out.push((x + w - 1, ink(colour, '\u{2502}')));
+        let [left, right] = edge.sides;
+        out.push((x, left));
+        out.push((x + w - 1, right));
     }
 }
 
@@ -459,6 +499,37 @@ mod tests {
         row
     }
 
+    /// A card's text is on the card and a box's on the box, and the sides of a
+    /// card have the box behind them.
+    #[test]
+    fn a_card_is_on_its_box_and_its_text_on_the_card() {
+        let (rows, vis) = (harbor(), (0..8).collect::<Vec<_>>());
+        let tiles = Tiles::of(&rows, &vis, 60);
+        let mark = Mark {
+            sel: 1,
+            brackets: None,
+        };
+        let line = |y| tiles.line(&rows, &vis, y, mark, Some([[1; 3], [2; 3]]));
+        let (in_box, in_card) = (background([1; 3]), background([2; 3]));
+        let find = |y, text: &str| {
+            let pieces = line(y);
+            let found = pieces.into_iter().find(|(_, piece)| piece.contains(text));
+            found.expect(text).1
+        };
+        // The nearest surface before the text is the one it is on.
+        let on_card = |piece: &str, text: &str| {
+            let (before, _) = piece.split_once(text).unwrap();
+            before.rfind(&in_card) > before.rfind(&in_box)
+        };
+        assert!(!on_card(&find(1, "north"), "north"));
+        let ada = tiles.slots[1].y;
+        assert!(on_card(&find(ada + 1, "ada"), "ada"));
+        assert!(on_card(&find(ada + 2, "line 0"), "line 0"));
+        // The box's own side is at 0 and has the screen behind it.
+        let side = line(ada + 1).into_iter().find(|(x, _)| *x > 0).unwrap().1;
+        assert!(side.starts_with(&in_box), "{side:?}");
+    }
+
     /// Two boxes, 60 wide: two cards across.
     ///
     ///   0 north   1 ada     2 brook
@@ -492,7 +563,7 @@ mod tests {
         };
         let line = |y| {
             let mut cells = vec![' '; width as usize];
-            for (x, text) in tiles.line(rows, &vis, y, mark) {
+            for (x, text) in tiles.line(rows, &vis, y, mark, None) {
                 for (i, c) in crate::width::unstyled(&text).chars().enumerate() {
                     cells[x as usize + i] = c;
                 }
@@ -537,7 +608,7 @@ mod tests {
                 brackets: Some((1, 4)),
             };
             for y in 0..tiles.height {
-                for (x, text) in tiles.line(&rows, &vis, y, mark) {
+                for (x, text) in tiles.line(&rows, &vis, y, mark, None) {
                     let cells = crate::width::width(&crate::width::unstyled(&text)) as u16;
                     // Under this there is no room for a border, let alone text.
                     if width >= 12 {

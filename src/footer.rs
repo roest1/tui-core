@@ -168,33 +168,9 @@ pub(crate) fn beside(
     flow(&all, cells)
 }
 
-/// Cells between the last line of the footer, or of the command, and what is at
-/// the right end of it: more than the three of `DOT`, so it is not one more key.
-const GAP: usize = 4;
-
-/// Which of `ends` (`Screen::footer_end`) goes at the end of a line of `cells`
-/// with `used` of them taken, and whether it needs a line of its own.
-pub(crate) fn end(ends: &[String], used: usize, cells: usize) -> Option<(String, bool)> {
-    let ends: Vec<_> = ends.iter().map(|e| clean(e)).collect();
-    let ends: Vec<_> = ends.iter().filter(|e| width(e) > 0).collect();
-    let fits = |room: usize| ends.iter().find(|e| width(e) <= room);
-    let gap = if used > 0 { GAP } else { 0 };
-    if let Some(end) = cells.checked_sub(used + gap).and_then(fits) {
-        return Some((end.to_string(), false));
-    }
-    // The line is paid for, so it says all it has room for.
-    let end = fits(cells).or(ends.last())?;
-    Some((truncate(end, cells), used > 0))
-}
-
-/// Cells taken on the last of `lines`.
-pub(crate) fn last(lines: &[Vec<FooterItem>]) -> usize {
-    lines.last().map_or(0, |line| taken(line))
-}
-
 /// How far a label is from the foreground toward the surface, in percent:
 /// quiet beside its key, and still read at a glance.
-pub(crate) const QUIET: u32 = 45;
+const QUIET: u32 = 45;
 /// The same for the dot between two items, which is only looked past.
 const FAINT: u32 = 70;
 
@@ -237,7 +213,7 @@ impl Tones {
 /// A screen's own text can hold a reset, and the surface would end there: a
 /// hole in the strip from that cell to the end of the item. After resets
 /// alone, because a color leaves the background as it was.
-pub(crate) fn toned(text: &str, tone: &str, surface: &str) -> String {
+fn toned(text: &str, tone: &str, surface: &str) -> String {
     let base = format!("\x1b[0m{surface}{tone}");
     let mut out = base.clone();
     let mut rest = text;
@@ -295,7 +271,7 @@ pub(crate) fn cells(cols: u16) -> usize {
 /// Every one of those cells gets the surface, with a line on it or not, and a
 /// line keeps `MARGIN` cells clear at each end.
 /// `lines` are fitted already (`alone`, `beside`); one that is not is cut.
-/// `strip` is `Screen::footer_strip`, and `end` goes at the right of the last row.
+/// `strip` is `Screen::footer_strip`.
 pub(crate) fn draw(
     out: &mut impl Write,
     lines: &[Vec<FooterItem>],
@@ -303,7 +279,6 @@ pub(crate) fn draw(
     cols: u16,
     rows: u16,
     strip: bool,
-    end: Option<&str>,
 ) -> io::Result<()> {
     let info = crate::term_info();
     let tones = Tones::of(info.fg, info.bg, strip);
@@ -318,15 +293,6 @@ pub(crate) fn draw(
             style::Print(format!("{}{}", tones.surface, " ".repeat(cols.into()))),
             cursor::MoveTo(MARGIN, y),
             style::Print(format!("{text}\x1b[0m"))
-        )?;
-    }
-    if let (Some(end), Some(y)) = (end, (top + rows).checked_sub(1)) {
-        let x = cols.saturating_sub(MARGIN + width(end) as u16);
-        let end = toned(end, &tones.label, &tones.surface);
-        queue!(
-            out,
-            cursor::MoveTo(x, y),
-            style::Print(format!("{end}\x1b[0m"))
         )?;
     }
     Ok(())
@@ -454,7 +420,7 @@ mod tests {
         let tones = Tones::of([0xe0, 0xde, 0xf4], [0x23, 0x21, 0x36], true);
         let lines = [vec![key("enter", "open")], vec![key("ctrl-c", "quit")]];
         let mut out = Vec::new();
-        draw(&mut out, &lines, 21, 40, 3, true, None).unwrap();
+        draw(&mut out, &lines, 21, 40, 3, true).unwrap();
         let drawn = String::from_utf8(out.clone()).unwrap();
         // Three rows from the left edge, each blanked on the surface first.
         for y in 22..=24 {
@@ -471,7 +437,7 @@ mod tests {
     fn without_the_strip_the_keys_are_on_the_screens_own_background() {
         let lines = [vec![key("enter", "open")]];
         let mut out = Vec::new();
-        draw(&mut out, &lines, 23, 40, 1, false, None).unwrap();
+        draw(&mut out, &lines, 23, 40, 1, false).unwrap();
         let drawn = String::from_utf8(out.clone()).unwrap();
         assert!(!drawn.contains("\x1b[48;"), "{drawn:?}");
         assert!(drawn.contains(&format!("\x1b[24;1H\x1b[49m{}", " ".repeat(40))));
@@ -532,22 +498,6 @@ mod tests {
                 from(label)
             );
         }
-    }
-
-    #[test]
-    fn the_longest_end_that_fits_is_the_one() {
-        let ends = ["synced 3s ago", "3s ago", "3s"].map(String::from);
-        let at = |used| end(&ends, used, 30).unwrap();
-        assert_eq!(at(13), ("synced 3s ago".into(), false));
-        assert_eq!(at(14), ("3s ago".into(), false));
-        assert_eq!(at(24), ("3s".into(), false));
-        // None does: the longest again, on a line to itself with no gap.
-        assert_eq!(at(25), ("synced 3s ago".into(), true));
-        assert_eq!(end(&ends, 7, 9), Some(("3s ago".into(), true)));
-        assert_eq!(end(&ends[..1], 0, 13).unwrap().0, "synced 3s ago");
-        assert_eq!(width(&end(&ends[..1], 9, 8).unwrap().0), 8);
-        assert_eq!(end(&[], 0, 30), None);
-        assert_eq!(end(&["\x1b[2J".into()], 0, 30), None, "nothing to see");
     }
 
     #[test]

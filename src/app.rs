@@ -1169,16 +1169,13 @@ fn event_loop(
                     Some(size) => {
                         let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
                         let (under, foot) = Foot::beside(&foot, &keys, size, cols);
-                        (under, Shown::Text(foot))
+                        (under, Shown::Text(foot, Vec::new()))
                     }
                     None => match settings.footer_keys {
-                        FooterKeys::Cut => {
-                            let foot = with_keys(&foot, &keys, Foot::text_cells(cols));
-                            (Foot::alone(&foot, cols), Shown::Text(foot))
-                        }
+                        FooterKeys::Cut => (Foot::alone(&foot, cols), Shown::Text(foot, keys)),
                         FooterKeys::Wrap => {
                             let foot = crate::footer::under(&foot, &keys, Foot::text_cells(cols));
-                            (Foot::alone(&foot, cols), Shown::Text(foot))
+                            (Foot::alone(&foot, cols), Shown::Text(foot, Vec::new()))
                         }
                     },
                 }
@@ -1197,24 +1194,11 @@ fn event_loop(
                 (Foot::of(rows_of(&lines), cols), Shown::Items(lines))
             }
         };
-        // On the window's last line, whichever of the two is there.
-        let taken = bar.last(cols, under.down).unwrap_or_else(|| match &shown {
-            Shown::Text(foot) => {
-                let line = foot.lines().last().unwrap_or_default();
-                (crate::width::width(line), Foot::text_cells(cols))
-            }
-            Shown::Items(lines) => (crate::footer::last(lines), crate::footer::cells(cols)),
-        });
-        let end = crate::footer::end(&frame.screen.footer_end(), taken.0, taken.1);
-        let (end, more) = end.map_or((None, false), |(end, more)| (Some(end), more));
-        let under = if more { under.taller() } else { under };
-        // A command higher than the window has no row to spare.
-        let end = end.filter(|_| under.height <= screen_rows);
         // The box names its own keys on its border, and the ones below it would
         // be typed. Blank but as tall, so nothing behind the box moves.
         let boxed = frame.textbox.is_some() || frame.pty_modal.is_some();
         let shown = match shown {
-            Shown::Text(_) if boxed => Shown::Text("\n".repeat(under.lines.into())),
+            Shown::Text(..) if boxed => Shown::Text("\n".repeat(under.lines.into()), Vec::new()),
             Shown::Items(_) if boxed => Shown::Items(Vec::new()),
             shown => shown,
         };
@@ -1702,16 +1686,14 @@ fn event_loop(
                 frame.edit.is_some() || boxed || matches!(frame.focus, Focus::Dock(_, At::Typing))
             }
         };
-        // Under the footer there is the box, or the footer is blank for another.
-        let foot_end = end.as_deref().filter(|_| under.down == 0 && !boxed);
         match &shown {
-            Shown::Text(foot) => draw_footer(
+            Shown::Text(foot, own_keys) => draw_footer(
                 &mut buf,
                 foot,
                 under.cols,
                 screen_rows.saturating_sub(under.height - under.lines),
                 under.lines,
-                foot_end,
+                own_keys,
             )?,
             Shown::Items(lines) => crate::footer::draw(
                 &mut buf,
@@ -1720,10 +1702,9 @@ fn event_loop(
                 under.cols,
                 under.own_rows(),
                 frame.screen.footer_strip(),
-                foot_end,
             )?,
         }
-        bar.draw(&mut buf, cols, screen_rows, under.down, end.as_deref())?;
+        bar.draw(&mut buf, cols, screen_rows, under.down)?;
         if let Some(at) = canvas_at.filter(|_| !paints.is_empty()) {
             crate::canvas::draw(&mut buf, &paints, at)?;
         }
@@ -4063,18 +4044,6 @@ impl Foot {
         }
     }
 
-    /// One row more, at the bottom: the box's where there is one, and the
-    /// footer's where there is not.
-    fn taller(self) -> Self {
-        let boxed = self.down > 0;
-        Self {
-            height: self.height + 1,
-            lines: self.lines + u16::from(!boxed),
-            down: self.down + u16::from(boxed),
-            ..self
-        }
-    }
-
     /// The columns the footer has with a box of `size` there: what the box
     /// leaves, less the line between them, or the window where it is above.
     fn room(size: (u16, u16), cols: u16) -> u16 {
@@ -4110,8 +4079,8 @@ enum Said {
 
 /// What the footer shows, fitted.
 enum Shown {
-    /// The string, the framework's keys in it.
-    Text(String),
+    /// The string, and the framework's keys to add to its last line.
+    Text(String, Vec<String>),
     /// A line of items a row.
     Items(Vec<Vec<FooterItem>>),
 }
@@ -4445,31 +4414,7 @@ fn bracketed(line: &str, width: u16) -> String {
     )
 }
 
-/// `footer` with those of `keys` that fit on its last line of `cells`.
-fn with_keys(footer: &str, keys: &[String], cells: usize) -> String {
-    let mut lines: Vec<String> = footer.lines().map(String::from).collect();
-    if lines.is_empty() {
-        lines.push(String::new());
-    }
-    let last = lines.last_mut().expect("never empty");
-    // Whole or not at all: half of `ctrl-c` is not a key. The last is the first
-    // to go, being the one that is tried unasked.
-    for key in keys {
-        let dot = if last.is_empty() {
-            ""
-        } else {
-            crate::command::DOT
-        };
-        let longer = format!("{last}{dot}{key}");
-        if crate::width::width(&longer) > cells {
-            break;
-        }
-        *last = longer;
-    }
-    lines.join("\n")
-}
-
-/// The footer, one terminal row per line of it, and `end` at the right of the last.
+/// The footer, one terminal row per line of it.
 ///
 /// Each line is positioned with its own absolute `MoveTo` and the newlines are
 /// never written. Printing the string as-is at `rows - 1` let a `\n` walk the
@@ -4480,27 +4425,35 @@ fn draw_footer(
     cols: u16,
     rows: u16,
     footer_h: u16,
-    end: Option<&str>,
+    keys: &[String],
 ) -> io::Result<()> {
     let lines: Vec<&str> = footer.lines().collect();
     let top = rows.saturating_sub(footer_h);
     for i in 0..footer_h {
         let y = top + i;
-        let text = lines.get(i as usize).copied().unwrap_or("");
+        let mut text = lines.get(i as usize).copied().unwrap_or("").to_string();
+        if i + 1 == footer_h {
+            // Whole or not at all: half of `ctrl-c` is not a key. The last is
+            // the first to go, being the one that is tried unasked.
+            for key in keys {
+                let dot = if text.is_empty() {
+                    ""
+                } else {
+                    crate::command::DOT
+                };
+                let longer = format!("{text}{dot}{key}");
+                if crate::width::width(&longer) > cols.saturating_sub(2) as usize {
+                    break;
+                }
+                text = longer;
+            }
+        }
         queue!(
             out,
             cursor::MoveTo(0, y),
             style::Print(" ".repeat(cols as usize)),
             cursor::MoveTo(1, y),
-            style::Print(fg(244, truncate(text, cols.saturating_sub(2))))
-        )?;
-    }
-    if let Some(end) = end {
-        let x = cols.saturating_sub(1 + crate::width::width(end) as u16);
-        queue!(
-            out,
-            cursor::MoveTo(x, rows.saturating_sub(1)),
-            style::Print(fg(244, end))
+            style::Print(fg(244, truncate(&text, cols.saturating_sub(2))))
         )?;
     }
     Ok(())
@@ -5689,7 +5642,7 @@ mod tests {
     #[test]
     fn editing_footer_omits_q_quit_and_q_back() {
         let mut out = Vec::new();
-        super::draw_footer(&mut out, "filter: em\u{2588}  enter keep", 80, 24, 1, None).unwrap();
+        super::draw_footer(&mut out, "filter: em\u{2588}  enter keep", 80, 24, 1, &[]).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("filter: em"));
         assert!(!s.contains("ctrl-c quit"), "unexpected quit hint: {s:?}");
@@ -5701,16 +5654,14 @@ mod tests {
             let keys = super::framework_keys(depth > 1, None, resize, depth);
             keys.iter().map(|k| crate::footer::said(k)).collect()
         };
-        let foot = super::with_keys("enter open", &keys(1), super::Foot::text_cells(80));
-        super::draw_footer(&mut out, &foot, 80, 24, 1, None).unwrap();
+        super::draw_footer(&mut out, "enter open", 80, 24, 1, &keys(1)).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("ctrl-c quit"), "missing quit hint: {s:?}");
         assert!(!s.contains("- back"), "root should not say back: {s:?}");
         assert!(!s.contains("/ filter"), "a filter is on already: {s:?}");
 
         let mut out = Vec::new();
-        let foot = super::with_keys("enter open", &keys(2), super::Foot::text_cells(80));
-        super::draw_footer(&mut out, &foot, 80, 24, 1, None).unwrap();
+        super::draw_footer(&mut out, "enter open", 80, 24, 1, &keys(2)).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("- back"), "missing back hint: {s:?}");
         assert!(s.contains("/ filter"), "missing filter hint: {s:?}");
@@ -5719,8 +5670,7 @@ mod tests {
 
         // One that does not fit is left out, and not cut in two.
         let mut out = Vec::new();
-        let foot = super::with_keys("enter open", &keys(2), super::Foot::text_cells(48));
-        super::draw_footer(&mut out, &foot, 48, 24, 1, None).unwrap();
+        super::draw_footer(&mut out, "enter open", 48, 24, 1, &keys(2)).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("- back") && !s.contains("ctrl"), "{s:?}");
         assert!(!s.contains('\u{2026}'), "{s:?}");
@@ -5772,8 +5722,7 @@ mod tests {
         );
 
         let mut out = Vec::new();
-        let foot = super::with_keys("enter open", &keys[3..], super::Foot::text_cells(80));
-        super::draw_footer(&mut out, &foot, 80, 24, 1, None).unwrap();
+        super::draw_footer(&mut out, "enter open", 80, 24, 1, &keys[3..]).unwrap();
         let drawn = format!(
             "\x1b[24;1H{}\x1b[24;2H\x1b[38;5;244menter open \u{b7} - back \u{b7} ctrl-c quit\x1b[0m",
             " ".repeat(80)
@@ -5789,7 +5738,7 @@ mod tests {
         let keys = super::framework_keys(false, None, None, 1);
         let lines = crate::footer::alone(&lines, &keys, 78, super::FooterKeys::Cut);
         let mut out = Vec::new();
-        crate::footer::draw(&mut out, &lines, 23, 80, 1, true, None).unwrap();
+        crate::footer::draw(&mut out, &lines, 23, 80, 1, true).unwrap();
         let drawn = String::from_utf8(out).unwrap();
         // The escapes a word is drawn with: every piece starts from a reset.
         let style = |word: &str| -> String {

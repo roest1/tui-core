@@ -307,10 +307,6 @@ impl Screen for Host {
         self.active().footer_strip()
     }
 
-    fn footer_end(&self) -> Vec<String> {
-        self.active().footer_end()
-    }
-
     fn dock_edit(&mut self, column: Column) -> Option<DockEdit> {
         self.current().dock_edit(column)
     }
@@ -668,9 +664,6 @@ mod tests {
             fn footer_strip(&self) -> bool {
                 false
             }
-            fn footer_end(&self) -> Vec<String> {
-                vec!["now".into()]
-            }
             fn dock(&self, column: Column) -> Option<Dock> {
                 (column == Column::List).then(Dock::default)
             }
@@ -706,7 +699,6 @@ mod tests {
         assert_eq!(h.title_end(), "");
         assert!(h.footer_items().is_none());
         assert!(h.footer_strip());
-        assert!(h.footer_end().is_empty());
         assert!(h.name().ends_with("Fake"), "{}", h.name());
         assert!(h.header(Column::List).is_none());
         let on_stop = h.on_header(Column::List, 0, Action::Activate);
@@ -763,7 +755,6 @@ mod tests {
         assert!(h.searched(true, None));
         assert_eq!(h.title_end(), "end");
         assert!(!h.footer_strip());
-        assert_eq!(h.footer_end(), ["now"]);
         assert_eq!(
             h.footer_items(),
             Some(vec![

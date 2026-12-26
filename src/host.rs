@@ -137,6 +137,9 @@ impl Screen for Host {
     fn title_end(&self) -> String {
         self.active().title_end()
     }
+    fn status(&self, cols: u16) -> String {
+        self.active().status(cols)
+    }
 
     fn tabs(&self) -> Option<Tabs> {
         Some(Tabs {
@@ -580,6 +583,9 @@ mod tests {
             fn title_end(&self) -> String {
                 "end".into()
             }
+            fn status(&self, cols: u16) -> String {
+                cols.to_string()
+            }
             fn rows(&mut self) -> Vec<Row> {
                 vec![Row::leaf("w")]
             }
@@ -697,6 +703,7 @@ mod tests {
         assert!(!h.narrowed(Some(&[])));
         assert!(!h.searched(true, None));
         assert_eq!(h.title_end(), "");
+        assert_eq!(h.status(80), "");
         assert!(h.footer_items().is_none());
         assert!(h.footer_strip());
         assert!(h.name().ends_with("Fake"), "{}", h.name());
@@ -754,6 +761,7 @@ mod tests {
         assert!(h.narrowed(Some(&[])));
         assert!(h.searched(true, None));
         assert_eq!(h.title_end(), "end");
+        assert_eq!(h.status(80), "80");
         assert!(!h.footer_strip());
         assert_eq!(
             h.footer_items(),

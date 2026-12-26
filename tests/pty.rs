@@ -364,6 +364,14 @@ const CHECKS: &[(&str, Check)] = &[
     ("the_command_is_in_the_corner", the_command_is_in_the_corner),
     ("y_copies_the_command", y_copies_the_command),
     (
+        "the_corner_counts_without_a_redraw",
+        the_corner_counts_without_a_redraw,
+    ),
+    (
+        "the_corner_is_in_the_same_cells_everywhere",
+        the_corner_is_in_the_same_cells_everywhere,
+    ),
+    (
         "three_pane_collapses_in_two_stages_and_esc_closes_pane",
         three_pane_collapses_in_two_stages_and_esc_closes_pane,
     ),
@@ -2910,6 +2918,64 @@ fn the_command_is_in_the_corner() -> Result<(), String> {
     }
 }
 
+/// The age `Aging` has in the corner, when the first line ends in it one cell
+/// from the edge of a window `cols` wide.
+fn aged(t: &Term, cols: usize) -> Option<u32> {
+    let line = t.line(0);
+    let line = line.trim_end().trim_end_matches('\u{256e}').trim_end();
+    let (_, age) = line.rsplit_once('@')?;
+    let there = tui_core::width::width(line) == cols - 1;
+    age.trim().parse().ok().filter(|_| there)
+}
+
+/// An age that goes up is a few cells, not a frame: a clear for every second of
+/// it would blink, and take the pictures with it.
+fn the_corner_counts_without_a_redraw() -> Result<(), String> {
+    for screen in ["aging", "aging-tabs"] {
+        let mut t = Term::open(screen, 24, 100)?;
+        t.wait("the age", |t| aged(t, 100).is_some_and(|n| n > 2))?;
+        let (from, was) = (t.raw.len(), aged(&t, 100).unwrap());
+        t.wait("it to count", |t| aged(t, 100).is_some_and(|n| n > was + 3))?;
+        if contains(&t.raw[from..], CLEAR) {
+            return Err(format!("  {screen}: the screen was cleared for it"));
+        }
+        // Of another width the line around it is another too.
+        t.send("w")?;
+        t.wait("the wider one", |t| {
+            t.line(0).contains("since @") && aged(t, 100).is_some()
+        })?;
+        t.send("w")?;
+        t.wait("the first again, and nothing left of the other", |t| {
+            !t.line(0).contains("since") && aged(t, 100).is_some()
+        })?;
+    }
+    Ok(())
+}
+
+/// Whatever else is on that line, and however little room it has.
+fn the_corner_is_in_the_same_cells_everywhere() -> Result<(), String> {
+    for (screen, beside) in [
+        ("aging", "aging"),
+        ("aging-tabs", "[ One ]"),
+        ("aging-heads", "aging"),
+        ("aging-cards", "\u{256d}"),
+    ] {
+        let mut t = Term::open(screen, 24, 120)?;
+        for cols in [120u16, 74, 40] {
+            t.resize(24, cols)?;
+            t.wait(&format!("{screen} at {cols}"), |t| {
+                t.line(0).contains(beside) && aged(t, cols.into()).is_some()
+            })?;
+        }
+        // Past half of the line it would be all there is.
+        t.resize(24, 12)?;
+        t.wait(&format!("{screen} without it"), |t| {
+            !t.line(0).contains('@')
+        })?;
+    }
+    Ok(())
+}
+
 /// And the letter is the screen's own again where there is nothing to copy.
 fn y_copies_the_command() -> Result<(), String> {
     const COPY: &[u8] = b"\x1b]52;c;bWFrZSB3b3JkLTE=\x07";
@@ -3481,6 +3547,16 @@ fn show(which: &str) {
         "canvas" => Box::new(Drawn::new()),
         "emoji" => Box::new(Emoji),
         "keyed" => Box::new(Keyed { command: false }),
+        "aging" => Box::new(Aging::new(Chrome::Flat, false)),
+        "aging-heads" => Box::new(Aging::new(Chrome::Flat, true)),
+        "aging-cards" => Box::new(Aging::new(Chrome::Framed, false)),
+        "aging-tabs" => {
+            let aging = || Box::new(Aging::new(Chrome::Flat, false)) as Box<dyn Screen>;
+            Box::new(Host::new(
+                None,
+                vec![("One".into(), aging()), ("Two".into(), aging())],
+            ))
+        }
         "typist" => Box::new(Typist {
             words: 1,
             got_y: false,
@@ -3921,6 +3997,66 @@ impl Screen for Typist {
             Action::Key('n') => self.words = 0,
             Action::Key('a') => self.asks = true,
             Action::Key('y') => self.got_y = true,
+            _ => return Flow::Continue,
+        }
+        Flow::Dirty
+    }
+}
+
+/// A screen that says how old it is in the corner, in tenths of a second so that
+/// a check of it is short. `w` makes it wider and back.
+struct Aging {
+    since: Instant,
+    chrome: Chrome,
+    heads: bool,
+    wide: bool,
+}
+
+impl Aging {
+    fn new(chrome: Chrome, heads: bool) -> Self {
+        Self {
+            since: Instant::now(),
+            chrome,
+            heads,
+            wide: false,
+        }
+    }
+}
+
+impl Screen for Aging {
+    fn title(&self) -> String {
+        "aging, with a title that goes on for longer than the window is wide".into()
+    }
+    fn status(&self, _: u16) -> String {
+        let age = self.since.elapsed().as_millis() / 100;
+        let more = if self.wide { "since " } else { "" };
+        format!("{more}@{age:>4}")
+    }
+    fn chrome(&self) -> Chrome {
+        self.chrome
+    }
+    fn header(&self, column: Column) -> Option<Header> {
+        let right = vec![HeaderItem::text("the end of the pane's own line")];
+        (self.heads && column == Column::Pane).then(|| Header {
+            right,
+            ..Header::default()
+        })
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        (0..40).map(|i| Row::leaf(format!("row-{i}"))).collect()
+    }
+    fn footer(&self) -> String {
+        "w wider".into()
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane::default()
+    }
+    fn tick(&mut self) -> Tick {
+        Tick::Wake(Duration::from_millis(100))
+    }
+    fn on_action(&mut self, action: Action, _: usize) -> Flow {
+        match action {
+            Action::Key('w') => self.wide = !self.wide,
             _ => return Flow::Continue,
         }
         Flow::Dirty

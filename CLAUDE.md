@@ -144,6 +144,18 @@ were; trim them here.
   on white in a light one. *Items wrap whole*, where a string footer is cut. *A screen can refuse the
   strip* (`Screen::footer_strip`): the keys are then on its own background, which is the
   terminal's default and no color of ours.
+- **`Screen::status` is in the window's top right corner, in the same cells on every screen.**
+  It is for how old what is on the screen is, which is looked for without thinking, so where it
+  is depends on nothing. It was at the end of the footer's last line first (#50, 2026-12-26):
+  there the keys and the command's box had it on another row, or in a box about something
+  else, by the window and by the screen. So the screen is told how wide the window is and
+  nothing about what else is on the line, which gives way to it: the tabs, the pinned ones
+  too, the title and its `title_end`, and the header of the column under the corner. On cards
+  without tabs it is in the border.
+
+  *It is not part of the frame.* The rest of that line is, and in it an age that counts on
+  `Tick::Wake` would cost a clear a second. It goes through `Painted` like a row. Only a new
+  width is a frame, because the rest of the line has another then.
 - **What becomes of the framework's keys that do not fit is the app's to say, once.**
   `app::Settings::footer_keys`, given to `app::run_with`: `Cut` leaves them out from the first
   that does not fit on the footer's last line, and `Wrap` puts them on lines under it, which

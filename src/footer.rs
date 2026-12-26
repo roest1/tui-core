@@ -176,17 +176,15 @@ const GAP: usize = 4;
 /// with `used` of them taken, and whether it needs a line of its own.
 pub(crate) fn end(ends: &[String], used: usize, cells: usize) -> Option<(String, bool)> {
     let ends: Vec<_> = ends.iter().map(|e| clean(e)).collect();
-    let mut ends = ends.iter().filter(|e| width(e) > 0).peekable();
-    ends.peek()?;
+    let ends: Vec<_> = ends.iter().filter(|e| width(e) > 0).collect();
+    let fits = |room: usize| ends.iter().find(|e| width(e) <= room);
     let gap = if used > 0 { GAP } else { 0 };
-    let mut last = None;
-    for end in ends {
-        if used + gap + width(end) <= cells {
-            return Some((end.to_string(), false));
-        }
-        last = Some(end);
+    if let Some(end) = cells.checked_sub(used + gap).and_then(fits) {
+        return Some((end.to_string(), false));
     }
-    last.map(|end| (truncate(end, cells), used > 0))
+    // The line is paid for, so it says all it has room for.
+    let end = fits(cells).or(ends.last())?;
+    Some((truncate(end, cells), used > 0))
 }
 
 /// Cells taken on the last of `lines`.
@@ -196,7 +194,7 @@ pub(crate) fn last(lines: &[Vec<FooterItem>]) -> usize {
 
 /// How far a label is from the foreground toward the surface, in percent:
 /// quiet beside its key, and still read at a glance.
-const QUIET: u32 = 45;
+pub(crate) const QUIET: u32 = 45;
 /// The same for the dot between two items, which is only looked past.
 const FAINT: u32 = 70;
 
@@ -239,7 +237,7 @@ impl Tones {
 /// A screen's own text can hold a reset, and the surface would end there: a
 /// hole in the strip from that cell to the end of the item. After resets
 /// alone, because a color leaves the background as it was.
-fn toned(text: &str, tone: &str, surface: &str) -> String {
+pub(crate) fn toned(text: &str, tone: &str, surface: &str) -> String {
     let base = format!("\x1b[0m{surface}{tone}");
     let mut out = base.clone();
     let mut rest = text;
@@ -543,8 +541,9 @@ mod tests {
         assert_eq!(at(13), ("synced 3s ago".into(), false));
         assert_eq!(at(14), ("3s ago".into(), false));
         assert_eq!(at(24), ("3s".into(), false));
-        // None does: the last has a line to itself, where it needs no gap.
-        assert_eq!(at(25), ("3s".into(), true));
+        // None does: the longest again, on a line to itself with no gap.
+        assert_eq!(at(25), ("synced 3s ago".into(), true));
+        assert_eq!(end(&ends, 7, 9), Some(("3s ago".into(), true)));
         assert_eq!(end(&ends[..1], 0, 13).unwrap().0, "synced 3s ago");
         assert_eq!(width(&end(&ends[..1], 9, 8).unwrap().0), 8);
         assert_eq!(end(&[], 0, 30), None);

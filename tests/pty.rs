@@ -2962,7 +2962,7 @@ fn what_is_at_the_end_gives_way_to_the_keys() -> Result<(), String> {
     })?;
     t.resize(24, 54)?;
     t.wait("the long one under them", |t| {
-        t.line(22).contains(keys) && aged(t, 23, "@").is_some_and(|a| a.0.trim().is_empty())
+        t.line(22).contains(keys) && aged(t, 23, "synced ").is_some_and(|a| a.0.trim().is_empty())
     })?;
     t.resize(24, 120)?;
     t.wait("the wide window", |t| aged(t, 23, "synced ").is_some())?;

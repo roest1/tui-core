@@ -14,6 +14,7 @@
 //! arriving among words that stay. It has two widths, and takes the second only
 //! for a command that does not fit on one line of the first.
 
+use crate::footer::{toned, QUIET};
 use crate::screen::FooterItem;
 use crate::width::{char_width, clean, truncate, width};
 use crossterm::{cursor, queue, style};
@@ -193,6 +194,15 @@ impl Bar {
         let [r, g, b] = surface;
         let [tr, tg, tb] = text;
         let base = format!("\x1b[0;48;2;{r};{g};{b};38;2;{tr};{tg};{tb}m");
+        // Quiet, as beside the keys: the command is what is read here.
+        let [er, eg, eb] = mix(text, surface, QUIET);
+        let end = end.map(|end| {
+            let tone = format!("\x1b[22;38;2;{er};{eg};{eb}m");
+            (
+                width(end),
+                toned(end, &tone, &format!("\x1b[48;2;{r};{g};{b}m")),
+            )
+        });
         let pad = " ".repeat(PAD.into());
         // A command higher than the window is drawn as far as the window goes.
         for i in 0..usize::from(down.min(rows)) {
@@ -222,8 +232,9 @@ impl Bar {
                     s.push_str(piece);
                 }
             }
-            let end = end.filter(|_| i + 1 == usize::from(down)).unwrap_or("");
-            let blank = text_cells(across).saturating_sub(used + width(end));
+            let end = end.as_ref().filter(|_| i + 1 == usize::from(down));
+            let (wide, end) = end.map_or((0, ""), |(wide, end)| (*wide, end));
+            let blank = text_cells(across).saturating_sub(used + wide);
             s.push_str(&" ".repeat(blank));
             s.push_str(end);
             s.push_str(&base);
@@ -512,10 +523,23 @@ mod tests {
         }
         let mut out = Vec::new();
         bar.show(Some(CommandLine::new(["ls"])));
-        bar.draw(&mut out, 40, 20, 1, Some("3s ago")).unwrap();
+        // A color of the label's own ends in a reset, and the surface does not.
+        let label = "\x1b[32m@\x1b[0m 3s ago";
+        bar.draw(&mut out, 40, 20, 1, Some(label)).unwrap();
         let drawn = String::from_utf8(out).unwrap();
+        let info = crate::term_info();
+        let (surface, text) = colors(info.fg, info.bg, false);
+        let on = |[r, g, b]: [u8; 3], [tr, tg, tb]: [u8; 3]| {
+            format!("\x1b[0m\x1b[48;2;{r};{g};{b}m\x1b[22;38;2;{tr};{tg};{tb}m")
+        };
+        let quiet = on(surface, mix(text, surface, QUIET));
+        let gap = " ".repeat(24);
         assert!(
-            drawn.contains(&format!("{}3s ago", " ".repeat(26))),
+            drawn.contains(&format!("{gap}{quiet}\x1b[32m@")),
+            "{drawn:?}"
+        );
+        assert!(
+            drawn.contains(&format!("\x1b[0m{quiet} 3s ago")),
             "{drawn:?}"
         );
     }

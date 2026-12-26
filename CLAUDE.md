@@ -148,7 +148,8 @@ were; trim them here.
   `Screen::footer_end` is for how old the data on the screen is, which has to be believed at a
   glance: a label that went away where the window is narrow would read as nothing to say. So
   the screen gives the same thing in several lengths, the longest that fits is drawn, and where
-  none does the footer takes a line more. The screen cannot pick: it is not told what the
+  none does the footer takes a line more, for the longest that fits there: one dot alone on a
+  row it had cost read as a fault (2026-12-26). The screen cannot pick: it is not told what the
   framework's keys leave on that line.
 
   *In the command's box where there is one*, that being what is in the corner, and never over

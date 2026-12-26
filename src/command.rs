@@ -156,9 +156,30 @@ impl Bar {
         Some((across, lines.min(line.lines()).min(u16::MAX.into()) as u16))
     }
 
+    /// Cells taken on the last row of the box when it is `down` rows high, and
+    /// how many there are. `None` without a box.
+    pub fn last(&self, cols: u16, down: u16) -> Option<(usize, usize)> {
+        let (line, (across, _)) = (self.line.as_ref()?, self.size(cols)?);
+        let cells = text_cells(across);
+        let mut lines = wrap(&line.words, cells);
+        shorten(&mut lines, line.lines());
+        let row = usize::from(down).checked_sub(1 + first(down, lines.len()));
+        let on_it = row.and_then(|n| lines.get(n)).map_or(0, |pieces| {
+            pieces.iter().map(|p| width(&p.1)).sum::<usize>() + pieces.len().saturating_sub(1)
+        });
+        Some((on_it, cells))
+    }
+
     /// Draw it in the bottom right corner, `down` rows high, with a line on its
-    /// left where the footer is there.
-    pub fn draw(&self, out: &mut impl Write, cols: u16, rows: u16, down: u16) -> io::Result<()> {
+    /// left where the footer is there, and `end` at the right of its last row.
+    pub fn draw(
+        &self,
+        out: &mut impl Write,
+        cols: u16,
+        rows: u16,
+        down: u16,
+        end: Option<&str>,
+    ) -> io::Result<()> {
         let (Some(line), Some((across, _))) = (&self.line, self.size(cols)) else {
             return Ok(());
         };
@@ -168,8 +189,7 @@ impl Bar {
         let top = rows.saturating_sub(down);
         let mut lines = wrap(&line.words, text_cells(across));
         shorten(&mut lines, line.lines());
-        // In the middle of a box that is higher than its text.
-        let first = usize::from(down).saturating_sub(lines.len()) / 2;
+        let first = first(down, lines.len());
         let [r, g, b] = surface;
         let [tr, tg, tb] = text;
         let base = format!("\x1b[0;48;2;{r};{g};{b};38;2;{tr};{tg};{tb}m");
@@ -202,13 +222,23 @@ impl Bar {
                     s.push_str(piece);
                 }
             }
-            s.push_str(&" ".repeat(text_cells(across).saturating_sub(used)));
+            let end = end.filter(|_| i + 1 == usize::from(down)).unwrap_or("");
+            let blank = text_cells(across).saturating_sub(used + width(end));
+            s.push_str(&" ".repeat(blank));
+            s.push_str(end);
+            s.push_str(&base);
             s.push_str(&pad);
             s.push_str("\x1b[0m");
             queue!(out, cursor::MoveTo(x, y), style::Print(s))?;
         }
         Ok(())
     }
+}
+
+/// The row of a box `down` rows high that the first of `lines` is on: in the
+/// middle of one that is higher than its text.
+fn first(down: u16, lines: usize) -> usize {
+    usize::from(down).saturating_sub(lines) / 2
 }
 
 /// Whether the footer goes beside the box in a window this wide.
@@ -456,10 +486,38 @@ mod tests {
         assert_eq!(bar.size(40).map(|s| s.1), Some(6));
         assert_eq!(bar.key(), None);
         let mut out = Vec::new();
-        bar.draw(&mut out, 40, 20, 6).unwrap();
+        bar.draw(&mut out, 40, 20, 6, None).unwrap();
         let drawn = String::from_utf8(out).unwrap();
         assert_eq!(drawn.matches("word").count(), 40, "{drawn:?}");
         assert!(!drawn.contains('\u{2026}'), "{drawn:?}");
+    }
+
+    /// What is at the end of the box is never over the command: the last row says
+    /// how much of it is taken, and one more row is always free.
+    #[test]
+    fn the_last_row_of_the_box_says_what_is_on_it() {
+        let mut bar = Bar::default();
+        assert_eq!(bar.last(40, 3), None);
+        bar.show(Some(CommandLine::new(words("word word"))));
+        assert_eq!(bar.last(40, 1), Some((9, 34)));
+        // In the middle of three rows, and on the first of two.
+        assert_eq!(bar.last(40, 2), Some((0, 34)));
+        assert_eq!(bar.last(40, 3), Some((0, 34)));
+        for asks in [false, true] {
+            let long = "word ".repeat(40);
+            bar.show(Some(CommandLine::new(words(long.trim())).asks(asks)));
+            let down = bar.size(40).unwrap().1;
+            assert!(bar.last(40, down).unwrap().0 > 0);
+            assert_eq!(bar.last(40, down + 1), Some((0, 34)));
+        }
+        let mut out = Vec::new();
+        bar.show(Some(CommandLine::new(["ls"])));
+        bar.draw(&mut out, 40, 20, 1, Some("3s ago")).unwrap();
+        let drawn = String::from_utf8(out).unwrap();
+        assert!(
+            drawn.contains(&format!("{}3s ago", " ".repeat(26))),
+            "{drawn:?}"
+        );
     }
 
     #[test]

@@ -364,6 +364,14 @@ const CHECKS: &[(&str, Check)] = &[
     ("the_command_is_in_the_corner", the_command_is_in_the_corner),
     ("y_copies_the_command", y_copies_the_command),
     (
+        "what_is_at_the_end_counts_without_a_redraw",
+        what_is_at_the_end_counts_without_a_redraw,
+    ),
+    (
+        "what_is_at_the_end_gives_way_to_the_keys",
+        what_is_at_the_end_gives_way_to_the_keys,
+    ),
+    (
         "three_pane_collapses_in_two_stages_and_esc_closes_pane",
         three_pane_collapses_in_two_stages_and_esc_closes_pane,
     ),
@@ -2910,6 +2918,66 @@ fn the_command_is_in_the_corner() -> Result<(), String> {
     }
 }
 
+/// The label `Aging` has at the right end of the window's last line, and what of
+/// that line is before it.
+fn aged(t: &Term, last: usize, says: &str) -> Option<(String, u32)> {
+    let line = t.line(last);
+    let (before, age) = line.trim_end().rsplit_once(says)?;
+    Some((before.to_string(), age.trim().parse().ok()?))
+}
+
+/// An age that goes up is a few cells, not a frame: a clear for every second of
+/// it would blink, and take the pictures with it.
+fn what_is_at_the_end_counts_without_a_redraw() -> Result<(), String> {
+    for screen in ["aging", "aging-text"] {
+        let mut t = Term::open(screen, 24, 100)?;
+        let age = |t: &Term| aged(t, 23, "synced ").map(|a| a.1);
+        t.wait("the label", |t| age(t).is_some_and(|n| n > 2))?;
+        let (from, was) = (t.raw.len(), age(&t).unwrap());
+        t.wait("it to count", |t| age(t).is_some_and(|n| n > was + 3))?;
+        if t.raw[from..].windows(CLEAR.len()).any(|w| w == CLEAR) {
+            return Err(format!("  {screen}: the screen was cleared for it"));
+        }
+        // Two cells in on a strip, and one in a footer of one string.
+        let edge = if screen == "aging" { 98 } else { 99 };
+        let line = t.line(23);
+        if tui_core::width::width(line.trim_end()) != edge {
+            return Err(format!("  {screen}: not at the edge:\n{}", t.grid));
+        }
+    }
+    Ok(())
+}
+
+/// Shorter where the keys leave less, on a line of its own where they leave
+/// nothing, and in the command's box after the command.
+fn what_is_at_the_end_gives_way_to_the_keys() -> Result<(), String> {
+    let mut t = Term::open("aging", 24, 100)?;
+    let keys = "ctrl-c quit";
+    t.wait("the long one", |t| {
+        aged(t, 23, "synced ").is_some_and(|a| a.0.contains(keys))
+    })?;
+    t.resize(24, 64)?;
+    t.wait("the short one beside the keys", |t| {
+        !t.shows("synced") && aged(t, 23, "@").is_some_and(|a| a.0.contains(keys))
+    })?;
+    t.resize(24, 54)?;
+    t.wait("the long one under them", |t| {
+        t.line(22).contains(keys) && aged(t, 23, "@").is_some_and(|a| a.0.trim().is_empty())
+    })?;
+    t.resize(24, 120)?;
+    t.wait("the wide window", |t| aged(t, 23, "synced ").is_some())?;
+    t.send("c")?;
+    t.wait("it in the box", |t| {
+        let line = |row| t.line(row).contains("$ make");
+        (20..24).any(line) && aged(t, 23, "synced ").is_some()
+    })?;
+    // The box is above no other row here: the last one is its own.
+    t.resize(24, 80)?;
+    t.wait("it in the box under the keys", |t| {
+        t.line(22).contains(keys) && aged(t, 23, "synced ").is_some_and(|a| a.0.contains("$ make"))
+    })
+}
+
 /// And the letter is the screen's own again where there is nothing to copy.
 fn y_copies_the_command() -> Result<(), String> {
     const COPY: &[u8] = b"\x1b]52;c;bWFrZSB3b3JkLTE=\x07";
@@ -3481,6 +3549,11 @@ fn show(which: &str) {
         "canvas" => Box::new(Drawn::new()),
         "emoji" => Box::new(Emoji),
         "keyed" => Box::new(Keyed { command: false }),
+        "aging" | "aging-text" => Box::new(Aging {
+            since: Instant::now(),
+            items: which == "aging",
+            command: false,
+        }),
         "typist" => Box::new(Typist {
             words: 1,
             got_y: false,
@@ -3921,6 +3994,53 @@ impl Screen for Typist {
             Action::Key('n') => self.words = 0,
             Action::Key('a') => self.asks = true,
             Action::Key('y') => self.got_y = true,
+            _ => return Flow::Continue,
+        }
+        Flow::Dirty
+    }
+}
+
+/// A screen that says how old it is at the end of its footer, in tenths of a
+/// second so that a check of it is short.
+struct Aging {
+    since: Instant,
+    items: bool,
+    command: bool,
+}
+impl Screen for Aging {
+    fn title(&self) -> String {
+        "aging".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        (0..40).map(|i| Row::leaf(format!("row-{i}"))).collect()
+    }
+    fn footer(&self) -> String {
+        "enter open \u{b7} c command".into()
+    }
+    fn footer_items(&self) -> Option<Vec<FooterItem>> {
+        let items = [("enter", "open"), ("c", "command")];
+        self.items
+            .then(|| items.map(|(key, label)| FooterItem::new(key, label)).into())
+    }
+    fn footer_end(&self) -> Vec<String> {
+        let age = self.since.elapsed().as_millis() / 100;
+        vec![format!("synced {age:>4}"), format!("@{age:>4}")]
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane::default()
+    }
+    fn split(&self) -> Split {
+        Split::Full
+    }
+    fn command(&self) -> Option<CommandLine> {
+        self.command.then(|| CommandLine::new(["make"]))
+    }
+    fn tick(&mut self) -> Tick {
+        Tick::Wake(Duration::from_millis(100))
+    }
+    fn on_action(&mut self, action: Action, _: usize) -> Flow {
+        match action {
+            Action::Key('c') => self.command = true,
             _ => return Flow::Continue,
         }
         Flow::Dirty

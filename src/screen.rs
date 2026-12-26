@@ -694,6 +694,18 @@ pub trait Screen {
     fn footer_strip(&self) -> bool {
         true
     }
+    /// What stands at the right end of the window's last line, such as how old
+    /// what is on the screen is. The same thing in several lengths, longest first.
+    ///
+    /// The longest that fits beside what is on that line is drawn, and where none
+    /// does the footer takes a line more for the last. So a last one of a few
+    /// cells costs no row. It is in the command's box on a screen with a
+    /// `command`, and never over a word of it. Asked every frame, so one that
+    /// counts is kept going by `Tick::Wake`, and one whose width does not change
+    /// as it counts does not move. Default: nothing.
+    fn footer_end(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Build the right-hand pane for the current selection.
     fn pane(&mut self, sel: usize, cols: u16, rows: u16) -> Pane;
     /// The rest of the pane, when another program draws it.

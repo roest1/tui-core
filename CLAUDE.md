@@ -144,6 +144,18 @@ were; trim them here.
   on white in a light one. *Items wrap whole*, where a string footer is cut. *A screen can refuse the
   strip* (`Screen::footer_strip`): the keys are then on its own background, which is the
   terminal's default and no color of ours.
+- **What is at the end of the window's last line is there in one of its lengths, always.**
+  `Screen::footer_end` is for how old the data on the screen is, which has to be believed at a
+  glance: a label that went away where the window is narrow would read as nothing to say. So
+  the screen gives the same thing in several lengths, the longest that fits is drawn, and where
+  none does the footer takes a line more. The screen cannot pick: it is not told what the
+  framework's keys leave on that line.
+
+  *In the command's box where there is one*, that being what is in the corner, and never over
+  the command, which is being read before it is agreed to: a last row without room gets a blank
+  one under it (`Bar::last`). *Not in the title*, whose line is part of the frame: the footer is
+  written on every pass of the loop, so an age that counts on `Tick::Wake` costs a few cells,
+  and in the title it would cost a clear a second.
 - **What becomes of the framework's keys that do not fit is the app's to say, once.**
   `app::Settings::footer_keys`, given to `app::run_with`: `Cut` leaves them out from the first
   that does not fit on the footer's last line, and `Wrap` puts them on lines under it, which

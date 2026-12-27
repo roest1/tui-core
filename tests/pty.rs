@@ -980,12 +980,15 @@ fn what_the_screen_offers_is_picked_over_the_caret() -> Result<(), String> {
     into_the_box(&mut t)?;
     t.send("i")?;
     t.wait("typing", |t| t.footer().contains("enter new line"))?;
+    let top = box_top(&t).ok_or("no box")?;
+    let border = t.line(top);
     t.send("hi @a")?;
-    t.wait("both names, over the line that is written", |t| {
+    t.wait("both names, over the box, whose border is whole", |t| {
         let row = |what: &str| (0..24).find(|&row| t.line(row).contains(what));
         t.shows("[ offer-ada ]")
             && row("offer-alan") < row("hi @a")
             && row("offer-alan").is_some()
+            && t.line(top) == border
             && t.footer().contains("enter pick")
     })?;
     // Letters are still text, and there is one name left.

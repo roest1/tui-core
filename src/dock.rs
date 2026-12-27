@@ -149,20 +149,17 @@ impl Docked {
     }
 
     /// What the menu opens from: the first cell of the piece a pick would
-    /// replace. Always over it, as under it is the rest of the box.
-    pub fn door(&mut self, berth: &Berth, floor: u16) -> Option<Door> {
+    /// replace, and over the whole box. Right over the line being written, the
+    /// menu's sides were on the box's top border and cut a hole in it each.
+    pub fn door(&self, berth: &Berth, floor: u16) -> Option<Door> {
         let from = self.offered.as_ref()?.offers.from;
         let lines = self.text.wrap_lines(berth.wrap());
-        let (at_row, _) = self.text.cursor_visual(&lines);
-        self.text.follow(at_row, berth.lines.into());
-        let (row, col) = self.text.visual_of(from, &lines);
-        // The piece can begin on a line scrolled off the top of the box.
-        let down = row.saturating_sub(self.text.scroll) as u16;
+        let (_, col) = self.text.visual_of(from, &lines);
         Some(Door {
             // The border and the space inside it.
             x: berth.x + INSET + 2 + col as u16,
             under: floor,
-            over: berth.y + 1 + down,
+            over: berth.y,
         })
     }
 
@@ -1005,7 +1002,7 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_is_over_the_line_its_piece_is_on() {
+    fn the_menu_is_over_the_box_at_its_piece() {
         let d = dock("one\ntwo @a", 4);
         let mut held = held(&d);
         let b = berth(&d, &mut held, (10, 40), 30, 28).unwrap();
@@ -1013,9 +1010,9 @@ mod tests {
         held.offer(offers(8, &["ada"]));
         let door = held.door(&b, 30).unwrap();
         // The column's first cell, the inset, the border and the space.
-        assert_eq!((door.x, door.over), (10 + 3 + 4, b.y + 2));
+        assert_eq!((door.x, door.over), (10 + 3 + 4, b.y));
         let at = held.menu().unwrap().place(door, 80, 30).unwrap();
-        assert_eq!(at.y + at.h, b.y + 2, "over it, wherever the room is");
+        assert_eq!(at.y + at.h, b.y, "over it, wherever the room is");
     }
 
     #[test]

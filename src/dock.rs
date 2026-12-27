@@ -12,8 +12,9 @@ use std::io;
 use crossterm::{cursor, queue, style};
 
 use crate::edge::{Edge, Paint, OFF};
+use crate::menu::{Door, Menu};
 use crate::nav::Action;
-use crate::screen::{Dock, DockEdit, DockEvent};
+use crate::screen::{Dock, DockEdit, DockEvent, Offers};
 use crate::textbox::{TextBox, BLOCK};
 use crate::width::{clean, truncate, width};
 
@@ -91,6 +92,16 @@ pub(crate) struct Docked {
     text: TextBox,
     /// The stop of the toolbar the keys are on, or were on last.
     pub stop: usize,
+    /// What could be written at the caret, while it is offered.
+    offered: Option<Offered>,
+    /// The `Offers::from` that `esc` closed the menu of.
+    waved: Option<usize>,
+}
+
+/// `Offers`, as they are on the screen.
+struct Offered {
+    offers: Offers,
+    menu: Menu,
 }
 
 impl Docked {
@@ -99,7 +110,80 @@ impl Docked {
             key,
             text: lines(text),
             stop: 0,
+            offered: None,
+            waved: None,
         }
+    }
+
+    /// The text up to the caret, for `Screen::offers`.
+    pub fn before(&self) -> &str {
+        &self.text.text[..self.text.cursor]
+    }
+
+    /// Offer these from now on, or nothing. The menu's cursor stays where it
+    /// is while they are the same ones, and is on the first of any others.
+    pub fn offer(&mut self, offers: Option<Offers>) {
+        let Some(offers) = offers.filter(|o| !o.items.is_empty()) else {
+            (self.offered, self.waved) = (None, None);
+            return;
+        };
+        if self.waved == Some(offers.from) {
+            return;
+        }
+        self.waved = None;
+        if self.offered.as_ref().is_some_and(|o| o.offers == offers) {
+            return;
+        }
+        let labels = offers.items.iter().map(|o| o.label.clone()).collect();
+        self.offered = Menu::new(labels, 0).map(|menu| Offered { offers, menu });
+    }
+
+    /// Nothing is offered while nobody types. What `esc` closed stays closed.
+    pub fn withdraw(&mut self) {
+        self.offered = None;
+    }
+
+    /// The menu of what is offered.
+    pub fn menu(&self) -> Option<&Menu> {
+        self.offered.as_ref().map(|offered| &offered.menu)
+    }
+
+    /// What the menu opens from: the first cell of the piece a pick would
+    /// replace. Always over it, as under it is the rest of the box.
+    pub fn door(&mut self, berth: &Berth, floor: u16) -> Option<Door> {
+        let from = self.offered.as_ref()?.offers.from;
+        let lines = self.text.wrap_lines(berth.wrap());
+        let (at_row, _) = self.text.cursor_visual(&lines);
+        self.text.follow(at_row, berth.lines.into());
+        let (row, col) = self.text.visual_of(from, &lines);
+        // The piece can begin on a line scrolled off the top of the box.
+        let down = row.saturating_sub(self.text.scroll) as u16;
+        Some(Door {
+            // The border and the space inside it.
+            x: berth.x + INSET + 2 + col as u16,
+            under: floor,
+            over: berth.y + 1 + down,
+        })
+    }
+
+    /// A key of the menu's, or `None` for one that is the text's.
+    fn picking(&mut self, action: Action) -> Option<Typed> {
+        let offered = self.offered.as_mut()?;
+        match action {
+            Action::Up | Action::Down => offered.menu.walk(action),
+            Action::Cancel => {
+                self.waved = Some(offered.offers.from);
+                self.offered = None;
+            }
+            Action::Accept => {
+                let Offered { offers, menu } = self.offered.take()?;
+                let picked = offers.items.get(menu.at())?;
+                self.text.replace_back(offers.from, &picked.text);
+                return Some(Typed::Tell(self.changed()));
+            }
+            _ => return None,
+        }
+        Some(Typed::Nothing)
     }
 
     /// Make `slot` hold the text of `dock`: what it had, while the key is the
@@ -143,6 +227,9 @@ impl Docked {
     /// A key of the typing table, while the box is being typed in. `wrap` is
     /// `Berth::wrap`.
     pub fn typed(&mut self, action: Action, wrap: usize) -> Typed {
+        if let Some(done) = self.picking(action) {
+            return done;
+        }
         // Every edit there is makes the text longer or shorter.
         let was = self.text.text.len();
         match action {
@@ -383,7 +470,7 @@ impl Berth {
 /// of its own above it.
 pub(crate) fn berth(
     dock: &Dock,
-    docked: &Docked,
+    docked: &mut Docked,
     (x0, x1): (u16, u16),
     floor: u16,
     have: u16,
@@ -402,6 +489,9 @@ pub(crate) fn berth(
         ruled: tools_row && have >= RULED_FROM,
     };
     let room = have.checked_sub(berth.height() + 1).filter(|&r| r > 0)?;
+    // Before anything is measured, and here because only here is it known how
+    // wide a line is.
+    docked.text.stand(&dock.stands, berth.wrap());
     let text = docked.text.wrap_lines(berth.wrap()).len();
     let most = usize::from(dock.max_lines.max(1).min(room));
     berth.lines = text.clamp(1, most) as u16;
@@ -547,8 +637,7 @@ mod tests {
                 left: vec![HeaderItem::text("3 files")],
                 right: vec![HeaderItem::stop("Send")],
             },
-            raised: false,
-            quiet: None,
+            ..Dock::default()
         }
     }
 
@@ -580,23 +669,23 @@ mod tests {
     #[test]
     fn a_box_is_as_tall_as_its_text_up_to_the_most_it_may_be() {
         let one = dock("", 4);
-        let b = berth(&one, &held(&one), (0, 40), 30, 28).unwrap();
+        let b = berth(&one, &mut held(&one), (0, 40), 30, 28).unwrap();
         // One line, two borders, the toolbar's row and the line over it.
         assert_eq!((b.lines, b.height(), b.y), (1, 5, 25));
 
         let three = dock("a\nb\nc", 4);
-        let b = berth(&three, &held(&three), (0, 40), 30, 28).unwrap();
+        let b = berth(&three, &mut held(&three), (0, 40), 30, 28).unwrap();
         assert_eq!((b.lines, b.height(), b.y), (3, 7, 23));
 
         let many = dock("a\nb\nc\nd\ne\nf", 4);
-        let b = berth(&many, &held(&many), (0, 40), 30, 28).unwrap();
+        let b = berth(&many, &mut held(&many), (0, 40), 30, 28).unwrap();
         assert_eq!((b.lines, b.y), (4, 22));
     }
 
     #[test]
     fn a_long_line_is_as_many_as_it_wraps_to() {
         let long = dock(&"word ".repeat(20), 6);
-        let b = berth(&long, &held(&long), (10, 40), 30, 28).unwrap();
+        let b = berth(&long, &mut held(&long), (10, 40), 30, 28).unwrap();
         // 30 cells of column, 23 of them the text's.
         assert_eq!(b.wrap(), 23);
         assert_eq!(b.lines, 5);
@@ -606,21 +695,26 @@ mod tests {
     fn a_toolbar_with_nothing_in_it_costs_no_row() {
         let mut d = dock("", 4);
         d.tools = Header::default();
-        assert_eq!(berth(&d, &held(&d), (0, 40), 30, 28).unwrap().height(), 3);
+        assert_eq!(
+            berth(&d, &mut held(&d), (0, 40), 30, 28).unwrap().height(),
+            3
+        );
     }
 
     #[test]
     fn a_column_keeps_a_row_of_its_own_or_has_no_dock() {
         let d = dock("a\nb\nc", 4);
         // Six rows: one for the column, and a box of five has two of text.
-        let b = berth(&d, &held(&d), (0, 40), 10, 6).unwrap();
+        let b = berth(&d, &mut held(&d), (0, 40), 10, 6).unwrap();
         assert_eq!((b.lines, b.y), (2, 5));
-        assert_eq!(berth(&d, &held(&d), (0, 40), 10, 4), None);
-        assert_eq!(berth(&d, &held(&d), (0, NARROWEST - 1), 30, 28), None);
+        assert_eq!(berth(&d, &mut held(&d), (0, 40), 10, 4), None);
+        assert_eq!(berth(&d, &mut held(&d), (0, NARROWEST - 1), 30, 28), None);
         // No lines is one line.
         let none = dock("", 0);
         assert_eq!(
-            berth(&none, &held(&none), (0, 40), 30, 28).unwrap().lines,
+            berth(&none, &mut held(&none), (0, 40), 30, 28)
+                .unwrap()
+                .lines,
             1
         );
     }
@@ -826,6 +920,104 @@ mod tests {
         rows.iter().map(|row| plain(row)).collect()
     }
 
+    /// Every measurement goes by what is drawn, and every change is told with
+    /// what the text has.
+    #[test]
+    fn a_piece_that_stands_for_something_is_one_letter_wide_as_it_is_drawn() {
+        let mut dock = dock("hi <@U1> yo", 4);
+        dock.stands = vec![("<@U1>".into(), "@Ada Lovelace".into())];
+        let mut d = held(&dock);
+        let row = drawn(&mut d, &dock, None).swap_remove(1);
+        assert!(row.contains("\u{2502} hi @Ada Lovelace yo "), "{row:?}");
+        assert_eq!(width(&row), 30);
+        for _ in 0..3 {
+            d.typed(Action::Left, 23);
+        }
+        assert_eq!(d.before(), "hi <@U1>");
+        d.typed(Action::Left, 23);
+        assert_eq!(d.before(), "hi ", "over the whole of it");
+        d.typed(Action::Right, 23);
+        assert_eq!(
+            d.typed(Action::Backspace, 23),
+            Typed::Tell(DockEvent::Changed("hi  yo".into()))
+        );
+
+        // One wider than the box is cut to it and not drawn over its border.
+        dock.stands[0].1 = "@".to_string() + &"x".repeat(60);
+        dock.text = "<@U1>".into();
+        for row in drawn(&mut held(&dock), &dock, None) {
+            assert_eq!(width(&row), 30, "{row:?}");
+        }
+    }
+
+    fn offers(from: usize, items: &[&str]) -> Option<Offers> {
+        let items = items.iter().map(|text| crate::screen::Offer {
+            label: text.to_uppercase(),
+            text: format!("<{text}>"),
+        });
+        Some(Offers {
+            from,
+            items: items.collect(),
+        })
+    }
+
+    #[test]
+    fn a_pick_replaces_the_piece_before_the_caret_and_no_more() {
+        let mut d = held(&dock("hi @ad yo", 4));
+        for _ in 0..3 {
+            d.typed(Action::Left, 23);
+        }
+        assert_eq!(d.before(), "hi @ad");
+        d.offer(offers(3, &["ada", "adam"]));
+        assert_eq!(d.typed(Action::Down, 23), Typed::Nothing);
+        // The same again is not a new menu.
+        d.offer(offers(3, &["ada", "adam"]));
+        assert_eq!(
+            d.typed(Action::Accept, 23),
+            Typed::Tell(DockEvent::Changed("hi <adam> yo".into()))
+        );
+        assert_eq!(d.before(), "hi <adam>");
+        // With nothing offered `enter` is a line again.
+        assert_eq!(
+            d.typed(Action::Accept, 23),
+            Typed::Tell(DockEvent::Changed("hi <adam>\n yo".into()))
+        );
+    }
+
+    #[test]
+    fn what_esc_closed_stays_closed_until_there_was_nothing_to_offer() {
+        let mut d = held(&dock("@a", 4));
+        d.offer(offers(0, &["ada"]));
+        assert_eq!(d.typed(Action::Cancel, 23), Typed::Nothing);
+        assert!(d.menu().is_none());
+        d.offer(offers(0, &["ada", "alan"]));
+        assert!(d.menu().is_none(), "the same piece, a letter later");
+        assert_eq!(d.typed(Action::Cancel, 23), Typed::Stop);
+        d.withdraw();
+        d.offer(offers(0, &["ada"]));
+        assert!(d.menu().is_none(), "typing again");
+        d.offer(offers(5, &["ada"]));
+        assert!(d.menu().is_some(), "another piece");
+        d.typed(Action::Cancel, 23);
+        d.offer(None);
+        d.offer(offers(5, &["ada"]));
+        assert!(d.menu().is_some(), "begun again");
+    }
+
+    #[test]
+    fn the_menu_is_over_the_line_its_piece_is_on() {
+        let d = dock("one\ntwo @a", 4);
+        let mut held = held(&d);
+        let b = berth(&d, &mut held, (10, 40), 30, 28).unwrap();
+        assert!(held.door(&b, 30).is_none());
+        held.offer(offers(8, &["ada"]));
+        let door = held.door(&b, 30).unwrap();
+        // The column's first cell, the inset, the border and the space.
+        assert_eq!((door.x, door.over), (10 + 3 + 4, b.y + 2));
+        let at = held.menu().unwrap().place(door, 80, 30).unwrap();
+        assert_eq!(at.y + at.h, b.y + 2, "over it, wherever the room is");
+    }
+
     #[test]
     fn the_box_is_drawn_across_its_column() {
         let dock = dock("hello", 4);
@@ -852,7 +1044,7 @@ mod tests {
     fn a_quiet_box_is_one_line_where_its_text_was() {
         let dock = dock("one\ntwo", 4);
         let mut d = held(&dock);
-        let berth = berth(&dock, &d, (0, 30), 20, 18).unwrap();
+        let berth = berth(&dock, &mut d, (0, 30), 20, 18).unwrap();
         let boxed = drawn(&mut d, &dock, None);
         let row = |line: &str| -> Vec<String> {
             let rows = super::quiet(line, &berth).unwrap();
@@ -882,7 +1074,7 @@ mod tests {
     #[test]
     fn a_line_parts_the_text_from_the_toolbar_where_there_is_room() {
         let dock = dock("hello", 4);
-        let of = |have| berth(&dock, &held(&dock), (0, 30), 30, have).unwrap();
+        let of = |have| berth(&dock, &mut held(&dock), (0, 30), 30, have).unwrap();
         assert!(of(RULED_FROM).ruled && !of(RULED_FROM - 1).ruled);
         let look = Look {
             at: None,
@@ -904,7 +1096,7 @@ mod tests {
             tools: Header::default(),
             ..dock.clone()
         };
-        let b = berth(&bare, &held(&bare), (0, 30), 30, 28).unwrap();
+        let b = berth(&bare, &mut held(&bare), (0, 30), 30, 28).unwrap();
         assert!(!b.ruled);
     }
 
@@ -922,7 +1114,7 @@ mod tests {
     fn the_surface_of_a_raised_box_ends_at_its_line() {
         let dock = dock("hi", 3);
         let mut d = held(&dock);
-        let berth = berth(&dock, &d, (0, 40), 10, 20).unwrap();
+        let berth = berth(&dock, &mut d, (0, 40), 10, 20).unwrap();
         let surface = "\x1b[48;2;18;18;18m";
         let look = Look {
             at: None,
@@ -1000,7 +1192,7 @@ mod tests {
     #[test]
     fn the_caret_is_a_block_while_typing_and_a_line_under_while_not() {
         let dock = dock("hello", 4);
-        let berth = berth(&dock, &held(&dock), (0, 30), 20, 18).unwrap();
+        let berth = berth(&dock, &mut held(&dock), (0, 30), 20, 18).unwrap();
         let line = |at| {
             let mut d = held(&dock);
             d.typed(Action::Left, 20);

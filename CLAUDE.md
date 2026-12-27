@@ -462,6 +462,19 @@ were; trim them here.
   that answers `Flow::EditPty`. `j` past the last row comes in NOT typing, or a `j` held
   down would write `jjjj`.
 
+  *What could be written at the caret is offered over it* (`Screen::offers`), such as the names
+  after an `@`. The screen is given the text up to the caret and says which piece of it a pick
+  would replace, and the box has the rest: the place, the cursor, the write. It is not a
+  `Flow::Menu`, which has every key: letters are still text here and narrow the names, and
+  only the arrows, `enter` and `esc` are the menu's. `esc` closes it for that one piece, or
+  the next letter would open it again. It is always over the piece, never under, where the
+  rest of the box is.
+
+  *A piece of the text can be drawn as something else* (`Dock::stands`): `<@U1>` as a name. It
+  is a cluster, like a joined emoji, so the caret, the wrapping and `backspace` take it whole.
+  Rejected: the name in the text and the ID beside it. A draft is kept as text, and one read
+  back would have lost which names were picked and which were only typed.
+
   *An `alt` chord is never text*, in a dock or in any field: while typing it is told to the
   screen (`DockEvent::Key`), so a shortcut for an emoji works in the middle of a sentence.
 

@@ -62,5 +62,5 @@ pub use host::Host;
 pub use nav::Action;
 pub use screen::{
     Card, Chrome, Column, Dock, DockEdit, DockEvent, Flow, FooterItem, Header, HeaderItem, Image,
-    Pane, Row, Screen, Split, Tabs, Tick,
+    Offer, Offers, Pane, Row, Screen, Split, Tabs, Tick,
 };

@@ -971,6 +971,23 @@ fn event_loop(
                 frame.focus = Focus::under(column);
             }
         }
+        // What could be written where the caret is, in the one box that is typed
+        // in and has nothing over it.
+        let bare = frame.popup.is_none() && frame.textbox.is_none() && frame.pty_modal.is_none();
+        let typed_in = match frame.focus {
+            Focus::Dock(column, At::Typing) if bare => Some(column),
+            _ => None,
+        };
+        for (docked, column) in frame.docks.iter_mut().zip(COLUMNS) {
+            let Some(docked) = docked else { continue };
+            if typed_in == Some(column) {
+                let offers = frame.screen.offers(column, docked.before());
+                docked.offer(offers);
+            } else {
+                docked.withdraw();
+            }
+        }
+        let offering = frame.docks.iter().flatten().any(|d| d.menu().is_some());
         let within = frame.focus.column();
         let on_left = match split {
             Split::Sidebar | Split::SidebarListPane => within == Some(Column::Sidebar),
@@ -1073,6 +1090,11 @@ fn event_loop(
                 // each, and the framework's beside them are as short.
                 let own = match (&frame.popup, styled.is_some()) {
                     (Some(popup), _) => Some(popup.keys()),
+                    _ if offering => Some(vec![
+                        FooterItem::new("\u{2191}/\u{2193}", "move"),
+                        FooterItem::new("enter", "pick"),
+                        FooterItem::new("esc", "close"),
+                    ]),
                     (None, short) if frame.focus == Focus::Pane && !pane_stops.is_empty() => {
                         Some(stop_keys(short))
                     }
@@ -1240,7 +1262,7 @@ fn event_loop(
             if column == Column::Sidebar {
                 return None;
             }
-            let (dock, docked) = (docks[i].as_ref()?, frame.docks[i].as_ref()?);
+            let (dock, docked) = (docks[i].as_ref()?, frame.docks[i].as_mut()?);
             let Rect { x, y, w, h } = seats[i]?.inner;
             let rows = if boxes { h } else { h.min(level) };
             crate::dock::berth(dock, docked, (x, x + w), y + rows, rows)
@@ -1456,6 +1478,18 @@ fn event_loop(
             frame.popup = None;
             told = Some(frame.screen.chosen(None));
         }
+        // One of the two at most: nothing is offered under a popup.
+        let popup_at = popup_at.or_else(|| {
+            let i = typed_in? as usize;
+            let (docked, berth) = (frame.docks[i].as_mut()?, berths[i].as_ref()?);
+            let door = docked.door(berth, floor)?;
+            let at = docked.menu()?.place(door, cols, floor);
+            if at.is_none() {
+                // `enter` would pick from a menu nobody can see.
+                docked.withdraw();
+            }
+            at
+        });
         if popup_drawn != popup_at {
             popup_drawn = popup_at;
             pane_dirty = true;
@@ -1716,6 +1750,10 @@ fn event_loop(
                     grid.draw(&mut buf, at, &look, &|item| frame.screen.tile(item))?;
                 }
             }
+        }
+        let offered = typed_in.and_then(|column| frame.docks[column as usize].as_ref()?.menu());
+        if let (Some(menu), Some(at)) = (offered, popup_at) {
+            menu.draw(&mut buf, at, &look_of(None, true))?;
         }
         if let Some(tb) = frame.textbox.as_mut() {
             tb.draw(&mut buf, cols, screen_rows)?;

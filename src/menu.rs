@@ -94,20 +94,32 @@ impl Menu {
     }
 
     pub fn pressed(&mut self, action: Action) -> Pressed {
-        let last = self.items.len() - 1;
         match action {
             Action::Activate => return Pressed::Done(Some(self.sel)),
             // The edge is the door, as it is for a list: what is above the
             // first item is what the menu was opened from.
             Action::Up if self.sel == 0 => return Pressed::Done(None),
             Action::Cancel | Action::Back => return Pressed::Done(None),
-            Action::Up => self.sel -= 1,
+            _ => self.walk(action),
+        }
+        Pressed::Stayed
+    }
+
+    /// Move the cursor, which stays on the first and the last item at the ends.
+    pub fn walk(&mut self, action: Action) {
+        let last = self.items.len() - 1;
+        match action {
+            Action::Up => self.sel = self.sel.saturating_sub(1),
             Action::Down => self.sel = (self.sel + 1).min(last),
             Action::Top => self.sel = 0,
             Action::Bottom => self.sel = last,
             _ => {}
         }
-        Pressed::Stayed
+    }
+
+    /// The item the cursor is on.
+    pub fn at(&self) -> usize {
+        self.sel
     }
 
     /// Where it goes: under `door`, or over it where there is more room, and

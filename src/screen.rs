@@ -408,6 +408,34 @@ pub struct Dock {
     /// holds: text nobody sent is easily forgotten once its box is gone. It is
     /// cut to the column, and may have colors of its own.
     pub quiet: Option<String>,
+    /// Pieces of the text drawn as something else: each as it is in the text,
+    /// and what is seen in its place, which may have colors of its own.
+    ///
+    /// For what has a form of its own in the text that nobody can read, such
+    /// as a person's ID between brackets. The caret passes over one as over a
+    /// letter and `backspace` takes the whole of it, while everything told to
+    /// the screen has the text as it is. A piece with a line break in it is
+    /// not looked for.
+    pub stands: Vec<(String, String)>,
+}
+
+/// What could be written where the caret is, for `Screen::offers`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Offers {
+    /// Where the piece one of them would replace begins, in bytes of the text
+    /// `Screen::offers` was given. It ends at the caret.
+    pub from: usize,
+    /// Best first: that is the one `enter` picks when nothing else is pressed.
+    pub items: Vec<Offer>,
+}
+
+/// One of `Offers`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Offer {
+    /// What is read in the menu.
+    pub label: String,
+    /// What is written if it is picked.
+    pub text: String,
 }
 
 /// What happened in a `Dock`, for `Screen::on_dock`.
@@ -869,6 +897,19 @@ pub trait Screen {
     /// picked somewhere else, or nothing left after a send. Asked on every
     /// frame, so answer once and then `None`. Default: none.
     fn dock_edit(&mut self, _column: Column) -> Option<DockEdit> {
+        None
+    }
+
+    /// What could be written where the caret is in `column`'s dock, `before`
+    /// being the text up to it. Default: nothing.
+    ///
+    /// Asked on every frame while the box is typed in. What is offered is in a
+    /// menu over the piece it would replace, and letters are still text there:
+    /// only the up and down arrows, `enter` and `esc` are the menu's. A pick
+    /// is told like any other change (`DockEvent::Changed`). After `esc`
+    /// nothing is shown for the same `Offers::from` until there was a frame
+    /// with nothing to offer.
+    fn offers(&self, _column: Column, _before: &str) -> Option<Offers> {
         None
     }
 

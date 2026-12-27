@@ -31,8 +31,8 @@ use crate::canvas::Canvas;
 use crate::command::CommandLine;
 use crate::nav::Action;
 use crate::screen::{
-    Chrome, Column, Dock, DockEdit, DockEvent, Flow, FooterItem, Header, Pane, Row, Screen, Split,
-    Tabs, Tick,
+    Chrome, Column, Dock, DockEdit, DockEvent, Flow, FooterItem, Header, Offers, Pane, Row, Screen,
+    Split, Tabs, Tick,
 };
 
 pub struct Host {
@@ -312,6 +312,10 @@ impl Screen for Host {
 
     fn dock_edit(&mut self, column: Column) -> Option<DockEdit> {
         self.current().dock_edit(column)
+    }
+
+    fn offers(&self, column: Column, before: &str) -> Option<Offers> {
+        self.active().offers(column, before)
     }
 
     fn name(&self) -> &'static str {
@@ -679,6 +683,9 @@ mod tests {
             fn dock_edit(&mut self, _: Column) -> Option<DockEdit> {
                 Some(DockEdit::Replace("typed".into()))
             }
+            fn offers(&self, _: Column, _: &str) -> Option<Offers> {
+                Some(Offers::default())
+            }
         }
         let mut h = Host::new(
             None,
@@ -716,6 +723,7 @@ mod tests {
         let in_dock = h.on_dock(Column::List, DockEvent::Tool(0));
         assert!(matches!(in_dock, Flow::Continue));
         assert!(h.dock_edit(Column::List).is_none());
+        assert!(h.offers(Column::List, "@").is_none());
 
         h.on_action(Action::NextTab, 0);
 
@@ -742,6 +750,7 @@ mod tests {
             h.dock_edit(Column::List),
             Some(DockEdit::Replace("typed".into()))
         );
+        assert_eq!(h.offers(Column::List, "@"), Some(Offers::default()));
         match h.answered(Some("typed".into())) {
             Flow::Detach(argv) => assert_eq!(argv, vec!["typed"]),
             _ => panic!("the answer went to the host's default rather than the tab"),

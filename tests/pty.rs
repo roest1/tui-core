@@ -41,7 +41,7 @@ use tui_core::{
     Action, Canvas, Card, Column, CommandLine, Flow, FooterItem, Header, HeaderItem, Host, Paint,
     Pane, Row, Screen, Split, Tabs, Tick,
 };
-use tui_core::{Dock, DockEdit, DockEvent};
+use tui_core::{Dock, DockEdit, DockEvent, Offer, Offers};
 
 /// Set in the child: which screen to show.
 const SCREEN: &str = "TUI_CORE_PTY_SCREEN";
@@ -455,6 +455,10 @@ const CHECKS: &[(&str, Check)] = &[
     (
         "an_edit_of_the_screens_goes_in_at_the_caret",
         an_edit_of_the_screens_goes_in_at_the_caret,
+    ),
+    (
+        "what_the_screen_offers_is_picked_over_the_caret",
+        what_the_screen_offers_is_picked_over_the_caret,
     ),
     (
         "a_paste_into_the_box_keeps_its_lines",
@@ -969,6 +973,40 @@ fn an_edit_of_the_screens_goes_in_at_the_caret() -> Result<(), String> {
     // And the screen was told what the text became.
     t.send("z")?;
     t.wait("the draft has it", |t| t.shows("kept \"a:tada:b\""))
+}
+
+fn what_the_screen_offers_is_picked_over_the_caret() -> Result<(), String> {
+    let mut t = Term::open("docked", 24, 80)?;
+    into_the_box(&mut t)?;
+    t.send("i")?;
+    t.wait("typing", |t| t.footer().contains("enter new line"))?;
+    t.send("hi @a")?;
+    t.wait("both names, over the line that is written", |t| {
+        let row = |what: &str| (0..24).find(|&row| t.line(row).contains(what));
+        t.shows("[ offer-ada ]")
+            && row("offer-alan") < row("hi @a")
+            && row("offer-alan").is_some()
+            && t.footer().contains("enter pick")
+    })?;
+    // Letters are still text, and there is one name left.
+    t.send("l")?;
+    t.wait("fewer with each letter", |t| {
+        t.shows("[ offer-alan ]") && !t.shows("offer-ada") && t.shows("hi @al")
+    })?;
+    t.send("\x1b")?;
+    t.wait("esc closes the names and the typing goes on", |t| {
+        !t.shows("offer-") && t.shows("hi @al") && t.footer().contains("enter new line")
+    })?;
+    t.send("\x7f\x7f\x7f@\x1b[B\x1b[A\r")?;
+    t.wait(
+        "the first is picked, and drawn as what it stands for",
+        |t| t.shows("hi @Ada Lovelace") && !t.shows("offer-") && !t.shows("<ada>"),
+    )?;
+    stop_typing(&mut t)?;
+    t.send("z")?;
+    t.wait("the screen has the text as it is", |t| {
+        t.shows("kept \"hi <ada>\"")
+    })
 }
 
 fn a_paste_into_the_box_keeps_its_lines() -> Result<(), String> {
@@ -4962,6 +5000,7 @@ impl Screen for Docked {
                     right: vec![HeaderItem::stop("Send")],
                 },
                 raised: false,
+                stands: vec![("<ada>".into(), "@Ada Lovelace".into())],
                 quiet: self.quiet.then(|| match self.kept[self.room].as_str() {
                     "" => format!("Message #room-{}", self.room),
                     draft => format!("DRAFT {draft}"),
@@ -5006,6 +5045,21 @@ impl Screen for Docked {
             DockEvent::Key(_) => return Flow::Continue,
         }
         Flow::Dirty
+    }
+    /// Two names after an `@`, by their first letters.
+    fn offers(&self, column: Column, before: &str) -> Option<Offers> {
+        let from = before.rfind('@').filter(|_| column == Column::List)?;
+        let items = ["ada", "alan"].into_iter();
+        let items = items.filter(|name| name.starts_with(&before[from + 1..]));
+        Some(Offers {
+            from,
+            items: items
+                .map(|name| Offer {
+                    label: format!("offer-{name}"),
+                    text: format!("<{name}>"),
+                })
+                .collect(),
+        })
     }
     fn dock_edit(&mut self, column: Column) -> Option<DockEdit> {
         match column {

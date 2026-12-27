@@ -679,7 +679,8 @@ pub trait Screen {
     ///
     /// It ends one cell from the edge on every screen, tabs or none, and what
     /// else is on that line is cut before it is. Not drawn where it would take
-    /// more than half of the line. Drawn quiet; a color in it stays.
+    /// more than half of the line. Drawn quiet; a color in it stays, and only
+    /// stresses what the words say already: `40s` in yellow, never a yellow dot.
     ///
     /// Asked every frame, so one that counts is kept going by `Tick::Wake`. A
     /// new one as wide as the last is drawn alone, and one of another width is

@@ -153,6 +153,11 @@ were; trim them here.
   too, the title and its `title_end`, and the header of the column under the corner. On cards
   without tabs it is in the border.
 
+  *Its words say it without the color.* A dot that is yellow when the data is old has to be
+  learned, is lost on whoever cannot tell the two colors apart, and looks the same in a program
+  that has stopped. A number that goes up and back is seen to be alive, in three cells. The
+  words are the app's: it alone knows whether it is late, offline or told to wait.
+
   *It is not part of the frame.* The rest of that line is, and in it an age that counts on
   `Tick::Wake` would cost a clear a second. It goes through `Painted` like a row. Only a new
   width is a frame, because the rest of the line has another then.

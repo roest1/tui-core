@@ -144,8 +144,17 @@ impl Menu {
             (over - h, h)
         };
         // Its text starts where that of what it was opened from does.
-        let x = door.x.saturating_sub(PAD + 1).min(cols - w);
-        (h > 2).then_some(Spot { x, y, w, h })
+        let x = door.x.saturating_sub(PAD + 1);
+        // One wider than the box it ends in has no line of the box to cross.
+        let lap = door
+            .lap
+            .filter(|lap| y + h > lap.top && lap.left + w <= lap.right);
+        let x = match lap {
+            Some(lap) => x.clamp(lap.left, lap.right - w),
+            None => x.min(cols - w),
+        };
+        let laps = lap.map(|lap| lap.top);
+        (h > 2).then_some(Spot { x, y, w, h, laps })
     }
 
     /// Drawn at `at`, over whatever is there. More items than it has rows are
@@ -158,15 +167,24 @@ impl Menu {
         for (i, item) in self.items.iter().enumerate().skip(top).take(rows) {
             let text = truncate(item, room.into());
             let after = " ".repeat(usize::from(room) - width(&text));
-            lines.push(edge.row(match i == self.sel {
+            let inside = match i == self.sel {
                 true => {
                     let bracket = format!("\x1b[0;38;5;{}m", look.lit);
                     format!(" {bracket}[{OFF} \x1b[1;38;5;255m{text}{OFF} {bracket}]{OFF}{after} ")
                 }
                 false => format!("{OFF}   {text}{OFF}{after}   "),
-            }));
+            };
+            let y = at.y + lines.len() as u16;
+            lines.push(match at.laps {
+                Some(top) if y >= top => edge.row_over(inside, y == top),
+                _ => edge.row(inside),
+            });
         }
-        lines.push(edge.bottom());
+        let last = at.y + lines.len() as u16;
+        lines.push(match at.laps {
+            Some(top) => edge.bottom_over(last == top),
+            None => edge.bottom(),
+        });
         for (y, line) in (at.y..).zip(lines) {
             out.write_all(&crate::image::before_line(&line))?;
             queue!(
@@ -187,6 +205,18 @@ pub(crate) struct Door {
     pub x: u16,
     pub under: u16,
     pub over: u16,
+    /// The box it is in, when a menu over it ends inside that box.
+    pub lap: Option<Lap>,
+}
+
+/// The top border of a raised box, where a menu may cross it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Lap {
+    /// The row the border is on.
+    pub top: u16,
+    /// The first cell between its corners, and the first one after those.
+    pub left: u16,
+    pub right: u16,
 }
 
 /// The cells a popup covers.
@@ -196,6 +226,8 @@ pub(crate) struct Spot {
     pub y: u16,
     pub w: u16,
     pub h: u16,
+    /// The row of the top border it crosses, of the box it ends inside.
+    pub laps: Option<u16>,
 }
 
 impl Spot {
@@ -237,6 +269,7 @@ mod tests {
             x: 10,
             under: 2,
             over: 0,
+            lap: None,
         };
         // "Initech" is 7 cells, with 3 on each side and the two edges.
         let at = m.place(header, 80, 23).unwrap();
@@ -249,6 +282,7 @@ mod tests {
             x: 10,
             under: 22,
             over: 18,
+            lap: None,
         };
         let at = m.place(tool, 80, 23).unwrap();
         assert_eq!((at.y, at.h), (13, 5));
@@ -258,6 +292,36 @@ mod tests {
         assert!(m.place(header, 8, 23).is_none());
     }
 
+    /// Between the corners of the box, by its door, and over its line.
+    #[test]
+    fn it_ends_inside_the_box_it_laps() {
+        let m = menu(&["Acme", "Globex", "Initech"], 0);
+        let lap = Lap {
+            top: 17,
+            left: 12,
+            right: 60,
+        };
+        let door = |x, over| Door {
+            x,
+            under: 23,
+            over,
+            lap: Some(lap),
+        };
+        let at = |x, over| m.place(door(x, over), 80, 23).unwrap();
+        let first = at(30, 18);
+        assert_eq!((first.x, first.y + first.h), (26, 18));
+        assert_eq!(first.laps, Some(17));
+        // On the third line it is as near, over the two before it.
+        assert_eq!(at(30, 20).y + at(30, 20).h, 20);
+        // At either end of a line it is at that end of the box.
+        assert_eq!((at(12, 18).x, at(59, 18).x), (12, 45));
+        let narrow = Door {
+            lap: Some(Lap { right: 20, ..lap }),
+            ..door(12, 18)
+        };
+        assert_eq!(m.place(narrow, 80, 23).unwrap().laps, None);
+    }
+
     #[test]
     fn it_covers_what_it_is_drawn_over() {
         let at = Spot {
@@ -265,6 +329,7 @@ mod tests {
             y: 2,
             w: 15,
             h: 5,
+            laps: None,
         };
         assert!(at.covers(5, 2, 2) && at.covers(20, 6, 1));
         assert!(!at.covers(4, 2, 2) && !at.covers(21, 2, 9) && !at.covers(6, 7, 1));
@@ -286,6 +351,7 @@ mod tests {
             y: 0,
             w: 13,
             h: 4,
+            laps: None,
         };
         let mut out = Vec::new();
         m.draw(&mut out, at, &look).unwrap();

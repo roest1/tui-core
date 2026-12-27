@@ -12,7 +12,7 @@ use std::io;
 use crossterm::{cursor, queue, style};
 
 use crate::edge::{Edge, Paint, OFF};
-use crate::menu::{Door, Menu};
+use crate::menu::{Door, Lap, Menu};
 use crate::nav::Action;
 use crate::screen::{Dock, DockEdit, DockEvent, Offers};
 use crate::textbox::{TextBox, BLOCK};
@@ -149,17 +149,22 @@ impl Docked {
     }
 
     /// What the menu opens from: the first cell of the piece a pick would
-    /// replace, and over the whole box. Right over the line being written, the
-    /// menu's sides were on the box's top border and cut a hole in it each.
-    pub fn door(&self, berth: &Berth, floor: u16) -> Option<Door> {
+    /// replace. Always over it, as under it is the rest of the box. `pictured`
+    /// says the box's line is pictures, so that a menu's can cross it.
+    pub fn door(&mut self, berth: &Berth, floor: u16, pictured: bool) -> Option<Door> {
         let from = self.offered.as_ref()?.offers.from;
         let lines = self.text.wrap_lines(berth.wrap());
-        let (_, col) = self.text.visual_of(from, &lines);
+        let (at_row, _) = self.text.cursor_visual(&lines);
+        self.text.follow(at_row, berth.lines.into());
+        let (row, col) = self.text.visual_of(from, &lines);
+        // The piece can begin on a line scrolled off the top of the box.
+        let down = row.saturating_sub(self.text.scroll) as u16;
         Some(Door {
             // The border and the space inside it.
             x: berth.x + INSET + 2 + col as u16,
             under: floor,
-            over: berth.y,
+            over: berth.y + 1 + down,
+            lap: pictured.then(|| berth.lap()),
         })
     }
 
@@ -449,6 +454,16 @@ impl Berth {
     /// line over it.
     pub fn height(&self) -> u16 {
         self.lines + 2 + u16::from(self.tools_row) + u16::from(self.ruled)
+    }
+
+    /// Where a menu can cross its top border: between the corners, which are
+    /// two cells each.
+    fn lap(&self) -> Lap {
+        Lap {
+            top: self.y,
+            left: self.x + INSET + 2,
+            right: (self.x + self.width).saturating_sub(INSET + 2),
+        }
     }
 
     /// The cells the text wraps at.
@@ -1002,17 +1017,22 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_is_over_the_box_at_its_piece() {
+    fn the_menu_is_over_the_line_its_piece_is_on() {
         let d = dock("one\ntwo @a", 4);
         let mut held = held(&d);
         let b = berth(&d, &mut held, (10, 40), 30, 28).unwrap();
-        assert!(held.door(&b, 30).is_none());
+        assert!(held.door(&b, 30, false).is_none());
         held.offer(offers(8, &["ada"]));
-        let door = held.door(&b, 30).unwrap();
+        let door = held.door(&b, 30, false).unwrap();
         // The column's first cell, the inset, the border and the space.
-        assert_eq!((door.x, door.over), (10 + 3 + 4, b.y));
+        assert_eq!((door.x, door.over), (10 + 3 + 4, b.y + 2));
         let at = held.menu().unwrap().place(door, 80, 30).unwrap();
-        assert_eq!(at.y + at.h, b.y, "over it, wherever the room is");
+        assert_eq!(at.y + at.h, b.y + 2, "over it, wherever the room is");
+        assert_eq!(at.laps, None, "glyphs cannot cross the box's line");
+
+        let door = held.door(&b, 30, true).unwrap();
+        let at = held.menu().unwrap().place(door, 80, 30).unwrap();
+        assert_eq!((at.y + at.h, at.laps), (b.y + 2, Some(b.y)));
     }
 
     #[test]

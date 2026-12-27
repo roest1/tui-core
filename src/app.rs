@@ -1426,6 +1426,7 @@ fn event_loop(
                     x: s.inner.x + MARGIN,
                     under: y + 1,
                     over: y,
+                    lap: None,
                 }
             };
             Some(match frame.focus {
@@ -1436,6 +1437,7 @@ fn event_loop(
                         x: on.x,
                         under: geo.header_h,
                         over: geo.head?,
+                        lap: None,
                     }
                 }
                 // Over the whole box: what is being written stays in view.
@@ -1450,6 +1452,7 @@ fn event_loop(
                         x: on.map_or(berth.x + MARGIN, |tool| tool.x),
                         under: berth.y + berth.height(),
                         over: berth.y,
+                        lap: None,
                     }
                 }
                 Focus::Sidebar => {
@@ -1473,6 +1476,7 @@ fn event_loop(
                     x: MARGIN,
                     under: geo.header_h,
                     over: 0,
+                    lap: None,
                 },
             })
         };
@@ -1493,7 +1497,8 @@ fn event_loop(
         let popup_at = popup_at.or_else(|| {
             let i = typed_in? as usize;
             let (docked, berth) = (frame.docks[i].as_mut()?, berths[i].as_ref()?);
-            let door = docked.door(berth, floor)?;
+            let pictured = docks[i].as_ref()?.raised && crate::image::placeholders_supported();
+            let door = docked.door(berth, floor, pictured)?;
             let at = docked.menu()?.place(door, cols, floor);
             if at.is_none() {
                 // `enter` would pick from a menu nobody can see.

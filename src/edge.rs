@@ -33,6 +33,8 @@ pub(crate) struct Edge<'a> {
     surface: &'a str,
     line: Line,
     pictured: Option<Pictured>,
+    /// The colors the pictures are in: the line's and the surface's.
+    painted: Option<([u8; 3], [u8; 3])>,
 }
 
 /// What a card is drawn with: a thin line through the middle of its cells, as
@@ -89,24 +91,20 @@ impl<'a> Edge<'a> {
     pub fn new(inner: usize, lit: bool, look: &'a Look) -> Self {
         let raised = !look.surface.is_empty();
         let colour = if lit { look.lit } else { look.dim };
+        // The line as pictures, where they can be drawn: the corners are
+        // rounded, and every side is one thickness whatever size the cell
+        // is. A corner is two cells, so two of them need four.
+        let painted = look
+            .corners
+            .filter(|_| raised && inner >= 2)
+            .map(|paint| (if lit { paint.lit } else { paint.dim }, paint.fill));
         Self {
             inner,
             ink: format!("\x1b[0;38;5;{colour}m"),
             surface: &look.surface,
             line: if raised { RAISED } else { ROUND },
-            // The line as pictures, where they can be drawn: the corners are
-            // rounded, and every side is one thickness whatever size the cell
-            // is. A corner is two cells, so two of them need four.
-            pictured: look
-                .corners
-                .filter(|_| raised && inner >= 2)
-                .and_then(|paint| {
-                    Pictured::of(
-                        Weight::Heavy,
-                        if lit { paint.lit } else { paint.dim },
-                        paint.fill,
-                    )
-                }),
+            pictured: painted.and_then(|(stroke, fill)| Pictured::of(Weight::Heavy, stroke, fill)),
+            painted,
         }
     }
 
@@ -141,6 +139,42 @@ impl<'a> Edge<'a> {
             self.line.bottom,
             ["\u{2570}", "\u{256f}"],
         )
+    }
+
+    /// `row`, over a raised box of the same colors and not over the screen.
+    /// `seam` on the row of that box's top border, whose line goes on up to
+    /// this one's sides: whole cells of this box would cut a gap in it.
+    pub fn row_over(&self, inside: String, seam: bool) -> String {
+        let sides = self
+            .lapped(Piece::Left, seam)
+            .zip(self.lapped(Piece::Right, seam));
+        match sides {
+            Some((left, right)) => self.on_surface(format!("{OFF}{left}{OFF}{inside}{OFF}{right}")),
+            None => self.row(inside),
+        }
+    }
+
+    /// `bottom`, over a raised box as `row_over` is. The line is through the
+    /// middle of the row, clear of the box's own line and of the text under it.
+    pub fn bottom_over(&self, seam: bool) -> String {
+        let pieces = (|| {
+            Some([
+                self.lapped(Piece::BottomLeft, seam)?,
+                self.lapped(Piece::Bottom, seam)?.repeat(self.inner - 2),
+                self.lapped(Piece::BottomRight, seam)?,
+            ])
+        })();
+        match pieces {
+            Some([left, across, right]) => {
+                self.on_surface(format!("{OFF}{left}{across}{right}{OFF}"))
+            }
+            None => self.bottom(),
+        }
+    }
+
+    fn lapped(&self, which: Piece, seam: bool) -> Option<String> {
+        let (stroke, fill) = self.painted?;
+        piece(which, Weight::Lapped { seam }, stroke, fill)
     }
 
     /// The first or the last row: `pieces` where they are pictures, else
@@ -265,6 +299,9 @@ enum Weight {
     /// A card's, through the middle of its cell. Every piece is one cell and
     /// has the fill on its inner side.
     Thin,
+    /// A raised box's where it is over another one (`lapped_pixels`), with
+    /// that box's top line outside it on the row of the `seam`.
+    Lapped { seam: bool },
 }
 
 impl Piece {
@@ -392,6 +429,52 @@ fn thin_pixels(which: Piece, (w, h): (u32, u32), stroke: [u8; 3], fill: [u8; 3])
     out
 }
 
+/// `piece_pixels` for the sides and the bottom of a box that ends inside
+/// another one of the same colors.
+///
+/// Only lines: all that is around them is the surface, which the cell has. The
+/// bottom one is half way down its cell, where a whole box has it at the end.
+/// With `seam` the other box's top line is there too, up to this box and not
+/// in it. A glyph has no way to be both.
+fn lapped_pixels(which: Piece, (w, h): (u32, u32), stroke: [u8; 3], seam: bool) -> Vec<u8> {
+    let (wide, high) = (w as f32, h as f32);
+    // As in `piece_pixels`, whose lines these go on from.
+    let thick = (high / 8.0).round().clamp(1.0, wide);
+    let left = wide - thick;
+    let end = ((high + thick) / 2.0).round();
+    let radius = wide.min(end).max(thick);
+    let (cx, cy) = (left + radius, end - radius);
+    let cover = |distance: f32| (0.5 - distance).clamp(0.0, 1.0);
+
+    let cells = w * u32::from(which.cells());
+    let mut out = Vec::with_capacity((cells * h * 4) as usize);
+    for py in 0..h {
+        for px in 0..cells {
+            // Drawn as the left, and turned over for the right.
+            let px = match which {
+                Piece::BottomRight | Piece::Right => cells - 1 - px,
+                _ => px,
+            };
+            let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
+            // How far outside the box: under zero is inside.
+            let outside = match which {
+                Piece::Left | Piece::Right => left - x,
+                Piece::Bottom => y - end,
+                _ if x < cx && y > cy => (cx - x).hypot(y - cy) - radius,
+                _ => (left - x).max(y - end),
+            };
+            let line = cover(outside) * (1.0 - cover(outside + thick));
+            let other = match seam && y < thick {
+                true => cover(-outside),
+                false => 0.0,
+            };
+            out.extend(stroke);
+            out.push(((line + other).min(1.0) * 255.0).round() as u8);
+        }
+    }
+    out
+}
+
 /// A piece's picture and the text that draws it. The picture is kept because
 /// the text is blank without it (`image::tiles`).
 type Drawn = (Arc<Vec<u8>>, String);
@@ -414,6 +497,7 @@ fn piece(which: Piece, weight: Weight, stroke: [u8; 3], fill: [u8; 3]) -> Option
     let (cells, pixels) = match weight {
         Weight::Heavy => (which.cells(), piece_pixels(which, cell, stroke, fill)),
         Weight::Thin => (1, thin_pixels(which, cell, stroke, fill)),
+        Weight::Lapped { seam } => (which.cells(), lapped_pixels(which, cell, stroke, seam)),
     };
     let png = Arc::new(crate::image::png(cell.0 * u32::from(cells), &pixels));
     let text = crate::image::tiles(&png, cells, 1)?.pop()?;
@@ -511,6 +595,35 @@ mod tests {
             ] {
                 assert_eq!(at(&under, 2, 2 * w - 1 - x, h - 1 - y), c(x, y));
             }
+        }
+    }
+
+    /// Over another box both lines are whole: this one's meets its sides and
+    /// ends clear of the text, and the other's reaches it and stops.
+    #[test]
+    fn a_box_over_another_leaves_no_gap_in_its_line() {
+        for (w, h) in [(10, 25), (11, 25), (8, 16), (20, 50)] {
+            let draw = |which: Piece, seam| {
+                let pixels = lapped_pixels(which, (w, h), [200, 0, 0], seam);
+                let wide = w * u32::from(which.cells());
+                move |x: u32, y: u32| pixels[((y * wide + x) * 4 + 3) as usize]
+            };
+            let side = piece_pixels(Piece::Left, (w, h), [200, 0, 0], [0; 3]);
+            let (left, seamed) = (draw(Piece::Left, false), draw(Piece::Left, true));
+            let corner = draw(Piece::BottomLeft, true);
+            let bottom = draw(Piece::Bottom, true);
+            // The sides go on from those over the screen, into the corner.
+            for x in 0..w {
+                assert_eq!(left(x, h - 1), side[(((h - 1) * w + x) * 4 + 3) as usize]);
+                assert_eq!(seamed(x, 0), 255, "{w}x{h}: the other line, up to the side");
+                assert_eq!(corner(x, 0), 255, "{w}x{h}");
+                assert_eq!(seamed(x, h - 1), left(x, h - 1));
+            }
+            // Not on inside it, and nothing under its end.
+            assert_eq!((corner(2 * w - 1, 0), bottom(0, 0)), (0, 0));
+            assert_eq!((corner(w, h - 1), bottom(0, h - 1)), (0, 0));
+            assert_eq!(bottom(0, h / 2), 255);
+            assert!((0..h).all(|y| corner(2 * w - 1, y) == bottom(0, y)));
         }
     }
 

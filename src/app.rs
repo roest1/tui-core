@@ -786,6 +786,7 @@ fn event_loop(
     // divided between it and the footer when last drawn.
     let mut bar = Bar::default();
     let mut drawn_foot: Option<Foot> = None;
+    let mut drawn_corner = 0;
     // Where each column's dock was when it was last drawn.
     let mut berthed: [Option<Berth>; 3] = [None; 3];
     // What the screen answered when it was told that a dock's text changed
@@ -1224,6 +1225,13 @@ fn event_loop(
             Shown::Items(_) if boxed => Shown::Items(Vec::new()),
             shown => shown,
         };
+        let status = frame.screen.status(cols);
+        let status = crate::width::clean(&status);
+        let corner = corner(&status, cols);
+        // The tabs or the title have another width.
+        if std::mem::replace(&mut drawn_corner, corner) != corner {
+            pane_dirty = true;
+        }
         // The list, the pane and the divider all end where this begins.
         if drawn_foot.replace(under) != Some(under) {
             pane_dirty = true;
@@ -1330,7 +1338,10 @@ fn event_loop(
             let Some(seat) = seats[i].filter(|_| (headed || framed) && !bare) else {
                 return Vec::new();
             };
-            let (x0, x1) = head_span(seat, framed);
+            let (x0, mut x1) = head_span(seat, framed);
+            if geo.head == Some(0) {
+                x1 = x1.min(cols - corner);
+            }
             let margin = if COLUMNS[i] == Column::Pane && !framed {
                 2
             } else {
@@ -1541,6 +1552,7 @@ fn event_loop(
                     tabs: tabs.as_ref(),
                     focus: frame.focus,
                     cols,
+                    corner,
                     rows: screen_rows,
                     dividers: &dividers,
                     geo: &geo,
@@ -1682,6 +1694,18 @@ fn event_loop(
                 list_h,
                 &mut painted,
             )?;
+        }
+        // Through `painted`, as a row is, so that an age counting up is a few
+        // cells and not a frame.
+        if corner > 0 {
+            let at = (cols - corner, 0);
+            let mut line = Vec::new();
+            queue!(
+                line,
+                cursor::MoveTo(at.0, at.1),
+                style::Print(crate::footer::quiet(&format!(" {status}")))
+            )?;
+            send(&mut buf, &mut painted, at, line)?;
         }
         if let Some(column @ (Column::List | Column::Pane)) = frame.focus.column() {
             frame.wrote = column;
@@ -2832,6 +2856,8 @@ struct Surround<'a> {
     tabs: Option<&'a Tabs>,
     focus: Focus,
     cols: u16,
+    /// The cells at the end of the first line that are `Screen::status`'s.
+    corner: u16,
     rows: u16,
     /// Where vertical dividers go (0, 1, or 2 columns).
     dividers: &'a [u16],
@@ -2860,6 +2886,7 @@ fn draw_frame(
         tabs,
         focus,
         cols,
+        corner,
         rows,
         dividers,
         geo,
@@ -2892,12 +2919,16 @@ fn draw_frame(
         // Said column by column instead, further down.
         None if geo.head.is_some() => {}
         None => {
-            let title = title_line(&screen.title(), &screen.title_end(), cols);
+            let title = title_line(&screen.title(), &screen.title_end(), cols - corner);
+            let title = match corner {
+                0 => title,
+                _ => crate::width::truncate(&title, (cols - corner).into()),
+            };
             out.write_all(&crate::image::before_line(&title))?;
             queue!(out, style::Print(format!("\x1b[1m{title}\x1b[0m")))?;
         }
         Some(t) => {
-            queue!(out, style::Print(tab_strip(t, cols, tabs_focused)))?;
+            queue!(out, style::Print(tab_strip(t, cols - corner, tabs_focused)))?;
             // The rule spans the FULL width, above both columns -- the strip
             // belongs to the screen, not to the list, so the divider starts
             // under it rather than beside it.
@@ -3158,6 +3189,20 @@ fn numbered(items: &[HeaderItem], first: usize) -> Vec<(&HeaderItem, Option<usiz
             (item, number)
         })
         .collect()
+}
+
+/// The cells of the window's first line that go to `status`: its own, a blank
+/// before it and one after. 0 without one, or where it would have more than half
+/// of the line, which says where you are.
+fn corner(status: &str, cols: u16) -> u16 {
+    if status.is_empty() {
+        return 0;
+    }
+    let taken = crate::width::width(status) + 2;
+    match u16::try_from(taken) {
+        Ok(taken) if taken <= cols / 2 => taken,
+        _ => 0,
+    }
 }
 
 /// The title with `end` at the right, as far from the edge as a row's badges are.

@@ -207,6 +207,14 @@ impl Tones {
     }
 }
 
+/// `text` as quiet as a label, on the screen's own background. A color in it
+/// stays.
+pub(crate) fn quiet(text: &str) -> String {
+    let info = crate::term_info();
+    let tones = Tones::of(info.fg, info.bg, false);
+    format!("{}\x1b[0m", toned(text, &tones.label, &tones.surface))
+}
+
 /// `text` in `tone` on the surface, whatever was drawn before it, and still so
 /// after every reset in it.
 ///

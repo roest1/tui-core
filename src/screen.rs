@@ -701,6 +701,21 @@ pub trait Screen {
     fn title_end(&self) -> String {
         String::new()
     }
+    /// What the window's top right corner says, such as how old what is on the
+    /// screen is. `cols` is the window's width, for a shorter one where it is
+    /// narrow.
+    ///
+    /// It ends one cell from the edge on every screen, tabs or none, and what
+    /// else is on that line is cut before it is. Not drawn where it would take
+    /// more than half of the line. Drawn quiet; a color in it stays, and only
+    /// stresses what the words say already: `40s` in yellow, never a yellow dot.
+    ///
+    /// Asked every frame, so one that counts is kept going by `Tick::Wake`. A
+    /// new one as wide as the last is drawn alone, and one of another width is
+    /// a whole frame: pad what counts. Default: nothing.
+    fn status(&self, _cols: u16) -> String {
+        String::new()
+    }
     fn rows(&mut self) -> Vec<Row>;
     fn footer(&self) -> String;
     /// The footer as keys and what they do, in place of `footer`.

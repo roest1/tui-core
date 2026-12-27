@@ -41,6 +41,9 @@ pub(crate) struct TextBox {
     pub scroll: usize,
     /// Remembered visual column for consecutive Up/Down moves.
     preferred_col: Option<usize>,
+    /// Pieces of the text and what is drawn for each (`Dock::stands`). One is a
+    /// cluster, like a joined emoji: no place in it is one a cursor can be.
+    stands: Vec<(String, String)>,
 }
 
 impl TextBox {
@@ -70,6 +73,29 @@ impl TextBox {
             max_len,
             scroll: 0,
             preferred_col: None,
+            stands: Vec::new(),
+        }
+    }
+
+    /// Draw each of `stands` as what it stands for, in at most `most` cells:
+    /// one wider than a line would run over the border.
+    pub fn stand(&mut self, stands: &[(String, String)], most: usize) {
+        self.stands = stands
+            .iter()
+            .filter(|(piece, _)| !piece.is_empty() && !piece.contains('\n'))
+            .map(|(piece, seen)| (piece.clone(), truncate(&clean(seen), most)))
+            // With nothing to see, the cursor would be on no cell.
+            .filter(|(_, seen)| width(seen) > 0)
+            .collect();
+    }
+
+    /// Put `text` in place of what is from byte `from` to the cursor, and the
+    /// cursor after it. Nothing is done if `from` is not a place before it.
+    pub fn replace_back(&mut self, from: usize, text: &str) {
+        if from <= self.cursor && self.text.is_char_boundary(from) {
+            self.text.drain(from..self.cursor);
+            self.cursor = from;
+            self.insert_str(text);
         }
     }
 
@@ -280,11 +306,11 @@ impl TextBox {
         let mut rendered = String::new();
         let mut used_cells = 0usize;
         let mut drew_cursor = false;
-        for (rel, cluster) in clusters(&self.text[line.start..line.end]) {
+        for (rel, cluster) in self.clusters(&self.text[line.start..line.end]) {
             let text = if self.masked {
                 "\u{2022}".into()
             } else {
-                shown(cluster)
+                self.seen(cluster)
             };
             let abs = line.start + rel;
             match caret {
@@ -309,7 +335,7 @@ impl TextBox {
         // From the start of the line, since what an emoji is joined to is only
         // known by what is before it.
         let line = self.line_start(idx);
-        match clusters(&self.text[line..idx]).last() {
+        match self.clusters(&self.text[line..idx]).last() {
             Some((at, _)) => line + at,
             // The line break before it, or the start of the text.
             None => idx.saturating_sub(1),
@@ -320,7 +346,9 @@ impl TextBox {
         self.text[idx..]
             .chars()
             .next()
-            .map_or(self.text.len(), |c| idx + cluster_len(&self.text[idx..], c))
+            .map_or(self.text.len(), |c| {
+                idx + self.cluster_len(&self.text[idx..], c)
+            })
     }
 
     fn line_start(&self, idx: usize) -> usize {
@@ -405,7 +433,7 @@ impl TextBox {
                     let mut break_at = para_end;
                     let mut next_start = para_end;
 
-                    for (rel, cluster) in clusters(&self.text[line_start..para_end]) {
+                    for (rel, cluster) in self.clusters(&self.text[line_start..para_end]) {
                         let abs = line_start + rel;
                         let cw = self.cells(cluster);
                         let space = cluster == " " && !self.masked;
@@ -477,20 +505,22 @@ impl TextBox {
     /// of the next are the same byte, and it is the START of the next. Read as
     /// the end of the first, `j` from column 0 never got past such a line.
     pub(crate) fn cursor_visual(&self, lines: &[VisualLine]) -> (usize, usize) {
+        self.visual_of(self.cursor, lines)
+    }
+
+    /// `cursor_visual` for any place in the text, `at`.
+    pub(crate) fn visual_of(&self, at: usize, lines: &[VisualLine]) -> (usize, usize) {
         let last = lines.len() - 1;
-        let row = lines
-            .iter()
-            .position(|line| self.cursor < line.next)
-            .unwrap_or(last);
+        let row = lines.iter().position(|line| at < line.next).unwrap_or(last);
         let line = &lines[row];
         // On the space a line was broken at, the cursor is at the line's end.
-        let end = self.cursor.clamp(line.start, line.end);
+        let end = at.clamp(line.start, line.end);
         (row, self.cells_of(&self.text[line.start..end]))
     }
 
     fn byte_at_visual_col(&self, line: &VisualLine, target_col: usize) -> usize {
         let mut col = 0usize;
-        for (rel, cluster) in clusters(&self.text[line.start..line.end]) {
+        for (rel, cluster) in self.clusters(&self.text[line.start..line.end]) {
             let cw = self.cells(cluster);
             if col + cw > target_col {
                 return line.start + rel;
@@ -509,12 +539,45 @@ impl TextBox {
         if self.masked {
             1
         } else {
-            width(&shown(cluster))
+            width(&self.seen(cluster))
         }
     }
 
     fn cells_of(&self, s: &str) -> usize {
-        clusters(s).map(|(_, c)| self.cells(c)).sum()
+        self.clusters(s).map(|(_, c)| self.cells(c)).sum()
+    }
+
+    /// `s` a character at a time, each with what is drawn on top of it, and
+    /// each piece that is drawn as something else (`stand`) as one. Every
+    /// measurement in here goes by these, so the cursor, the wrapping and the
+    /// border cannot disagree about where a character is.
+    fn clusters<'a>(&'a self, s: &'a str) -> impl Iterator<Item = (usize, &'a str)> {
+        let mut at = 0;
+        std::iter::from_fn(move || {
+            let rest = &s[at..];
+            let len = self.cluster_len(rest, rest.chars().next()?);
+            let found = (at, &rest[..len]);
+            at += len;
+            Some(found)
+        })
+    }
+
+    /// Bytes of the cluster `s` starts with, whose first character is `c`.
+    fn cluster_len(&self, s: &str, c: char) -> usize {
+        let mut pieces = self.stands.iter().map(|(piece, _)| piece);
+        match pieces.find(|piece| s.starts_with(piece.as_str())) {
+            Some(piece) if !self.masked => piece.len(),
+            _ => cluster_len(s, c),
+        }
+    }
+
+    /// One cluster as it is drawn: what it stands for, or itself made safe.
+    fn seen(&self, cluster: &str) -> String {
+        let mut stands = self.stands.iter();
+        match stands.find(|(piece, _)| piece == cluster) {
+            Some((_, seen)) => seen.clone(),
+            None => shown(cluster),
+        }
     }
 
     /// Inner text width in cells given total terminal `cols`.
@@ -688,20 +751,6 @@ fn cluster_len(s: &str, c: char) -> usize {
         before = c;
     }
     s.len()
-}
-
-/// `s` a character at a time, each with what is drawn on top of it. Every
-/// measurement in here goes by these, so the cursor, the wrapping and the
-/// border cannot disagree about where a character is.
-fn clusters(s: &str) -> impl Iterator<Item = (usize, &str)> {
-    let mut at = 0;
-    std::iter::from_fn(move || {
-        let rest = &s[at..];
-        let len = cluster_len(rest, rest.chars().next()?);
-        let found = (at, &rest[..len]);
-        at += len;
-        Some(found)
-    })
 }
 
 /// One cluster as it is drawn, which is never what it is sent to the terminal

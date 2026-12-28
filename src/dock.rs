@@ -12,7 +12,7 @@ use std::io;
 use crossterm::{cursor, queue, style};
 
 use crate::edge::{Edge, Paint, OFF};
-use crate::menu::{Door, Menu};
+use crate::menu::{Door, Lap, Menu};
 use crate::nav::Action;
 use crate::screen::{Dock, DockEdit, DockEvent, Offers};
 use crate::textbox::{TextBox, BLOCK};
@@ -149,8 +149,9 @@ impl Docked {
     }
 
     /// What the menu opens from: the first cell of the piece a pick would
-    /// replace. Always over it, as under it is the rest of the box.
-    pub fn door(&mut self, berth: &Berth, floor: u16) -> Option<Door> {
+    /// replace. Always over it, as under it is the rest of the box. `pictured`
+    /// says the box's line is pictures, so that a menu's can cross it.
+    pub fn door(&mut self, berth: &Berth, floor: u16, pictured: bool) -> Option<Door> {
         let from = self.offered.as_ref()?.offers.from;
         let lines = self.text.wrap_lines(berth.wrap());
         let (at_row, _) = self.text.cursor_visual(&lines);
@@ -163,6 +164,7 @@ impl Docked {
             x: berth.x + INSET + 2 + col as u16,
             under: floor,
             over: berth.y + 1 + down,
+            lap: pictured.then(|| berth.lap()),
         })
     }
 
@@ -452,6 +454,16 @@ impl Berth {
     /// line over it.
     pub fn height(&self) -> u16 {
         self.lines + 2 + u16::from(self.tools_row) + u16::from(self.ruled)
+    }
+
+    /// Where a menu can cross its top border: between the corners, which are
+    /// two cells each.
+    fn lap(&self) -> Lap {
+        Lap {
+            top: self.y,
+            left: self.x + INSET + 2,
+            right: (self.x + self.width).saturating_sub(INSET + 2),
+        }
     }
 
     /// The cells the text wraps at.
@@ -1009,13 +1021,18 @@ mod tests {
         let d = dock("one\ntwo @a", 4);
         let mut held = held(&d);
         let b = berth(&d, &mut held, (10, 40), 30, 28).unwrap();
-        assert!(held.door(&b, 30).is_none());
+        assert!(held.door(&b, 30, false).is_none());
         held.offer(offers(8, &["ada"]));
-        let door = held.door(&b, 30).unwrap();
+        let door = held.door(&b, 30, false).unwrap();
         // The column's first cell, the inset, the border and the space.
         assert_eq!((door.x, door.over), (10 + 3 + 4, b.y + 2));
         let at = held.menu().unwrap().place(door, 80, 30).unwrap();
         assert_eq!(at.y + at.h, b.y + 2, "over it, wherever the room is");
+        assert_eq!(at.laps, None, "glyphs cannot cross the box's line");
+
+        let door = held.door(&b, 30, true).unwrap();
+        let at = held.menu().unwrap().place(door, 80, 30).unwrap();
+        assert_eq!((at.y + at.h, at.laps), (b.y + 2, Some(b.y)));
     }
 
     #[test]

@@ -2477,7 +2477,15 @@ fn event_loop(
                         frame.sel = beside(frame, &tiles, action).unwrap_or(frame.sel);
                     }
                     // ── h: collapse, or leftwards out of a region ──
-                    Action::Close if frame.focus == Focus::Pane => frame.focus = Focus::List,
+                    // The pane's screen has first refusal: a document goes back
+                    // a link before it is left.
+                    Action::Close if frame.focus == Focus::Pane => {
+                        let flow = frame.screen.on_pane(Action::Close, cur.unwrap_or(0));
+                        outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                        if matches!(outcome, Outcome::Nothing) {
+                            frame.focus = Focus::List;
+                        }
+                    }
                     // In the sidebar, `h` is the screen's -- to collapse a
                     // dropdown. There is nothing further left to go to.
                     Action::Close if frame.focus == Focus::Sidebar => {

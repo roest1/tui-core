@@ -68,6 +68,15 @@ pub enum Action {
     Leftmost,
     /// `$` — to the column furthest right, or a header's last stop.
     Rightmost,
+    /// `zh` — show more of what is wide on its left.
+    ///
+    /// vim's own keys for a line that goes on past the window, and the ones
+    /// scaled_markdown.nvim gives a wide block, so a document has the same keys
+    /// in the editor and in an app. The screen's to act on, from the list as
+    /// well as the pane.
+    ScrollLeft,
+    /// `zl` — and on its right.
+    ScrollRight,
     /// A character typed while a text field has the keyboard.
     ///
     /// The mode is HERE rather than in `app` for the reason this file exists:
@@ -108,10 +117,11 @@ pub enum Action {
     Alt(char),
 }
 
-/// `g` is the only prefix, so "pending" is a bool rather than a state machine.
+/// The prefixes are `g` and `z`, and no key takes more than one of them, so what is
+/// pending is a character rather than a state machine.
 #[derive(Default)]
 pub struct Keymap {
-    pending_g: bool,
+    pending: Option<char>,
     typing: bool,
 }
 
@@ -126,9 +136,9 @@ impl Keymap {
     pub fn typing(&mut self, on: bool) {
         self.typing = on;
         if on {
-            // A half-typed `g` must not survive into a text field and swallow
-            // the next keystroke.
-            self.pending_g = false;
+            // A half-typed prefix must not survive into a text field and
+            // swallow the next keystroke.
+            self.pending = None;
         }
     }
 
@@ -168,13 +178,13 @@ impl Keymap {
             };
         }
 
-        // `gg` goes to the top; a `g` followed by anything else is that
-        // something else, not a swallowed keystroke.
-        if self.pending_g {
-            self.pending_g = false;
-            if matches!(ev.code, KeyCode::Char('g')) {
-                return Some(Action::Top);
-            }
+        // A prefix followed by anything it does not go with is that something
+        // else, not a swallowed keystroke.
+        match (self.pending.take(), ev.code, ctrl || alt) {
+            (Some('g'), KeyCode::Char('g'), _) => return Some(Action::Top),
+            (Some('z'), KeyCode::Char('h'), false) => return Some(Action::ScrollLeft),
+            (Some('z'), KeyCode::Char('l'), false) => return Some(Action::ScrollRight),
+            _ => {}
         }
 
         let action = match (ev.code, ctrl) {
@@ -186,8 +196,8 @@ impl Keymap {
             (KeyCode::Char('l'), false) | (KeyCode::Right, _) => Action::Open,
             (KeyCode::Char('h'), false) | (KeyCode::Left, _) => Action::Close,
             (KeyCode::Char('G'), false) => Action::Bottom,
-            (KeyCode::Char('g'), false) => {
-                self.pending_g = true;
+            (KeyCode::Char(c @ ('g' | 'z')), false) if !alt => {
+                self.pending = Some(c);
                 return None;
             }
             (KeyCode::Enter, _) => Action::Activate,
@@ -230,6 +240,35 @@ mod tests {
         k.typing(true);
         assert_eq!(k.resolve(key('0')), Some(Action::Type('0')));
         assert_eq!(k.resolve(key('$')), Some(Action::Type('$')));
+    }
+
+    /// A wide block goes sideways with vim's keys, and `h` and `l` by themselves
+    /// are still the ways out of a region.
+    #[test]
+    fn zh_and_zl_go_sideways() {
+        let mut k = Keymap::default();
+        for (c, does) in [('h', Action::ScrollLeft), ('l', Action::ScrollRight)] {
+            assert_eq!(k.resolve(key('z')), None, "z is a prefix");
+            assert_eq!(k.resolve(key(c)), Some(does));
+        }
+        assert_eq!(k.resolve(key('l')), Some(Action::Open));
+    }
+
+    /// The key after a prefix it does not go with is not lost, and neither is a
+    /// second prefix.
+    #[test]
+    fn a_prefix_swallows_no_other_key() {
+        let mut k = Keymap::default();
+        assert_eq!(k.resolve(key('z')), None);
+        assert_eq!(k.resolve(key('j')), Some(Action::Down));
+        assert_eq!(k.resolve(key('z')), None);
+        assert_eq!(k.resolve(ctrl('l')), Some(Action::Ctrl('l')));
+        assert_eq!(k.resolve(key('z')), None);
+        assert_eq!(k.resolve(key('g')), None);
+        assert_eq!(k.resolve(key('g')), Some(Action::Top));
+        k.resolve(key('z'));
+        k.typing(true);
+        assert_eq!(k.resolve(key('h')), Some(Action::Type('h')));
     }
 
     /// `alt-e` in a field is the chord and not the letter.

@@ -3261,9 +3261,10 @@ fn format_tab(name: &str, active: bool, focused: bool) -> (String, usize) {
 /// Truncated from the RIGHT when it does not fit, so the leftmost tabs -- the
 /// ones a screen puts first because they matter most -- survive a narrow
 /// terminal. The exception is the tab you are on, which is always there: the
-/// ones before it go instead. Trailing tabs marked `pinned` sit flush against the right edge
-/// (with a 1-cell margin, symmetric with the left) so a contextual tab like
-/// Settings stays in the same spot across screens.
+/// ones before it go instead, and then the end of the label. Trailing tabs
+/// marked `pinned` sit flush against the right edge (with a 1-cell margin,
+/// symmetric with the left) so a contextual tab like Settings stays in the same
+/// spot across screens.
 fn tab_strip(tabs: &Tabs, cols: u16, focused: bool) -> String {
     let total = cols as usize;
     let split = tabs.names.len().saturating_sub(tabs.pinned);
@@ -3294,11 +3295,6 @@ fn tab_strip(tabs: &Tabs, cols: u16, focused: bool) -> String {
 
     let mut out = String::from(" ");
     let mut width = 1usize;
-    if let Some(label) = &tabs.label {
-        let label = crate::width::clean(label);
-        out.push_str(&fg(245, &label));
-        width += crate::width::width(&label);
-    }
     let iter_names = if pin_right { left_names } else { &tabs.names };
     // Where the strip starts: at the first tab, unless the one you are on would
     // be cut off. A narrow window then showed no tab as picked at all.
@@ -3307,6 +3303,17 @@ fn tab_strip(tabs: &Tabs, cols: u16, focused: bool) -> String {
         .enumerate()
         .map(|(i, name)| 2 + format_tab(name, i == tabs.active, focused).1)
         .collect();
+    if let Some(label) = &tabs.label {
+        // The label gives way before the tab you are on does: it says the same
+        // on every tab, and which tab this is stands nowhere else.
+        // 3 is the `…` for the tabs before, 1 the one for the tabs after.
+        let before = if tabs.active > 0 { 3 } else { 0 };
+        let on = cells.get(tabs.active).map_or(0, |on| before + on);
+        let room = left_limit.saturating_sub(width + on + 1);
+        let label = crate::width::truncate(&crate::width::clean(label), room);
+        width += crate::width::width(&label);
+        out.push_str(&fg(245, label));
+    }
     let mut first = 0;
     if tabs.active < cells.len() {
         // The `…` that stands for the tabs before costs its two gaps' worth.
@@ -5859,6 +5866,31 @@ mod tests {
             "{light:?}"
         );
         assert_eq!(shade([255; 3], [0; 3]), [0; 3], "nothing is under black");
+    }
+
+    /// A label as long as a repository's took the whole strip at 60 columns, and
+    /// what was left was `……`.
+    #[test]
+    fn a_long_label_is_cut_before_the_tab_you_are_on() {
+        let names = ["About", "Branches", "Pull Requests", "Actions", "Settings"];
+        for pinned in [0, 1] {
+            for active in 0..names.len() {
+                let tabs = crate::screen::Tabs {
+                    label: Some("sam-dev/lighthouse-keeper".into()),
+                    names: names.map(String::from).to_vec(),
+                    active,
+                    pinned,
+                };
+                for cols in 40..=120 {
+                    let strip = super::tab_strip(&tabs, cols, false);
+                    let at = format!("{active} of {pinned} pinned at {cols}: {strip:?}");
+                    assert!(strip.contains(&format!(" {} ", names[active])), "{at}");
+                    assert!(crate::width::width(&strip) <= cols as usize, "{at}");
+                }
+                let wide = super::tab_strip(&tabs, 120, false);
+                assert!(wide.contains("sam-dev/lighthouse-keeper"), "{wide:?}");
+            }
+        }
     }
 
     /// A right-pinned tab lands flush against the right edge (1-cell margin)

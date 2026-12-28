@@ -339,6 +339,10 @@ const CHECKS: &[(&str, Check)] = &[
         enter_gives_the_pane_the_window,
     ),
     (
+        "h_in_the_pane_is_the_screens_first",
+        h_in_the_pane_is_the_screens_first,
+    ),
+    (
         "the_left_column_is_there_or_not",
         the_left_column_is_there_or_not,
     ),
@@ -652,9 +656,9 @@ fn a_header_is_walked_stop_by_stop() -> Result<(), String> {
         t.line(0).contains("#general Pane:0")
     })?;
     // A key the header has no use for is the column's under it.
-    t.send("hz")?;
+    t.send("hx")?;
     t.wait("z from the list's header reached the list", |t| {
-        t.line(0).contains("#general z on a row")
+        t.line(0).contains("#general x on a row")
     })?;
     t.send("j")?;
     t.wait("j comes back down into the rows", |t| {
@@ -702,9 +706,9 @@ fn a_menu_has_every_key() -> Result<(), String> {
     let mut t = Term::open("headed-menu", 28, 140)?;
     open_the_menu(&mut t)?;
     // `z` is the list's, `/` and `<` the framework's, and none of them acts.
-    t.send("z/<gg")?;
+    t.send("x/<gg")?;
     t.wait("only the menu's cursor moved", |t| {
-        t.shows("[ Acme ]") && t.line(0).contains("#general ") && !t.shows("z on a row")
+        t.shows("[ Acme ]") && t.line(0).contains("#general ") && !t.shows("x on a row")
     })?;
     t.send("k")?;
     t.wait("k from the first item closes it", |t| {
@@ -790,10 +794,10 @@ fn j_past_the_last_row_is_the_box_and_types_nothing() -> Result<(), String> {
     into_the_box(&mut t)?;
     // Typed, `z` would be in the box. Not typed, it is a key: the screen's
     // first, as the dock's, and then the list's.
-    t.send("z")?;
+    t.send("x")?;
     t.wait(
         "z was a key, and reached the list under a box still empty",
-        |t| t.shows("said z on a row") && t.shows("Message #room-0"),
+        |t| t.shows("said x on a row") && t.shows("Message #room-0"),
     )?;
     // The rows end above the box, and the last of them is still in view.
     t.wait("the last row is the last line above the box", |t| {
@@ -851,9 +855,9 @@ fn enter_in_the_box_is_a_new_line_and_the_box_grows() -> Result<(), String> {
     })?;
     // Nothing was sent by it. A key outside typing reads the rows again.
     stop_typing(&mut t)?;
-    t.send("z")?;
+    t.send("x")?;
     t.wait("the list is told a key, and the screen has the text", |t| {
-        t.shows("said z on a row") && t.shows("kept \"one/two\"")
+        t.shows("said x on a row") && t.shows("kept \"one/two\"")
     })
 }
 
@@ -971,7 +975,7 @@ fn an_edit_of_the_screens_goes_in_at_the_caret() -> Result<(), String> {
         t.shows("\u{2502} a:tada:b")
     })?;
     // And the screen was told what the text became.
-    t.send("z")?;
+    t.send("x")?;
     t.wait("the draft has it", |t| t.shows("kept \"a:tada:b\""))
 }
 
@@ -1003,7 +1007,7 @@ fn what_the_screen_offers_is_picked_over_the_caret() -> Result<(), String> {
         |t| t.shows("hi @Ada Lovelace") && !t.shows("offer-") && !t.shows("<ada>"),
     )?;
     stop_typing(&mut t)?;
-    t.send("z")?;
+    t.send("x")?;
     t.wait("the screen has the text as it is", |t| {
         t.shows("kept \"hi <ada>\"")
     })
@@ -1020,7 +1024,7 @@ fn a_paste_into_the_box_keeps_its_lines() -> Result<(), String> {
         t.shows("\u{2502} one") && t.shows("\u{2502} two")
     })?;
     stop_typing(&mut t)?;
-    t.send("z")?;
+    t.send("x")?;
     t.wait("the screen has what was pasted, and only that", |t| {
         t.shows("kept \"one/two\"")
     })
@@ -2570,6 +2574,27 @@ fn enter_gives_the_pane_the_window() -> Result<(), String> {
     })
 }
 
+/// A document has places to go back to on a row, and `h` left it from any of them.
+fn h_in_the_pane_is_the_screens_first() -> Result<(), String> {
+    let mut t = Term::open("canvas", 24, 100)?;
+    t.wait("the canvas", |t| t.shows("canvas line 0."))?;
+    t.send("l")?;
+    t.wait("the keys in the pane", |t| t.footer().contains("line 1 of"))?;
+    t.send("zl")?;
+    t.wait("zl to reach the screen", |t| t.shows("aside"))?;
+    t.send("h")?;
+    t.wait("h to be the screen's", |t| !t.shows("aside"))?;
+    // Still in the pane: `j` scrolls it and does not move the list's cursor.
+    t.send("j")?;
+    t.wait("the keys still in the pane", |t| {
+        t.footer().contains("line 2 of")
+    })?;
+    t.send("h")?;
+    t.wait("h to leave when the screen has no use for it", |t| {
+        t.bracketed().as_deref() == Some("drawn-0")
+    })
+}
+
 /// There and as wide as its rows, or not there. The footer names the key that
 /// does the other one.
 fn the_left_column_is_there_or_not() -> Result<(), String> {
@@ -3770,6 +3795,8 @@ struct Page {
     top: usize,
     news: File,
     late: bool,
+    /// Moved sideways with `zl`.
+    aside: bool,
     fresh: bool,
 }
 
@@ -3794,6 +3821,7 @@ impl Drawn {
                 top: 0,
                 news,
                 late: false,
+                aside: false,
                 fresh: false,
             },
         }
@@ -3826,6 +3854,11 @@ impl Canvas for Page {
             row: 2,
             col: 20,
             bytes: PICTURE.to_vec(),
+        });
+        out.push(Paint::Text {
+            row: 11,
+            col: 0,
+            text: if self.aside { "aside" } else { "     " }.into(),
         });
         if self.late {
             out.push(Paint::Text {
@@ -3874,6 +3907,15 @@ impl Screen for Drawn {
     }
     fn canvas(&mut self) -> Option<&mut dyn Canvas> {
         (self.sel != 3).then_some(&mut self.page as &mut dyn Canvas)
+    }
+    fn on_pane(&mut self, action: Action, _: usize) -> Flow {
+        let aside = match action {
+            Action::ScrollRight => true,
+            Action::Close | Action::ScrollLeft if self.page.aside => false,
+            _ => return Flow::Continue,
+        };
+        (self.page.aside, self.page.fresh) = (aside, true);
+        Flow::Dirty
     }
     fn on_action(&mut self, action: Action, _: usize) -> Flow {
         match action {
@@ -4873,7 +4915,7 @@ impl Screen for Headed {
         Flow::Dirty
     }
     fn footer_items(&self) -> Option<Vec<FooterItem>> {
-        self.strip.map(|_| vec![FooterItem::new("z", "press")])
+        self.strip.map(|_| vec![FooterItem::new("x", "press")])
     }
     fn footer_strip(&self) -> bool {
         self.strip != Some(false)
@@ -4924,10 +4966,10 @@ impl Screen for Headed {
         }
     }
     fn on_action(&mut self, action: Action, _: usize) -> Flow {
-        if action != Action::Key('z') {
+        if action != Action::Key('x') {
             return Flow::Continue;
         }
-        self.picked = "z on a row".into();
+        self.picked = "x on a row".into();
         Flow::Dirty
     }
 }
@@ -5068,10 +5110,10 @@ impl Screen for Docked {
         }
     }
     fn on_action(&mut self, action: Action, _: usize) -> Flow {
-        if action != Action::Key('z') {
+        if action != Action::Key('x') {
             return Flow::Continue;
         }
-        self.said = "z on a row".into();
+        self.said = "x on a row".into();
         Flow::Dirty
     }
 }

@@ -242,6 +242,10 @@ were; trim them here.
   With no filter on, the footer's last line names `/`, on every screen: a key nobody is
   told about is not there. A filter in force is named in the footer when the field is closed. A list
   quietly hiding rows is the worst thing a filter can do.
+- **`zh` and `zl` go sideways, in every app** (`Action::ScrollLeft`, `ScrollRight`). They are
+  scaled_markdown.nvim's keys for a wide block, so a document has the same ones in the editor
+  and in an app. `H` and `L` were not taken: an app has them for itself (github-tui's Actions
+  opens the log with `L`). A screen can no longer bind `z`: it is a prefix, as `g` is.
 - **`nav` has exactly two tables, and the mode lives there.** While a field has
   the keyboard a bare character is TEXT; otherwise it is `Action::Key(c)`.
   That is the whole reason filtering needed a framework change rather than a
@@ -322,6 +326,10 @@ were; trim them here.
   a run whose body happens to fit, `l` silently did nothing — exactly the "why
   won't it move" the model is meant to remove. The divider lights up and the
   footer changes, so the move is visible either way.
+
+  **In the pane the screen has `h` first** (`Screen::on_pane`), and the pane is left on
+  `Flow::Continue`, as with `enter`. github-tui's documents have links side by side on a row:
+  `h` goes back along them, and leaves from the first.
 
   Only the focused region wears the reticle brackets, and each region states
   its OWN keys in the footer — the screen speaks for the list alone, since a

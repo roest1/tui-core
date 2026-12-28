@@ -829,8 +829,8 @@ pub trait Screen {
 
     /// A key pressed while the right-hand PANE has focus (`Split::ListPane` or
     /// `Split::SidebarListPane`), with the currently selected list row index.
-    /// Returning `Flow::Continue` leaves framework pane handling (such as
-    /// `Enter` toggling full width) intact.
+    /// Returning `Flow::Continue` leaves framework pane handling (`Enter`
+    /// toggling full width, `h` going back to the list) intact.
     fn on_pane(&mut self, _action: Action, _sel: usize) -> Flow {
         Flow::Continue
     }

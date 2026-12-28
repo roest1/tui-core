@@ -485,7 +485,12 @@ were; trim them here.
   `Flow::Menu`, which has every key: letters are still text here and narrow the names, and
   only the arrows, `enter` and `esc` are the menu's. `esc` closes it for that one piece, or
   the next letter would open it again. It is always over the piece, never under, where the
-  rest of the box is.
+  rest of the box is, and over the lines written before it.
+
+  *It ends half a row into the box* (`Edge::bottom_over`), and the box's top line goes on up
+  to its sides (`Weight::Lapped`). Rejected (Riley, 2026-12-27): ending over the whole box,
+  where the two lines lie along each other and a piece on the third line is three rows away.
+  Without pictures a cell cannot have both lines, so the menu's sides cut the box's there.
 
   *A piece of the text can be drawn as something else* (`Dock::stands`): `<@U1>` as a name. It
   is a cluster, like a joined emoji, so the caret, the wrapping and `backspace` take it whole.

@@ -204,6 +204,7 @@ impl Grid {
             y: cells((floor - h) / 2),
             w: cells(w),
             h: cells(h),
+            laps: None,
         })
     }
 

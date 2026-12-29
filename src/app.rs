@@ -146,6 +146,8 @@ struct Frame {
     /// First pane line drawn, for when the pane has focus and more lines than
     /// fit.
     pane_top: usize,
+    /// The column `Screen::keys_in` was last told of.
+    told: Option<Column>,
     /// Which of `Screen::pane_stops` the brackets are on.
     pane_stop: usize,
     /// The sidebar's own cursor, for `Split::Sidebar`. Separate because the
@@ -215,6 +217,7 @@ impl Frame {
             reticle: Reticle::new(0),
             focus: Focus::List,
             pane_top: 0,
+            told: None,
             pane_stop: 0,
             side_sel: 0,
             side_top: 0,
@@ -813,7 +816,11 @@ fn apply(
             frame.textbox = Some(TextBox::new(title, initial, multiline, masked, max_len));
         }
         Flow::Menu { items, at } => match Menu::new(items, at) {
-            Some(menu) => frame.popup = Some(Popup::Menu(menu)),
+            Some(mut menu) => {
+                menu.beside = frame.screen.menu_at_end().is_some()
+                    && matches!(frame.focus, Focus::List | Focus::Sidebar | Focus::Pane);
+                frame.popup = Some(Popup::Menu(menu));
+            }
             // Nothing to pick from is nothing picked.
             None => {
                 let follow = frame.screen.chosen(None);
@@ -853,6 +860,17 @@ fn apply(
             *rows = frame.screen.rows();
             frame.retarget(rows);
             return Ok(Outcome::Replaced);
+        }
+        Flow::Focus(column) => {
+            frame.focus = Focus::under(column);
+            frame.filter.clear();
+            *rows = frame.screen.rows();
+            frame.retarget(rows);
+            return Ok(Outcome::Replaced);
+        }
+        Flow::Write(column) => {
+            frame.focus = Focus::Dock(column, At::Typing);
+            *rows = frame.screen.rows();
         }
     }
     Ok(Outcome::Applied)
@@ -1028,6 +1046,12 @@ fn event_loop(
         // nothing.
         frame.reticle.aim(frame.sel);
         frame.side_reticle.aim(frame.side_sel);
+        let within = frame.focus.column();
+        if within != frame.told {
+            frame.told = within;
+            frame.screen.keys_in(within);
+            rows = frame.screen.rows();
+        }
         // A block has a bar and no brackets, and brackets that are not drawn
         // must not keep the loop awake on their way to it.
         if blocked(&rows, &vis, frame.sel) {
@@ -1555,13 +1579,18 @@ fn event_loop(
 
         // What a menu opens beside: whatever has the keys.
         let door = || {
-            let row_door = |s: Seat, line: usize| {
+            let row_door = |s: Seat, column: Column, line: usize| {
                 let y = s.inner.y + u16::try_from(line).unwrap_or(0).min(s.inner.h);
+                let end = frame.screen.menu_at_end();
+                // The first row the column does not have: its box's, if it has
+                // one.
+                let limit = berths[column as usize].map_or(screen_rows, |berth| berth.y);
                 Door {
-                    x: s.inner.x + MARGIN,
+                    x: s.inner.x + end.map_or(MARGIN, |clear| s.inner.w.saturating_sub(clear)),
                     under: y + 1,
                     over: y,
                     lap: None,
+                    end: end.map(|_| limit),
                 }
             };
             Some(match frame.focus {
@@ -1573,6 +1602,7 @@ fn event_loop(
                         under: geo.header_h,
                         over: geo.head?,
                         lap: None,
+                        end: None,
                     }
                 }
                 // Over the whole box: what is being written stays in view.
@@ -1588,30 +1618,45 @@ fn event_loop(
                         under: berth.y + berth.height(),
                         over: berth.y,
                         lap: None,
+                        end: None,
                     }
                 }
-                Focus::Sidebar => {
-                    row_door(side_seat?, frame.side_sel.saturating_sub(frame.side_top))
-                }
+                Focus::Sidebar => row_door(
+                    side_seat?,
+                    Column::Sidebar,
+                    frame.side_sel.saturating_sub(frame.side_top),
+                ),
                 // A block taller than the window is scrolled with the cursor on a
                 // row over the top of it.
                 Focus::List => match &tiles {
-                    None => row_door(list_seat?, frame.sel.saturating_sub(frame.top)),
+                    None => row_door(
+                        list_seat?,
+                        Column::List,
+                        frame.sel.saturating_sub(frame.top),
+                    ),
                     Some(tiles) => {
                         let (x, line) = tiles.label_of(frame.sel)?;
-                        let door = row_door(list_seat?, line.saturating_sub(frame.top));
+                        let door =
+                            row_door(list_seat?, Column::List, line.saturating_sub(frame.top));
                         Door {
                             x: list_seat?.inner.x + x,
+                            end: None,
                             ..door
                         }
                     }
                 },
-                Focus::Pane => row_door(pane_seat?, 0),
+                // Beside the line the cursor is on, where the pane has such.
+                Focus::Pane => {
+                    let stop = frame.screen.pane_stops().get(frame.pane_stop).copied();
+                    let line = stop.map_or(0, |line| line.saturating_sub(frame.pane_top));
+                    row_door(pane_seat?, Column::Pane, line)
+                }
                 Focus::Tabs => Door {
                     x: MARGIN,
                     under: geo.header_h,
                     over: 0,
                     lap: None,
+                    end: None,
                 },
             })
         };
@@ -1717,22 +1762,55 @@ fn event_loop(
                     pane.image = None;
                 }
                 // Asked again: this pane is a new one.
-                let on = (frame.focus == Focus::Pane && canvas_at.is_none())
-                    .then(|| frame.screen.pane_stops().get(frame.pane_stop).copied())
-                    .flatten();
-                if let Some(line) = on.and_then(|at| pane.lines.get_mut(at)) {
+                let on = (frame.focus == Focus::Pane
+                    && canvas_at.is_none()
+                    && !frame.screen.cursor_drawn())
+                .then(|| frame.screen.pane_stops().get(frame.pane_stop).copied())
+                .flatten();
+                // A stop of several lines has a bar, which stays, in grey,
+                // while the keys are in the box under it, as a list's does.
+                let barred = (matches!(frame.focus, Focus::Pane | Focus::Dock(Column::Pane, _))
+                    && canvas_at.is_none())
+                .then(|| {
+                    let long = frame.screen.pane_bar(frame.pane_stop)?;
+                    let at = *frame.screen.pane_stops().get(frame.pane_stop)?;
+                    Some(at..at + long)
+                })
+                .flatten();
+                if let Some(line) = on
+                    .filter(|_| barred.is_none())
+                    .and_then(|at| pane.lines.get_mut(at))
+                {
                     *line = bracketed(line, s.inner.w);
                 }
+                let shown = region.map_or(ph, |r| r.y - s.inner.y);
                 draw_pane(
                     &mut buf,
                     &pane,
                     Rect {
-                        h: region.map_or(ph, |r| r.y - s.inner.y),
+                        h: shown,
                         ..s.inner
                     },
                     frame.pane_top,
                     &surface,
                 )?;
+                let colour = match frame.focus {
+                    Focus::Pane => BAR_KEYS,
+                    _ => BAR,
+                };
+                for line in barred.into_iter().flatten() {
+                    let Some(down) = line
+                        .checked_sub(frame.pane_top)
+                        .filter(|down| *down < usize::from(shown))
+                    else {
+                        continue;
+                    };
+                    queue!(
+                        buf,
+                        cursor::MoveTo(s.inner.x, s.inner.y + down as u16),
+                        style::Print(crate::edge::on(&surface, fg(colour, '\u{2503}')))
+                    )?;
+                }
             }
             canvas_at = region;
             if region.is_some() && keep.is_none() {
@@ -1822,6 +1900,9 @@ fn event_loop(
                     reticle: (frame.focus == Focus::List).then_some(&frame.reticle),
                     lifts: &lifts,
                     marks: match frame.reticle.row() {
+                        // No row's: the screen has the cursor on a mark of its
+                        // own.
+                        _ if frame.screen.cursor_drawn() => usize::MAX,
                         at if at == frame.sel => sel,
                         at => at,
                     },
@@ -2287,12 +2368,9 @@ fn event_loop(
                     Action::Key('y') if bar.key().is_some() => {
                         buf.extend(bar.copy().unwrap_or_default().bytes());
                     }
-                    // `-` goes up one screen (like oil.nvim); no-op at root.
-                    Action::Back => {
-                        if depth > 1 {
-                            outcome = Outcome::Pop;
-                        }
-                    }
+                    // `-` goes up one screen (like oil.nvim). The root has none
+                    // to go up to, so there it is a key like any other.
+                    Action::Back if depth > 1 => outcome = Outcome::Pop,
                     // ── In a dock the keys that move are the caret's, or go
                     // along its toolbar, and the edges of the text are its
                     // doors: up to the column, across to the one beside it,
@@ -2365,6 +2443,11 @@ fn event_loop(
                             frame.unfilter_sidebar(side_cur);
                         } else if depth > 1 {
                             outcome = Outcome::Pop;
+                        } else {
+                            // The root has nothing to pop, and may be showing
+                            // a view of its own to step back out of.
+                            let flow = on_row(frame, Action::Cancel, cur);
+                            outcome = apply(flow, frame, &mut rows, term, &mut out)?;
                         }
                     }
                     // ── j: down, or out of the strip into the list ──
@@ -2756,8 +2839,17 @@ fn event_loop(
             if (frame.focus, frame.pane_stop) != (was.0, was_stop) && frame.focus == Focus::Pane {
                 if let Some(&line) = pane_stops.get(frame.pane_stop) {
                     let height = pane_lines.saturating_sub(pane_room);
-                    frame.pane_top = scrolled(frame.pane_top, line, height);
+                    // As much of a stop of several lines as fits, and its
+                    // first line before its last.
+                    let long = frame.screen.pane_bar(frame.pane_stop).unwrap_or(1);
+                    let end = line + long.saturating_sub(1);
+                    let top = scrolled(frame.pane_top, end, height);
+                    frame.pane_top = scrolled(top, line, height);
                 }
+            }
+            if frame.focus == Focus::Pane && frame.pane_stop != was_stop {
+                frame.screen.pane_at(frame.pane_stop);
+                rows = frame.screen.rows();
             }
             if (frame.focus, frame.pane_top, frame.stop) != was || frame.pane_stop != was_stop {
                 pane_dirty = true;
@@ -3199,6 +3291,9 @@ fn draw_frame(
 fn lit(text: &str) -> String {
     format!("\x1b[1;38;5;255m{text} \x1b[0m")
 }
+
+/// The foreground of `lit` text, to go back to after a picture in it.
+const LIT: &str = "\x1b[38;5;255m";
 
 /// The card that fills `outer`: its border in `colour` and its inside on
 /// `fill`, but for the rows of `keep`, which are left as they are. One too
@@ -4662,9 +4757,10 @@ fn draw_pane(
 }
 
 /// A pane's line with the brackets round its text, two cells out as a row's
-/// are, and the text in the colour of the row under a cursor.
+/// are, and the text in the colour of the row under a cursor. A picture on it
+/// keeps its own, which names it.
 fn bracketed(line: &str, width: u16) -> String {
-    let text = crate::width::unstyled(line).into_owned();
+    let text = crate::width::unstyled_but_pictures(line, LIT);
     let label = text.trim();
     let indent = text.chars().take_while(|c| *c == ' ').count();
     let label = truncate(label, width.saturating_sub(indent as u16 + 2));
@@ -4886,6 +4982,16 @@ mod tests {
     use crate::screen::{Header, HeaderItem};
 
     #[test]
+    fn a_picture_on_a_stop_keeps_the_color_that_names_it() {
+        let picture = crate::image::placeholder_row(7, 0, 2);
+        let line = format!("  {picture} \x1b[1mAlex\x1b[0m");
+        let drawn = super::bracketed(&line, 40);
+        // The id's color, the two cells, then the lit color for the name.
+        let kept = picture.replace("\x1b[39m", super::LIT);
+        assert!(drawn.contains(&format!("{kept} Alex")), "{drawn:?}");
+    }
+
+    #[test]
     fn a_lit_stop_and_the_blank_after_it_are_one_run() {
         let drawn = super::lit("\u{f41e}");
         let (_, run) = drawn.split_once('m').unwrap();
@@ -4904,6 +5010,7 @@ mod tests {
             lines: 1,
             tools_row: true,
             ruled: false,
+            shown: 0,
         };
         assert_eq!(above(None, 1, 22), 22);
         assert_eq!(above(Some(&berth), 1, 22), 19);

@@ -359,6 +359,26 @@ impl Screen for Host {
         self.active().pane_stops()
     }
 
+    fn keys_in(&mut self, column: Option<Column>) {
+        self.current().keys_in(column);
+    }
+
+    fn pane_bar(&self, stop: usize) -> Option<usize> {
+        self.active().pane_bar(stop)
+    }
+
+    fn pane_at(&mut self, stop: usize) {
+        self.current().pane_at(stop);
+    }
+
+    fn menu_at_end(&self) -> Option<u16> {
+        self.active().menu_at_end()
+    }
+
+    fn cursor_drawn(&self) -> bool {
+        self.active().cursor_drawn()
+    }
+
     fn on_pane_stop(&mut self, sel: usize, stop: usize, action: Action) -> Flow {
         let flow = self.current().on_pane_stop(sel, stop, action);
         self.answer_of_tab(flow)

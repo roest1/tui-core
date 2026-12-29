@@ -527,6 +527,15 @@ were; trim them here.
   not the only way out. A key it has no use for does nothing: passed on, `d` would act on a
   row the menu hides.
 
+  *A pane stop of several lines* (`Screen::pane_bar`) wears the bar a block of rows
+  does, not brackets: a message is read the same way in a list and in a pane.
+
+  *One opened from a mark at the right of a row* (`Screen::menu_at_end`) leaves the screen's
+  cursor on the mark (`Screen::cursor_drawn`), so it reads as the mark held open. It is
+  closed sideways, or by `esc` or `-`, and `k` stops at its top: walking the choices should
+  not shut it. It sits left of the mark and slides up to end above the box under the
+  column, since under the mark it would cover the box.
+
   *Many things told apart by sight are a grid* (`Flow::Grid`): a window over the middle of
   the screen, tiles of two cells side by side, `h j k l` between them and `/` to find one by
   any of its names. Two thousand emoji are two thousand rows of a list. What it finds is

@@ -315,6 +315,42 @@ pub fn unstyled(s: &str) -> std::borrow::Cow<'_, str> {
     out.into()
 }
 
+/// `s` without the escapes that color it, but for the one before each picture:
+/// the foreground of a placeholder cell is its image's id, and without it the
+/// cell is drawn as a missing glyph. `then` follows each picture, to put back
+/// the color of the text round it.
+pub(crate) fn unstyled_but_pictures(s: &str, then: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut color = String::new();
+    let mut picture = false;
+    let mut before = None;
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        let cell = c == crate::image::PLACEHOLDER;
+        if picture && !cell && !tile_mark(c, before) {
+            out.push_str(then);
+            picture = false;
+        }
+        if c == '\x1b' {
+            color = c.to_string();
+            rest_of_escape(&mut chars, |e| color.push(e));
+            continue;
+        }
+        if cell && !picture {
+            out.push_str(&color);
+            picture = true;
+        }
+        out.push(c);
+        if !tile_mark(c, before) {
+            before = Some(c);
+        }
+    }
+    if picture {
+        out.push_str(then);
+    }
+    out
+}
+
 /// Pad `s` on the right to `cells`, measured properly. Longer strings are
 /// returned unchanged -- the caller truncates if it needs to.
 pub fn pad(s: &str, cells: usize) -> String {

@@ -387,6 +387,10 @@ pub struct Dock {
     /// last line of the text lands on the LAST stop, so that is the one for
     /// what is done most.
     pub tools: Header,
+    /// Lines under the text and over the toolbar, which the caret is never on:
+    /// what goes with the text, such as the pictures to be sent with it. Cut to
+    /// the box, and as many of the first as it has rows for.
+    pub shown: Vec<String>,
     /// Fill the box with a tone of the screen's background that is nearer the
     /// foreground: lighter in a dark theme. It then reads as standing over
     /// the messages, where a border alone is an outline drawn on them. Its
@@ -573,6 +577,15 @@ pub enum Flow {
         /// Optional character limit shown as a live counter (`n/max`).
         max_len: Option<usize>,
     },
+    /// Put the keys on the rows or lines of this column, and ask the screen
+    /// where its cursor belongs, as `Retarget` does. A filter on the list ends.
+    ///
+    /// For a screen that changes what its columns are, so that the keys are not
+    /// left in one that is now something else, or gone.
+    Focus(Column),
+    /// Put the keys in this column's box (`Screen::dock`), typing. Where it has
+    /// none they go to the column.
+    Write(Column),
     /// Ask which of a few things is meant, in a menu beside what was pressed:
     /// under a header's stop or a row, over a dock's. `Screen::chosen` is told.
     ///
@@ -865,6 +878,18 @@ pub trait Screen {
         Vec::new()
     }
 
+    /// For a stop that is several lines, such as a message: how many, from the
+    /// stop's own down. A bar goes down them in place of the brackets, as down
+    /// a block of rows, in the first cell of each, which is to be left blank.
+    /// Default: `None`.
+    fn pane_bar(&self, _stop: usize) -> Option<usize> {
+        None
+    }
+
+    /// The stop the cursor is now on, by its place among `pane_stops`. Told when
+    /// a key moves it, before the pane is drawn. Default: nothing.
+    fn pane_at(&mut self, _stop: usize) {}
+
     /// A key on one of `pane_stops`, by its place among them. `sel` is the row
     /// the pane is about. `Flow::Continue` hands the key to `on_pane`.
     fn on_pane_stop(&mut self, _sel: usize, _stop: usize, _action: Action) -> Flow {
@@ -953,6 +978,30 @@ pub trait Screen {
     /// picture that has to be fetched can be fetched when it is first asked for.
     fn tile(&self, _item: usize) -> String {
         String::new()
+    }
+
+    /// The column the keys are now in, or above, or in the box of. None on the
+    /// tab strip. Told when it changes, before anything is drawn there, and the
+    /// rows are asked for again after it.
+    ///
+    /// For what is shown only where the keys are, such as a `dock`. Default:
+    /// nothing.
+    fn keys_in(&mut self, _column: Option<Column>) {}
+
+    /// For a row or a line of the pane whose menu is opened from a mark at the
+    /// right of its column: the cells from that edge to where the mark begins.
+    /// The `Flow::Menu` then ends there, under the mark, or beside it where
+    /// there are not the rows under it, and never over the box under the
+    /// column. In such a menu `h` and `l` close it, and `k` stops at the top.
+    /// Default: `None`, and it begins where the row's text does.
+    fn menu_at_end(&self) -> Option<u16> {
+        None
+    }
+
+    /// Whether the screen draws the cursor itself, on a mark in the row or the
+    /// line of the pane: no brackets go round that then. Default: false.
+    fn cursor_drawn(&self) -> bool {
+        false
     }
 
     /// Which row to open on. Default: the first.

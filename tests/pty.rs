@@ -5269,6 +5269,7 @@ impl Screen for Docked {
                 text: self.kept[self.room].clone(),
                 placeholder: format!("Message #room-{}", self.room),
                 max_lines: 4,
+                shown: Vec::new(),
                 tools: Header {
                     left: vec![HeaderItem::text("md"), HeaderItem::stop("emoji")],
                     right: vec![HeaderItem::stop("Send")],

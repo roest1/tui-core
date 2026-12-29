@@ -817,6 +817,24 @@ pub trait Screen {
         Vec::new()
     }
 
+    /// Whether `/` pressed in the sidebar narrows the sidebar.
+    ///
+    /// Default: false, and it narrows the list from there too. A sidebar that is
+    /// a handful of controls has nothing to look for. One that lists what there
+    /// is to open, such as channels, has. Its rows need a `Row::moves_as`, or the
+    /// cursor is on another one when the filter goes.
+    fn sidebar_filter(&self) -> bool {
+        false
+    }
+
+    /// `searched`, for the sidebar, where `sidebar_filter` answers true.
+    ///
+    /// With `on`, list every group open until told otherwise. Without it, list
+    /// them as they were, but for the one that row `keep` is in, as they are now:
+    /// that row was looked for and found. Default: nothing, and a closed group is
+    /// shown as one that may have more in it.
+    fn sidebar_searched(&mut self, _on: bool, _keep: Option<usize>) {}
+
     /// A key pressed with the SIDEBAR focused, with the sidebar's own row
     /// index. `rows()`'s handler is `on_action`; this is the other one.
     ///

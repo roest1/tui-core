@@ -185,6 +185,14 @@ impl Screen for Host {
         self.current().narrowed(left)
     }
 
+    fn sidebar_filter(&self) -> bool {
+        self.active().sidebar_filter()
+    }
+
+    fn sidebar_searched(&mut self, on: bool, keep: Option<usize>) {
+        self.current().sidebar_searched(on, keep);
+    }
+
     fn on_sidebar(&mut self, action: Action, sel: usize) -> Flow {
         let flow = self.current().on_sidebar(action, sel);
         self.answer_of_tab(flow)
@@ -617,6 +625,12 @@ mod tests {
             fn sidebar(&mut self) -> Vec<Row> {
                 vec![Row::leaf("filter")]
             }
+            fn sidebar_filter(&self) -> bool {
+                true
+            }
+            fn sidebar_searched(&mut self, on: bool, _: Option<usize>) {
+                self.1 = on;
+            }
             fn on_sidebar(&mut self, _: Action, _: usize) -> Flow {
                 Flow::Retarget
             }
@@ -697,6 +711,7 @@ mod tests {
         // The plain tab answers with the defaults.
         assert!(matches!(h.split(), Split::ListPane));
         assert!(h.sidebar().is_empty());
+        assert!(!h.sidebar_filter());
         assert!(matches!(h.on_sidebar(Action::Open, 0), Flow::Continue));
         assert!(matches!(h.on_pane(Action::Open, 0), Flow::Continue));
         assert!(matches!(h.answered(Some("x".into())), Flow::Continue));
@@ -730,6 +745,10 @@ mod tests {
         // The wide tab answers with its own.
         assert!(matches!(h.split(), Split::Full));
         assert_eq!(h.sidebar().len(), 1, "the sidebar came from the host");
+        assert!(h.sidebar_filter());
+        h.sidebar_searched(true, None);
+        assert_eq!(h.folds(), [&true]);
+        h.sidebar_searched(false, None);
         assert!(matches!(h.on_sidebar(Action::Open, 0), Flow::Retarget));
         assert!(matches!(h.on_pane(Action::Open, 0), Flow::Dirty));
         assert!(

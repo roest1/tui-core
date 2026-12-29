@@ -453,8 +453,9 @@ pub enum DockEvent {
     /// use for. Answered with `Flow::Continue` it goes on to the column's own
     /// handler, so a key that works everywhere needs no arm.
     ///
-    /// Also an `alt` chord pressed while typing, the one kind of key that is
-    /// not text there. That one goes no further than this, whatever is
+    /// Also a chord pressed while typing, which is not text there: any with
+    /// `alt`, and one with `ctrl` that the box has no use for, such as
+    /// `ctrl-v`. That one goes no further than this, whatever is
     /// answered: the column's handler acts on the row under the cursor, which
     /// is not what somebody writing is looking at.
     Key(Action),

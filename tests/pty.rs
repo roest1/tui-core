@@ -197,6 +197,10 @@ const CHECKS: &[(&str, Check)] = &[
         a_question_can_be_answered_with_a_question,
     ),
     (
+        "a_screen_can_open_on_its_tab_strip",
+        a_screen_can_open_on_its_tab_strip,
+    ),
+    (
         "a_filter_stays_on_its_own_tab",
         a_filter_stays_on_its_own_tab,
     ),
@@ -1981,6 +1985,24 @@ fn a_question_can_be_answered_with_a_question() -> Result<(), String> {
     })
 }
 
+/// The first key is the tab. And it is where the keys START, not where a screen
+/// that moves its own cursor sends them: that goes through the same opening.
+fn a_screen_can_open_on_its_tab_strip() -> Result<(), String> {
+    let mut t = Term::open("strip-first", 24, 100)?;
+    t.wait("the keys on the strip", |t| {
+        t.shows("one-0") && t.footer().contains("pick a tab")
+    })?;
+    t.send("l")?;
+    t.wait("the other tab", |t| t.shows("pick-alpha"))?;
+    t.send("jh")?; // into its list, and across to its sidebar
+    t.send("j")?;
+    t.wait("the second sidebar row", |t| t.shows("[ pick-bravo ]"))?;
+    t.send("h")?; // answers `Flow::Retarget`
+    t.wait("the keys still in the sidebar", |t| {
+        t.shows("[ pick-alpha ]") && t.footer().contains("l to the list")
+    })
+}
+
 /// A filter typed on one tab emptied the next one.
 fn a_filter_stays_on_its_own_tab() -> Result<(), String> {
     let mut t = Term::open("tabs", 24, 100)?;
@@ -3712,6 +3734,19 @@ fn show(which: &str) {
                 ("Two".into(), Box::new(Plain::named("two"))),
             ],
         )),
+        "strip-first" => Box::new(
+            Host::new(
+                None,
+                vec![
+                    (
+                        "One".into(),
+                        Box::new(Plain::named("one")) as Box<dyn Screen>,
+                    ),
+                    ("Two".into(), Box::new(Side { mode: 0 })),
+                ],
+            )
+            .opening_on_strip(),
+        ),
         "tree" => Box::new(Tree {
             open: true,
             told: 0,

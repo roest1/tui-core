@@ -968,6 +968,16 @@ pub trait Screen {
         0
     }
 
+    /// Whether the keys start on the tab strip, where `h` and `l` are the tabs,
+    /// and not in the list. Default: the list.
+    ///
+    /// Asked once, when the screen is first shown: one come back to has the keys
+    /// where they were left. A screen without `tabs` starts in its list whatever
+    /// it says here.
+    fn opens_on_tabs(&self) -> bool {
+        false
+    }
+
     /// The command a person would type for what the screen shows, or for what
     /// `enter` would do on the row under the cursor.
     ///

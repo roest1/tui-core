@@ -313,6 +313,10 @@ were; trim them here.
   drops back in. `l` on a row with nothing to expand goes right into the pane,
   where `j`/`k` scroll it and `h` comes back.
 
+  A screen opens with the keys in its list, or on the strip where it says so
+  (`Screen::opens_on_tabs`, `Host::opening_on_strip`): a level come to for one of its
+  tabs otherwise costs a `k` every time. Only the first time it is shown.
+
   **The rule that keeps the screens out of it: a direction acts within the
   region, and when it cannot, focus moves instead.** For `h`/`l` that is read
   straight off `Flow::Continue`, which already meant "nothing happened" — no

@@ -394,6 +394,11 @@ impl Frame {
         self.sent = true;
         self.pane_top = 0;
         self.reticle = Reticle::new(self.sel);
+        // The first time only. A `Flow::Retarget` comes through here too, and one
+        // from a row would throw the keys up to the strip.
+        if !self.opened && self.screen.opens_on_tabs() && self.screen.tabs().is_some() {
+            self.focus = Focus::Tabs;
+        }
         if let Some(at) = under_cursor(rows, &vis, self.sel) {
             self.screen.focus(at);
         }

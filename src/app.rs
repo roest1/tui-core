@@ -2393,6 +2393,11 @@ fn event_loop(
                             frame.unfilter_sidebar(side_cur);
                         } else if depth > 1 {
                             outcome = Outcome::Pop;
+                        } else {
+                            // The root has nothing to pop, and may be showing
+                            // a view of its own to step back out of.
+                            let flow = on_row(frame, Action::Cancel, cur);
+                            outcome = apply(flow, frame, &mut rows, term, &mut out)?;
                         }
                     }
                     // ── j: down, or out of the strip into the list ──

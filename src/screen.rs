@@ -980,10 +980,19 @@ pub trait Screen {
     /// nothing.
     fn keys_in(&mut self, _column: Option<Column>) {}
 
-    /// Whether a `Flow::Menu` opened from a row or a line of the pane ends at the
-    /// right edge of its column, for what it was opened from being there.
-    /// Default: false, and it begins where the row's text does.
-    fn menu_at_end(&self) -> bool {
+    /// For a row or a line of the pane whose menu is opened from a mark at the
+    /// right of its column: the cells from that edge to where the mark begins.
+    /// The `Flow::Menu` then ends there, under the mark, or beside it where
+    /// there are not the rows under it, and never over the box under the
+    /// column. In such a menu `h` and `l` close it, and `k` stops at the top.
+    /// Default: `None`, and it begins where the row's text does.
+    fn menu_at_end(&self) -> Option<u16> {
+        None
+    }
+
+    /// Whether the screen draws the cursor itself, on a mark in the row or the
+    /// line of the pane: no brackets go round that then. Default: false.
+    fn cursor_drawn(&self) -> bool {
         false
     }
 

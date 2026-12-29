@@ -367,8 +367,12 @@ impl Screen for Host {
         self.current().pane_at(stop);
     }
 
-    fn menu_at_end(&self) -> bool {
+    fn menu_at_end(&self) -> Option<u16> {
         self.active().menu_at_end()
+    }
+
+    fn cursor_drawn(&self) -> bool {
+        self.active().cursor_drawn()
     }
 
     fn on_pane_stop(&mut self, sel: usize, stop: usize, action: Action) -> Flow {

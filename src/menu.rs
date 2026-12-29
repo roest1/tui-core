@@ -73,6 +73,9 @@ impl Popup {
 pub(crate) struct Menu {
     items: Vec<String>,
     sel: usize,
+    /// Opened beside a mark that keeps the cursor on it meanwhile, so only
+    /// sideways, `esc` and `-` leave: see `Screen::menu_at_end`.
+    pub beside: bool,
 }
 
 /// What a key did in a popup.
@@ -90,7 +93,11 @@ impl Menu {
     pub fn new(items: Vec<String>, at: usize) -> Option<Self> {
         let sel = at.min(items.len().checked_sub(1)?);
         let items = items.iter().map(|item| clean(item).into_owned()).collect();
-        Some(Self { items, sel })
+        Some(Self {
+            items,
+            sel,
+            beside: false,
+        })
     }
 
     pub fn pressed(&mut self, action: Action) -> Pressed {
@@ -98,7 +105,8 @@ impl Menu {
             Action::Activate => return Pressed::Done(Some(self.sel)),
             // The edge is the door, as it is for a list: what is above the
             // first item is what the menu was opened from.
-            Action::Up if self.sel == 0 => return Pressed::Done(None),
+            Action::Up if self.sel == 0 && !self.beside => return Pressed::Done(None),
+            Action::Close | Action::Open if self.beside => return Pressed::Done(None),
             Action::Cancel | Action::Back => return Pressed::Done(None),
             _ => self.walk(action),
         }
@@ -143,12 +151,23 @@ impl Menu {
             let h = tall.min(over);
             (over - h, h)
         };
-        // Its text starts where that of what it was opened from does, or it
-        // ends where that does.
-        let x = match door.end {
-            true => door.x.saturating_sub(w),
-            false => door.x.saturating_sub(PAD + 1),
-        };
+        // Left of the mark it was opened from, so that sliding up to stay over
+        // the box under the column never covers the mark.
+        if let Some(limit) = door.end {
+            let limit = limit.min(floor);
+            let h = tall.min(limit);
+            let y = door.under.min(limit - h);
+            let x = door.x.saturating_sub(w);
+            return (h > 2).then_some(Spot {
+                x,
+                y,
+                w,
+                h,
+                laps: None,
+            });
+        }
+        // Its text starts where that of what it was opened from does.
+        let x = door.x.saturating_sub(PAD + 1);
         // One wider than the box it ends in has no line of the box to cross.
         let lap = door
             .lap
@@ -211,9 +230,10 @@ pub(crate) struct Door {
     pub over: u16,
     /// The box it is in, when a menu over it ends inside that box.
     pub lap: Option<Lap>,
-    /// `x` is instead the first cell past the menu, which is opened from what
-    /// is at the right of its column.
-    pub end: bool,
+    /// `x` is instead the first cell past the menu, which is opened from a mark
+    /// at the right of its column, and this is the first row the menu may not
+    /// cover.
+    pub end: Option<u16>,
 }
 
 /// The top border of a raised box, where a menu may cross it.
@@ -277,7 +297,7 @@ mod tests {
             under: 2,
             over: 0,
             lap: None,
-            end: false,
+            end: None,
         };
         // "Initech" is 7 cells, with 3 on each side and the two edges.
         let at = m.place(header, 80, 23).unwrap();
@@ -291,7 +311,7 @@ mod tests {
             under: 22,
             over: 18,
             lap: None,
-            end: false,
+            end: None,
         };
         let at = m.place(tool, 80, 23).unwrap();
         assert_eq!((at.y, at.h), (13, 5));
@@ -302,19 +322,34 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_from_the_right_of_a_column_ends_where_it_does() {
+    fn a_menu_from_a_mark_goes_under_it_or_up_beside_it() {
         let m = menu(&["Acme", "Globex", "Initech"], 0);
-        let door = Door {
+        let door = |under| Door {
             x: 60,
-            under: 2,
-            over: 1,
+            under,
+            over: under - 1,
             lap: None,
-            end: true,
+            end: Some(20),
         };
-        let at = m.place(door, 80, 23).unwrap();
-        assert_eq!((at.x, at.w), (45, 15));
+        let at = m.place(door(2), 80, 23).unwrap();
+        assert_eq!((at.x, at.y, at.w, at.h), (45, 2, 15, 5));
+        // By the box it ends on the row over it, still left of the mark.
+        let at = m.place(door(19), 80, 23).unwrap();
+        assert_eq!((at.x, at.y + at.h), (45, 20));
         // In a column narrower than it is, it starts at the window's edge.
-        assert_eq!(m.place(Door { x: 9, ..door }, 80, 23).unwrap().x, 0);
+        let narrow = Door { x: 9, ..door(2) };
+        assert_eq!(m.place(narrow, 80, 23).unwrap().x, 0);
+    }
+
+    #[test]
+    fn beside_a_mark_it_is_left_sideways_and_not_by_its_top() {
+        let mut m = menu(&["Acme", "Globex"], 0);
+        m.beside = true;
+        assert_eq!(m.pressed(Action::Up), Pressed::Stayed);
+        assert_eq!(m.pressed(Action::Down), Pressed::Stayed);
+        for action in [Action::Close, Action::Open, Action::Cancel, Action::Back] {
+            assert_eq!(m.pressed(action), Pressed::Done(None), "{action:?}");
+        }
     }
 
     /// Between the corners of the box, by its door, and over its line.
@@ -331,7 +366,7 @@ mod tests {
             under: 23,
             over,
             lap: Some(lap),
-            end: false,
+            end: None,
         };
         let at = |x, over| m.place(door(x, over), 80, 23).unwrap();
         let first = at(30, 18);
@@ -343,7 +378,7 @@ mod tests {
         assert_eq!((at(12, 18).x, at(59, 18).x), (12, 45));
         let narrow = Door {
             lap: Some(Lap { right: 20, ..lap }),
-            end: false,
+            end: None,
             ..door(12, 18)
         };
         assert_eq!(m.place(narrow, 80, 23).unwrap().laps, None);

@@ -816,7 +816,11 @@ fn apply(
             frame.textbox = Some(TextBox::new(title, initial, multiline, masked, max_len));
         }
         Flow::Menu { items, at } => match Menu::new(items, at) {
-            Some(menu) => frame.popup = Some(Popup::Menu(menu)),
+            Some(mut menu) => {
+                menu.beside = frame.screen.menu_at_end().is_some()
+                    && matches!(frame.focus, Focus::List | Focus::Sidebar | Focus::Pane);
+                frame.popup = Some(Popup::Menu(menu));
+            }
             // Nothing to pick from is nothing picked.
             None => {
                 let follow = frame.screen.chosen(None);
@@ -1575,15 +1579,18 @@ fn event_loop(
 
         // What a menu opens beside: whatever has the keys.
         let door = || {
-            let row_door = |s: Seat, line: usize| {
+            let row_door = |s: Seat, column: Column, line: usize| {
                 let y = s.inner.y + u16::try_from(line).unwrap_or(0).min(s.inner.h);
                 let end = frame.screen.menu_at_end();
+                // The first row the column does not have: its box's, if it has
+                // one.
+                let limit = berths[column as usize].map_or(screen_rows, |berth| berth.y);
                 Door {
-                    x: s.inner.x + if end { s.inner.w } else { MARGIN },
+                    x: s.inner.x + end.map_or(MARGIN, |clear| s.inner.w.saturating_sub(clear)),
                     under: y + 1,
                     over: y,
                     lap: None,
-                    end,
+                    end: end.map(|_| limit),
                 }
             };
             Some(match frame.focus {
@@ -1595,7 +1602,7 @@ fn event_loop(
                         under: geo.header_h,
                         over: geo.head?,
                         lap: None,
-                        end: false,
+                        end: None,
                     }
                 }
                 // Over the whole box: what is being written stays in view.
@@ -1611,22 +1618,29 @@ fn event_loop(
                         under: berth.y + berth.height(),
                         over: berth.y,
                         lap: None,
-                        end: false,
+                        end: None,
                     }
                 }
-                Focus::Sidebar => {
-                    row_door(side_seat?, frame.side_sel.saturating_sub(frame.side_top))
-                }
+                Focus::Sidebar => row_door(
+                    side_seat?,
+                    Column::Sidebar,
+                    frame.side_sel.saturating_sub(frame.side_top),
+                ),
                 // A block taller than the window is scrolled with the cursor on a
                 // row over the top of it.
                 Focus::List => match &tiles {
-                    None => row_door(list_seat?, frame.sel.saturating_sub(frame.top)),
+                    None => row_door(
+                        list_seat?,
+                        Column::List,
+                        frame.sel.saturating_sub(frame.top),
+                    ),
                     Some(tiles) => {
                         let (x, line) = tiles.label_of(frame.sel)?;
-                        let door = row_door(list_seat?, line.saturating_sub(frame.top));
+                        let door =
+                            row_door(list_seat?, Column::List, line.saturating_sub(frame.top));
                         Door {
                             x: list_seat?.inner.x + x,
-                            end: false,
+                            end: None,
                             ..door
                         }
                     }
@@ -1635,14 +1649,14 @@ fn event_loop(
                 Focus::Pane => {
                     let stop = frame.screen.pane_stops().get(frame.pane_stop).copied();
                     let line = stop.map_or(0, |line| line.saturating_sub(frame.pane_top));
-                    row_door(pane_seat?, line)
+                    row_door(pane_seat?, Column::Pane, line)
                 }
                 Focus::Tabs => Door {
                     x: MARGIN,
                     under: geo.header_h,
                     over: 0,
                     lap: None,
-                    end: false,
+                    end: None,
                 },
             })
         };
@@ -1748,9 +1762,11 @@ fn event_loop(
                     pane.image = None;
                 }
                 // Asked again: this pane is a new one.
-                let on = (frame.focus == Focus::Pane && canvas_at.is_none())
-                    .then(|| frame.screen.pane_stops().get(frame.pane_stop).copied())
-                    .flatten();
+                let on = (frame.focus == Focus::Pane
+                    && canvas_at.is_none()
+                    && !frame.screen.cursor_drawn())
+                .then(|| frame.screen.pane_stops().get(frame.pane_stop).copied())
+                .flatten();
                 if let Some(line) = on.and_then(|at| pane.lines.get_mut(at)) {
                     *line = bracketed(line, s.inner.w);
                 }
@@ -1853,6 +1869,9 @@ fn event_loop(
                     reticle: (frame.focus == Focus::List).then_some(&frame.reticle),
                     lifts: &lifts,
                     marks: match frame.reticle.row() {
+                        // No row's: the screen has the cursor on a mark of its
+                        // own.
+                        _ if frame.screen.cursor_drawn() => usize::MAX,
                         at if at == frame.sel => sel,
                         at => at,
                     },

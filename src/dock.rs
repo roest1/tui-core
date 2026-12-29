@@ -165,7 +165,7 @@ impl Docked {
             under: floor,
             over: berth.y + 1 + down,
             lap: pictured.then(|| berth.lap()),
-            end: false,
+            end: None,
         })
     }
 

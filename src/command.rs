@@ -290,6 +290,10 @@ pub(crate) fn mix(a: [u8; 3], b: [u8; 3], pct: u32) -> [u8; 3] {
 /// Which words of `is` were not in `was`: what is left of it without the longest
 /// run of words the two have in common, in order.
 ///
+/// Of the runs that long, the one that keeps the most flags with their values.
+/// By words alone, a `-f b` put before `-f c` has the old `-f` as its own, and
+/// `b -f` is what is lit.
+///
 /// None when it is another program's command. Nothing was added to that; it is
 /// new, and all of it lit would say nothing.
 fn fresh(was: &[String], is: &[String]) -> Vec<bool> {
@@ -297,24 +301,38 @@ fn fresh(was: &[String], is: &[String]) -> Vec<bool> {
     if program(was) != program(is) {
         return vec![false; is.len()];
     }
-    // common[i][j]: the words `was[i..]` and `is[j..]` share.
-    let mut common = vec![vec![0usize; is.len() + 1]; was.len() + 1];
+    // What a shared word is worth: more than every flag kept with its value.
+    let word = was.len() + 1;
+    // Whether a flag and its value start at `was[i]` and at `is[j]`.
+    let pair = |i: usize, j: usize| {
+        was.get(i..i + 2).is_some_and(|w| {
+            w[0].starts_with('-') && !w[1].starts_with('-') && is.get(j..j + 2) == Some(w)
+        })
+    };
+    // best[i][j]: what `was[i..]` and `is[j..]` share is worth.
+    let mut best = vec![vec![0usize; is.len() + 1]; was.len() + 1];
     for i in (0..was.len()).rev() {
         for j in (0..is.len()).rev() {
-            common[i][j] = if was[i] == is[j] {
-                common[i + 1][j + 1] + 1
-            } else {
-                common[i + 1][j].max(common[i][j + 1])
-            };
+            let mut most = best[i + 1][j].max(best[i][j + 1]);
+            if was[i] == is[j] {
+                most = most.max(best[i + 1][j + 1] + word);
+            }
+            if pair(i, j) {
+                most = most.max(best[i + 2][j + 2] + 2 * word + 1);
+            }
+            best[i][j] = most;
         }
     }
     let mut new = vec![true; is.len()];
     let (mut i, mut j) = (0, 0);
     while i < was.len() && j < is.len() {
-        if was[i] == is[j] {
+        if pair(i, j) && best[i][j] == best[i + 2][j + 2] + 2 * word + 1 {
+            new[j..j + 2].fill(false);
+            (i, j) = (i + 2, j + 2);
+        } else if was[i] == is[j] && best[i][j] == best[i + 1][j + 1] + word {
             new[j] = false;
             (i, j) = (i + 1, j + 1);
-        } else if common[i + 1][j] >= common[i][j + 1] {
+        } else if best[i + 1][j] >= best[i][j + 1] {
             i += 1;
         } else {
             j += 1;
@@ -400,6 +418,10 @@ mod tests {
             ["warning"]
         );
         assert_eq!(lit("journalctl -f", "sudo journalctl -f"), ["sudo"]);
+        // A flag goes with its value, though the old one reads as well by words.
+        assert_eq!(lit("gh run -f b=2", "gh run -f a=1 -f b=2"), ["-f", "a=1"]);
+        assert_eq!(lit("gh run -f a=1", "gh run -f a=1 -f b=2"), ["-f", "b=2"]);
+        assert_eq!(lit("gh pr -a me", "gh pr -a me -r me"), ["-r", "me"]);
         assert_eq!(
             lit(
                 "journalctl -u a --user-unit a",

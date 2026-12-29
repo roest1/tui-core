@@ -213,6 +213,30 @@ const CHECKS: &[(&str, Check)] = &[
         a_filter_looks_in_closed_groups,
     ),
     (
+        "a_filter_in_the_sidebar_leaves_the_list_alone",
+        a_filter_in_the_sidebar_leaves_the_list_alone,
+    ),
+    (
+        "a_filtered_sidebar_opens_the_row_that_is_drawn",
+        a_filtered_sidebar_opens_the_row_that_is_drawn,
+    ),
+    (
+        "a_sidebar_filter_abandoned_is_the_sidebar_it_was",
+        a_sidebar_filter_abandoned_is_the_sidebar_it_was,
+    ),
+    (
+        "a_sidebar_filter_hiding_every_row_sends_no_keys",
+        a_sidebar_filter_hiding_every_row_sends_no_keys,
+    ),
+    (
+        "both_columns_can_be_filtered_and_esc_clears_its_own",
+        both_columns_can_be_filtered_and_esc_clears_its_own,
+    ),
+    (
+        "a_sidebar_of_controls_filters_the_list",
+        a_sidebar_of_controls_filters_the_list,
+    ),
+    (
         "groups_are_put_back_after_a_filter",
         groups_are_put_back_after_a_filter,
     ),
@@ -2024,6 +2048,108 @@ fn a_filter_looks_in_closed_groups() -> Result<(), String> {
     })
 }
 
+/// `h` onto a sidebar that can be filtered, and then `keys`.
+fn in_the_sidebar(keys: &str) -> Result<Term, String> {
+    let mut t = Term::open("places", 24, 110)?;
+    t.wait("the first frame", |t| t.shows("note-har"))?;
+    t.send("h")?;
+    t.wait("the keys in the sidebar", |t| {
+        t.footer().contains("enter pick")
+    })?;
+    t.send(keys)?;
+    Ok(t)
+}
+
+fn a_filter_in_the_sidebar_leaves_the_list_alone() -> Result<(), String> {
+    let mut t = in_the_sidebar("/har")?;
+    // `harvest` is in the group that was closed.
+    t.wait("what matches in the sidebar, and all of the list", |t| {
+        t.footer().contains("filter: har")
+            && t.bracketed().as_deref() == Some("harbor")
+            && t.shows("harvest")
+            && !t.shows("hill")
+            && !t.shows("moon")
+            && t.shows("note-two")
+    })
+}
+
+/// The screen has to be given ITS index and not the position drawn: `moon` is
+/// the second row here, and the sixth of the sidebar.
+fn a_filtered_sidebar_opens_the_row_that_is_drawn() -> Result<(), String> {
+    let mut t = in_the_sidebar("/moon\r")?;
+    t.wait("the filter to be kept", |t| {
+        t.footer().contains("filtering on \"moon\"") && !t.shows("harbor")
+    })?;
+    t.send("\r")?;
+    t.wait("the row under the cursor", |t| t.shows("opened=moon."))?;
+    // What was found stays in sight when the filter goes.
+    t.send("\x1b")?;
+    t.wait("all of it, the cursor and its group as they were", |t| {
+        t.bracketed().as_deref() == Some("moon")
+            && t.shows("harvest")
+            && t.shows("harbor")
+            && !t.footer().contains("filtering on")
+    })
+}
+
+fn a_sidebar_filter_abandoned_is_the_sidebar_it_was() -> Result<(), String> {
+    let mut t = in_the_sidebar("jj")?;
+    t.wait("the cursor on hill", |t| {
+        t.bracketed().as_deref() == Some("hill")
+    })?;
+    for clear in ["\x15\x1b", "\x1b"] {
+        t.send("/moon")?;
+        t.wait("the row found", |t| {
+            t.bracketed().as_deref() == Some("moon")
+        })?;
+        t.send(clear)?;
+        t.wait("the group closed and the cursor back", |t| {
+            t.bracketed().as_deref() == Some("hill")
+                && !t.shows("moon")
+                && !t.footer().contains("filter:")
+        })?;
+    }
+    Ok(())
+}
+
+fn a_sidebar_filter_hiding_every_row_sends_no_keys() -> Result<(), String> {
+    let mut t = in_the_sidebar("/zzzz\r")?;
+    t.wait("the filter to be kept", |t| {
+        t.footer().contains("filtering on \"zzzz\"")
+    })?;
+    t.send("\r\x1b")?;
+    t.wait("all of it, and nothing opened", |t| {
+        t.shows("harbor") && t.shows("opened=.")
+    })
+}
+
+fn both_columns_can_be_filtered_and_esc_clears_its_own() -> Result<(), String> {
+    let mut t = in_the_sidebar("/hill\r")?;
+    t.wait("the sidebar narrowed", |t| !t.shows("harbor"))?;
+    t.send("l/two\r")?;
+    t.wait("the list narrowed too, and both said", |t| {
+        !t.shows("note-har")
+            && t.footer().contains("filtering on \"two\"")
+            && t.footer().contains("the sidebar is filtered on \"hill\"")
+    })?;
+    t.send("\x1b")?;
+    t.wait("the list whole, and the sidebar not", |t| {
+        t.shows("note-har") && !t.shows("harbor")
+    })?;
+    t.send("\x1b")?;
+    t.wait("the sidebar whole from the list", |t| t.shows("harbor"))
+}
+
+/// A sidebar that does not ask for a filter: `/` is about the list from there.
+fn a_sidebar_of_controls_filters_the_list() -> Result<(), String> {
+    let mut t = Term::open("side", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("alpha-0"))?;
+    t.send("h/alpha-2")?;
+    t.wait("the list narrowed and the sidebar whole", |t| {
+        t.shows("alpha-2") && !t.shows("alpha-0") && t.shows("pick-bravo")
+    })
+}
+
 /// A filter that found something leaves the cursor on it, so its group stays
 /// open when the filter goes, and only its group.
 fn groups_are_put_back_after_a_filter() -> Result<(), String> {
@@ -3575,6 +3701,7 @@ fn show(which: &str) {
     };
     let screen: Box<dyn Screen> = match which {
         "side" => Box::new(Side { mode: 0 }),
+        "places" => Box::new(Places::default()),
         "tabs" => Box::new(Host::new(
             Some("host".into()),
             vec![
@@ -3940,6 +4067,76 @@ struct Side {
 impl Side {
     fn tag(&self) -> &'static str {
         ["alpha", "bravo"][self.mode]
+    }
+}
+
+/// A sidebar of what there is to open, in groups, the second of them closed.
+#[derive(Default)]
+struct Places {
+    away: bool,
+    searched: bool,
+    opened: String,
+}
+
+impl Places {
+    /// What each row of the sidebar is, and whether it is a group.
+    fn listed(&self) -> Vec<(&'static str, bool)> {
+        let mut out = vec![("Near", true), ("harbor", false), ("hill", false)];
+        out.push(("Away", true));
+        if self.away || self.searched {
+            out.extend([("harvest", false), ("moon", false)]);
+        }
+        out
+    }
+}
+
+impl Screen for Places {
+    fn title(&self) -> String {
+        "places".into()
+    }
+    fn split(&self) -> Split {
+        Split::Sidebar
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        ["note-har", "note-two"].map(Row::leaf).into()
+    }
+    fn sidebar(&mut self) -> Vec<Row> {
+        let row = |(name, group): &(&'static str, bool)| {
+            let id = name.bytes().fold(7, |id, b| id * 31 + u64::from(b));
+            let mut row = Row::leaf(*name).moves_as(id);
+            row.group = *group;
+            row.depth = u16::from(!group);
+            row.expanded = *name == "Near" || self.away || self.searched;
+            row
+        };
+        self.listed().iter().map(row).collect()
+    }
+    fn sidebar_filter(&self) -> bool {
+        true
+    }
+    fn sidebar_searched(&mut self, on: bool, keep: Option<usize>) {
+        // Of the rows as they are, before the groups are put back.
+        self.away |= keep.is_some_and(|row| row > 3);
+        self.searched = on;
+    }
+    fn on_sidebar(&mut self, action: Action, sel: usize) -> Flow {
+        if action != Action::Activate {
+            return Flow::Continue;
+        }
+        self.opened += self.listed()[sel].0;
+        Flow::Dirty
+    }
+    fn footer(&self) -> String {
+        "places footer".into()
+    }
+    fn status(&self, _: u16) -> String {
+        format!("opened={}.", self.opened)
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane::default()
+    }
+    fn on_action(&mut self, _: Action, _: usize) -> Flow {
+        Flow::Continue
     }
 }
 

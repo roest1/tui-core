@@ -160,12 +160,14 @@ struct Frame {
     /// Sharing the list's put them on whichever sidebar row had the LIST
     /// cursor's number, or on none.
     side_reticle: Reticle,
-    /// What the MAIN list is narrowed to -- the mock's search bar. The sidebar
-    /// is a handful of rows and has nothing to filter.
+    /// What the MAIN list is narrowed to -- the mock's search bar.
     ///
     /// Persistent per screen, like the focus and the cursor, so coming back to
     /// a filtered list finds it as you left it.
     filter: String,
+    /// What the sidebar is narrowed to, on a screen that has it
+    /// (`Screen::sidebar_filter`). `side_sel` is a position in what is left.
+    side_filter: String,
     /// The groups as they were before the filter opened them all, tab by tab.
     /// A tab left with a filter on gets its own back when it is returned to.
     folded: HashMap<Option<usize>, Vec<bool>>,
@@ -219,6 +221,7 @@ impl Frame {
             side_row_id: None,
             side_reticle: Reticle::new(0),
             filter: String::new(),
+            side_filter: String::new(),
             folded: HashMap::new(),
             edit: None,
             textbox: None,
@@ -251,6 +254,10 @@ impl Frame {
             self.tab = tab;
             self.top = 0;
             self.filter.clear();
+            self.side_filter.clear();
+            // The tab that is come back to may have been left with its sidebar
+            // narrowed, and it was not told that this was over.
+            self.screen.sidebar_searched(false, None);
             self.side_sel = 0;
             self.side_top = 0;
             self.side_row_id = None;
@@ -391,12 +398,87 @@ impl Frame {
             self.screen.focus(at);
         }
         if let Some(row) = self.screen.initial_side_sel() {
-            self.side_sel = row;
+            // One the filter hides leaves the cursor at the first that is left.
+            let at = match self.side_filter.is_empty() {
+                true => row,
+                false => {
+                    let vis = crate::filter::visible(&self.screen.sidebar(), &self.side_filter);
+                    vis.iter().position(|&i| i == row).unwrap_or(0)
+                }
+            };
+            self.side_sel = at;
             self.side_top = 0;
             self.side_row_id = None;
-            self.side_reticle = Reticle::new(row);
+            self.side_reticle = Reticle::new(at);
         }
         self.opened = true;
+    }
+
+    /// Narrow the sidebar to `typed`, or list all of it. The screen is told where
+    /// that opens or closes its groups; `keep` is as in `Screen::sidebar_searched`.
+    fn narrow_sidebar(&mut self, typed: &str, keep: Option<usize>) {
+        if typed.is_empty() != self.side_filter.is_empty() {
+            self.screen.sidebar_searched(!typed.is_empty(), keep);
+        }
+        self.side_filter = typed.to_string();
+    }
+
+    /// List the whole sidebar again, with the cursor still on `row`.
+    fn unfilter_sidebar(&mut self, row: Option<usize>) {
+        self.narrow_sidebar("", row);
+        self.side_back_to(row.unwrap_or(0), self.side_row_id);
+    }
+
+    /// Put the sidebar's cursor on `row` of the whole list. Where `id` is now
+    /// another row, the next frame follows it there.
+    fn side_back_to(&mut self, row: usize, id: Option<u64>) {
+        self.side_sel = row;
+        self.side_row_id = id;
+        self.side_reticle = Reticle::new(row);
+    }
+
+    /// A key other than an arrow while the sidebar's filter is typed. `side` is
+    /// the sidebar as it was drawn.
+    fn type_in_sidebar(&mut self, action: Action, side: &[Row]) {
+        let Some(edit) = &mut self.edit else { return };
+        let Asking::Sidebar { was, id, kept } = edit.what else {
+            return;
+        };
+        let keep = kept.then_some(was);
+        match action {
+            Action::Accept => {
+                self.edit = None;
+                return;
+            }
+            Action::Cancel => {
+                self.edit = None;
+                self.narrow_sidebar("", keep);
+                self.side_back_to(was, id);
+                return;
+            }
+            Action::Complete => edit.complete(side),
+            _ => edit.typed(action),
+        }
+        if edit.text == self.side_filter {
+            return;
+        }
+        let text = edit.text.clone();
+        if text.is_empty() {
+            // Its groups are as they were now, whatever is typed next.
+            edit.what = Asking::Sidebar {
+                was,
+                id,
+                kept: false,
+            };
+            self.narrow_sidebar("", keep);
+            self.side_back_to(was, id);
+            return;
+        }
+        self.narrow_sidebar(&text, None);
+        let side = self.screen.sidebar();
+        let vis = crate::filter::visible(&side, &text);
+        self.side_sel = crate::filter::first_found(&side, &vis, &text);
+        self.side_row_id = id_at(&side, &vis, self.side_sel);
     }
 }
 
@@ -415,6 +497,28 @@ impl Edit {
             what,
             text,
             tabbed: None,
+        }
+    }
+
+    /// A key that changes the text, and nothing for any other.
+    fn typed(&mut self, action: Action) {
+        self.tabbed = None;
+        match action {
+            Action::Type(c) => self.text.push(c),
+            Action::DeleteWord => {
+                let kept = self.text.trim_end();
+                let word = kept.rfind(char::is_whitespace);
+                // Whitespace can be more than one byte long.
+                let end = word.map_or(0, |i| {
+                    i + kept[i..].chars().next().map_or(0, char::len_utf8)
+                });
+                self.text.truncate(end);
+            }
+            Action::Backspace => {
+                self.text.pop();
+            }
+            Action::Clear => self.text.clear(),
+            _ => {}
         }
     }
 
@@ -480,6 +584,14 @@ enum Asking {
         /// Whether a filter was already on, so that `was` is a row of the list
         /// with every group open.
         unfolded: bool,
+    },
+    /// Narrowing the sidebar, in the same way.
+    Sidebar {
+        /// The row the cursor was on, and its `Row::moves_as`.
+        was: usize,
+        id: Option<u64>,
+        /// Whether a filter was already on, as `Filter::unfolded`.
+        kept: bool,
     },
     /// A value the SCREEN asked for, with its prompt.
     Screen(String),
@@ -877,27 +989,33 @@ fn event_loop(
         if !three_pane && frame.room().collapse > 1 {
             frame.room().collapse = 1;
         }
-        // The sidebar's rows, and its own visible list. No filter: the search
-        // bar in the mock belongs to the main list, and a column of five
-        // filters has nothing to narrow.
+        // The sidebar's rows, and its own visible list: all of them, but on a
+        // screen whose sidebar can be narrowed.
         let side: Vec<Row> = if sided {
             frame.screen.sidebar()
         } else {
             Vec::new()
         };
-        let svis: Vec<usize> = (0..side.len()).collect();
+        let svis = crate::filter::visible(&side, &frame.side_filter);
         // Follow the sidebar row's identity (`Row::moves_as`) if rows were
         // inserted or removed above the cursor (e.g. a new unread channel).
         if let Some(id) = frame.side_row_id {
-            if side.get(frame.side_sel).and_then(|r| r.id) != Some(id) {
-                if let Some(pos) = side.iter().position(|r| r.id == Some(id)) {
+            if id_at(&side, &svis, frame.side_sel) != Some(id) {
+                if let Some(pos) = svis.iter().position(|&i| side[i].id == Some(id)) {
                     frame.side_sel = pos;
                     frame.side_reticle = Reticle::new(pos);
                 }
             }
         }
         frame.side_sel = settled(&side, &svis, frame.side_sel);
-        frame.side_row_id = side.get(frame.side_sel).and_then(|r| r.id);
+        frame.side_row_id = id_at(&side, &svis, frame.side_sel);
+        // The row the sidebar's cursor is on, as `cur` is the list's. A sidebar
+        // with no rows still sends its keys, about row 0: it has something to say
+        // when there is nothing in it. One with every row filtered away does not.
+        let side_cur = match frame.side_filter.is_empty() {
+            true => Some(frame.side_sel),
+            false => svis.get(frame.side_sel).copied(),
+        };
         // The brackets chase their cursor from HERE, once per frame, rather
         // than from each place a cursor can move. A cursor moved by a clamp
         // above -- a refresh that shortened the list -- used to leave them
@@ -1056,6 +1174,13 @@ fn event_loop(
         let key = FooterItem::new;
         let boxes = frame.screen.boxes();
         let styled = frame.screen.footer_items();
+        // The filter `/` would change from here, and the other column's.
+        let in_side = within == Some(Column::Sidebar) && frame.screen.sidebar_filter();
+        let (here, there, other) = match in_side {
+            true => (&frame.side_filter, &frame.filter, "the list"),
+            false => (&frame.filter, &frame.side_filter, "the sidebar"),
+        };
+        let unfiltered = here.is_empty();
         let said = match &frame.edit {
             // The field IS the footer. A separate line for it would cost a row
             // on every screen to serve the one moment something is being
@@ -1064,6 +1189,7 @@ fn event_loop(
             Some(e) => {
                 let field = match &e.what {
                     Asking::Filter { .. } => e.prompt(&rows, &vis),
+                    Asking::Sidebar { .. } => e.prompt(&side, &svis),
                     Asking::Screen(label) => {
                         format!(
                             "{label}: {}\u{2588}  enter accept \u{b7} esc cancel",
@@ -1118,12 +1244,16 @@ fn event_loop(
                 // the worst thing a filter can do -- you look for something,
                 // it is not there, and nothing says why. Added to whichever
                 // region's keys are showing, not put in place of them.
-                if !frame.filter.is_empty() {
+                if !here.is_empty() {
                     extra.extend([
-                        FooterItem::note(format!("filtering on \"{}\"", frame.filter)),
+                        FooterItem::note(format!("filtering on \"{here}\"")),
                         key("/", "to change"),
                         key("esc", "to clear"),
                     ]);
+                }
+                if !there.is_empty() {
+                    let note = format!("{other} is filtered on \"{there}\"");
+                    extra.push(FooterItem::note(note));
                 }
                 match styled {
                     None => {
@@ -1183,7 +1313,7 @@ fn event_loop(
         } else if frame.edit.is_some() || writing {
             Vec::new()
         } else {
-            framework_keys(frame.filter.is_empty(), bar.key(), resize, depth)
+            framework_keys(unfiltered, bar.key(), resize, depth)
         };
         let (under, shown) = match (said, bar.size(cols)) {
             (Said::Text(foot), size) => {
@@ -2000,32 +2130,25 @@ fn event_loop(
                     // in it redraws the box and not the whole screen.
                     pane_dirty = true;
                 }
+            } else if matches!(&frame.edit, Some(e) if matches!(e.what, Asking::Sidebar { .. })) {
+                match action {
+                    Action::Quit => return Ok(()),
+                    Action::Down | Action::Up => {
+                        let dir = if action == Action::Down { 1 } else { -1 };
+                        frame.side_sel = seek(&side, &svis, frame.side_sel, dir);
+                        frame.side_row_id = id_at(&side, &svis, frame.side_sel);
+                    }
+                    _ => frame.type_in_sidebar(action, &side),
+                }
             } else if let Some(edit) = frame.edit.as_mut() {
                 let mut done: Option<Option<String>> = None;
                 let filtering = matches!(edit.what, Asking::Filter { .. });
-                if action != Action::Complete {
-                    edit.tabbed = None;
-                }
                 match action {
-                    Action::Type(c) => edit.text.push(c),
                     Action::Complete if filtering => edit.complete(&rows),
-                    Action::DeleteWord => {
-                        let kept = edit.text.trim_end();
-                        let word = kept.rfind(char::is_whitespace);
-                        // Whitespace can be more than one byte long.
-                        let end = word.map_or(0, |i| {
-                            i + kept[i..].chars().next().map_or(0, char::len_utf8)
-                        });
-                        edit.text.truncate(end);
-                    }
-                    Action::Backspace => {
-                        edit.text.pop();
-                    }
-                    Action::Clear => edit.text.clear(),
                     Action::Accept => done = Some(Some(edit.text.clone())),
                     Action::Cancel => done = Some(None),
                     Action::Quit => return Ok(()),
-                    _ => {}
+                    _ => edit.typed(action),
                 }
                 // A filter applies on every keystroke, so the list moves
                 // under you as you type -- which is what made fzf feel
@@ -2210,8 +2333,13 @@ fn event_loop(
                     }
                     // `esc` clears an active filter first, lets a three-pane
                     // screen close its right drawer, and otherwise pops.
+                    //
+                    // The filter of the column with the keys goes first, and the
+                    // sidebar's from anywhere before the screen does.
                     Action::Cancel => {
-                        if !frame.filter.is_empty() {
+                        if in_side && !frame.side_filter.is_empty() {
+                            frame.unfilter_sidebar(side_cur);
+                        } else if !frame.filter.is_empty() {
                             frame.filter.clear();
                             // The cursor stays on the ROW it was on: with
                             // nothing hidden, that row's index is its position.
@@ -2221,9 +2349,15 @@ fn event_loop(
                         } else if three_pane {
                             let flow = frame.screen.on_pane(Action::Cancel, cur.unwrap_or(0));
                             outcome = apply(flow, frame, &mut rows, term, &mut out)?;
-                            if matches!(outcome, Outcome::Nothing) && depth > 1 {
-                                outcome = Outcome::Pop;
+                            if matches!(outcome, Outcome::Nothing) {
+                                if !frame.side_filter.is_empty() {
+                                    frame.unfilter_sidebar(side_cur);
+                                } else if depth > 1 {
+                                    outcome = Outcome::Pop;
+                                }
                             }
+                        } else if !frame.side_filter.is_empty() {
+                            frame.unfilter_sidebar(side_cur);
                         } else if depth > 1 {
                             outcome = Outcome::Pop;
                         }
@@ -2245,7 +2379,7 @@ fn event_loop(
                         Focus::Header(column) => frame.focus = Focus::under(column),
                         Focus::Sidebar => {
                             frame.side_sel = seek(&side, &svis, frame.side_sel, 1);
-                            frame.side_row_id = side.get(frame.side_sel).and_then(|r| r.id);
+                            frame.side_row_id = id_at(&side, &svis, frame.side_sel);
                         }
                         // Every motion lands on a SELECTABLE row. Spacers exist
                         // to group things visually; a cursor that can rest in
@@ -2293,7 +2427,7 @@ fn event_loop(
                             let next = seek(&side, &svis, frame.side_sel, -1);
                             if next != frame.side_sel {
                                 frame.side_sel = next;
-                                frame.side_row_id = side.get(frame.side_sel).and_then(|r| r.id);
+                                frame.side_row_id = id_at(&side, &svis, frame.side_sel);
                             } else if let Some(stop) = first_stop(&reach, Column::Sidebar) {
                                 frame.stop = stop;
                                 frame.focus = Focus::Header(Column::Sidebar);
@@ -2356,7 +2490,7 @@ fn event_loop(
                             Focus::Header(_) | Focus::Dock(..) => {}
                             Focus::Sidebar => {
                                 frame.side_sel = jump(&side, &svis, frame.side_sel, action, half);
-                                frame.side_row_id = side.get(frame.side_sel).and_then(|r| r.id);
+                                frame.side_row_id = id_at(&side, &svis, frame.side_sel);
                             }
                             Focus::Pane if canvas_at.is_some() => scroll_canvas(frame, action),
                             Focus::Pane => {
@@ -2387,6 +2521,17 @@ fn event_loop(
                                 frame.topped = action == Action::Top;
                             }
                         }
+                    }
+                    // `/` in a sidebar that lists what there is to open narrows
+                    // that, and from its header too.
+                    Action::Find if in_side => {
+                        let what = Asking::Sidebar {
+                            was: side_cur.unwrap_or(0),
+                            id: frame.side_row_id,
+                            kept: !frame.side_filter.is_empty(),
+                        };
+                        frame.edit = Some(Edit::new(what, frame.side_filter.clone()));
+                        frame.focus = Focus::Sidebar;
                     }
                     // `/` narrows the list. Framework-owned, so it works on
                     // every screen including the ones written before it
@@ -2446,7 +2591,7 @@ fn event_loop(
                         outcome = apply(flow, frame, &mut rows, term, &mut out)?;
                         if matches!(outcome, Outcome::Nothing) && other != Action::Activate {
                             let flow = match column {
-                                Column::Sidebar => frame.screen.on_sidebar(other, frame.side_sel),
+                                Column::Sidebar => on_side(frame, other, side_cur),
                                 Column::List => on_row(frame, other, cur),
                                 Column::Pane => frame.screen.on_pane(other, cur.unwrap_or(0)),
                             };
@@ -2489,7 +2634,7 @@ fn event_loop(
                     // In the sidebar, `h` is the screen's -- to collapse a
                     // dropdown. There is nothing further left to go to.
                     Action::Close if frame.focus == Focus::Sidebar => {
-                        let flow = frame.screen.on_sidebar(Action::Close, frame.side_sel);
+                        let flow = on_side(frame, Action::Close, side_cur);
                         outcome = apply(flow, frame, &mut rows, term, &mut out)?;
                     }
                     // On a sidebar screen the main list's left edge IS the
@@ -2503,7 +2648,7 @@ fn event_loop(
                         }
                     }
                     Action::Open if sided && frame.focus == Focus::Sidebar => {
-                        let flow = frame.screen.on_sidebar(Action::Open, frame.side_sel);
+                        let flow = on_side(frame, Action::Open, side_cur);
                         outcome = apply(flow, frame, &mut rows, term, &mut out)?;
                         if matches!(outcome, Outcome::Nothing) {
                             frame.focus = Focus::List;
@@ -2512,7 +2657,7 @@ fn event_loop(
                     // Everything else a sidebar row might do -- enter to
                     // pick, a letter key -- is the screen's other handler.
                     other if frame.focus == Focus::Sidebar => {
-                        let flow = frame.screen.on_sidebar(other, frame.side_sel);
+                        let flow = on_side(frame, other, side_cur);
                         outcome = apply(flow, frame, &mut rows, term, &mut out)?;
                     }
                     // In the strip, left and right ARE the tabs.
@@ -2693,6 +2838,16 @@ fn vis_clamp_after_modal(frame: &mut Frame, rows: &[Row]) {
     let vis = crate::filter::visible(rows, &frame.filter);
     let at = frame.sel.min(vis.len().saturating_sub(1));
     frame.sel = first_selectable(rows, &vis, at, -1);
+}
+
+/// `on_row`, for the sidebar.
+fn on_side(frame: &mut Frame, action: Action, row: Option<usize>) -> Flow {
+    row.map_or(Flow::Continue, |row| frame.screen.on_sidebar(action, row))
+}
+
+/// The `Row::moves_as` of the row at position `at` of `vis`.
+fn id_at(rows: &[Row], vis: &[usize], at: usize) -> Option<u64> {
+    vis.get(at).and_then(|&i| rows[i].id)
 }
 
 /// Send the screen a key about the row under the cursor -- or send nothing,

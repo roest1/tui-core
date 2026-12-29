@@ -242,6 +242,11 @@ were; trim them here.
   With no filter on, the footer's last line names `/`, on every screen: a key nobody is
   told about is not there. A filter in force is named in the footer when the field is closed. A list
   quietly hiding rows is the worst thing a filter can do.
+  **In the sidebar it is asked for** (`Screen::sidebar_filter`). Most sidebars are a few
+  controls, and `/` there is about the list. One that lists what there is to open is
+  searched itself: `/` narrows the column the cursor is in, each has a filter of its own, and
+  the footer names both. `Frame::side_sel` is then a position in what is left, and the
+  screen gets its own index through `on_side`, as `on_row` does it for the list.
 - **`zh` and `zl` go sideways, in every app** (`Action::ScrollLeft`, `ScrollRight`). They are
   scaled_markdown.nvim's keys for a wide block, so a document has the same ones in the editor
   and in an app. `H` and `L` were not taken: an app has them for itself (github-tui's Actions

@@ -146,6 +146,8 @@ struct Frame {
     /// First pane line drawn, for when the pane has focus and more lines than
     /// fit.
     pane_top: usize,
+    /// The column `Screen::keys_in` was last told of.
+    told: Option<Column>,
     /// Which of `Screen::pane_stops` the brackets are on.
     pane_stop: usize,
     /// The sidebar's own cursor, for `Split::Sidebar`. Separate because the
@@ -215,6 +217,7 @@ impl Frame {
             reticle: Reticle::new(0),
             focus: Focus::List,
             pane_top: 0,
+            told: None,
             pane_stop: 0,
             side_sel: 0,
             side_top: 0,
@@ -854,6 +857,17 @@ fn apply(
             frame.retarget(rows);
             return Ok(Outcome::Replaced);
         }
+        Flow::Focus(column) => {
+            frame.focus = Focus::under(column);
+            frame.filter.clear();
+            *rows = frame.screen.rows();
+            frame.retarget(rows);
+            return Ok(Outcome::Replaced);
+        }
+        Flow::Write(column) => {
+            frame.focus = Focus::Dock(column, At::Typing);
+            *rows = frame.screen.rows();
+        }
     }
     Ok(Outcome::Applied)
 }
@@ -1028,6 +1042,12 @@ fn event_loop(
         // nothing.
         frame.reticle.aim(frame.sel);
         frame.side_reticle.aim(frame.side_sel);
+        let within = frame.focus.column();
+        if within != frame.told {
+            frame.told = within;
+            frame.screen.keys_in(within);
+            rows = frame.screen.rows();
+        }
         // A block has a bar and no brackets, and brackets that are not drawn
         // must not keep the loop awake on their way to it.
         if blocked(&rows, &vis, frame.sel) {
@@ -1557,11 +1577,13 @@ fn event_loop(
         let door = || {
             let row_door = |s: Seat, line: usize| {
                 let y = s.inner.y + u16::try_from(line).unwrap_or(0).min(s.inner.h);
+                let end = frame.screen.menu_at_end();
                 Door {
-                    x: s.inner.x + MARGIN,
+                    x: s.inner.x + if end { s.inner.w } else { MARGIN },
                     under: y + 1,
                     over: y,
                     lap: None,
+                    end,
                 }
             };
             Some(match frame.focus {
@@ -1573,6 +1595,7 @@ fn event_loop(
                         under: geo.header_h,
                         over: geo.head?,
                         lap: None,
+                        end: false,
                     }
                 }
                 // Over the whole box: what is being written stays in view.
@@ -1588,6 +1611,7 @@ fn event_loop(
                         under: berth.y + berth.height(),
                         over: berth.y,
                         lap: None,
+                        end: false,
                     }
                 }
                 Focus::Sidebar => {
@@ -1602,16 +1626,23 @@ fn event_loop(
                         let door = row_door(list_seat?, line.saturating_sub(frame.top));
                         Door {
                             x: list_seat?.inner.x + x,
+                            end: false,
                             ..door
                         }
                     }
                 },
-                Focus::Pane => row_door(pane_seat?, 0),
+                // Beside the line the cursor is on, where the pane has such.
+                Focus::Pane => {
+                    let stop = frame.screen.pane_stops().get(frame.pane_stop).copied();
+                    let line = stop.map_or(0, |line| line.saturating_sub(frame.pane_top));
+                    row_door(pane_seat?, line)
+                }
                 Focus::Tabs => Door {
                     x: MARGIN,
                     under: geo.header_h,
                     over: 0,
                     lap: None,
+                    end: false,
                 },
             })
         };
@@ -2287,12 +2318,9 @@ fn event_loop(
                     Action::Key('y') if bar.key().is_some() => {
                         buf.extend(bar.copy().unwrap_or_default().bytes());
                     }
-                    // `-` goes up one screen (like oil.nvim); no-op at root.
-                    Action::Back => {
-                        if depth > 1 {
-                            outcome = Outcome::Pop;
-                        }
-                    }
+                    // `-` goes up one screen (like oil.nvim). The root has none
+                    // to go up to, so there it is a key like any other.
+                    Action::Back if depth > 1 => outcome = Outcome::Pop,
                     // ── In a dock the keys that move are the caret's, or go
                     // along its toolbar, and the edges of the text are its
                     // doors: up to the column, across to the one beside it,
@@ -4904,6 +4932,7 @@ mod tests {
             lines: 1,
             tools_row: true,
             ruled: false,
+            shown: 0,
         };
         assert_eq!(above(None, 1, 22), 22);
         assert_eq!(above(Some(&berth), 1, 22), 19);

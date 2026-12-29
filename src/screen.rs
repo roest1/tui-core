@@ -387,6 +387,10 @@ pub struct Dock {
     /// last line of the text lands on the LAST stop, so that is the one for
     /// what is done most.
     pub tools: Header,
+    /// Lines under the text and over the toolbar, which the caret is never on:
+    /// what goes with the text, such as the pictures to be sent with it. Cut to
+    /// the box, and as many of the first as it has rows for.
+    pub shown: Vec<String>,
     /// Fill the box with a tone of the screen's background that is nearer the
     /// foreground: lighter in a dark theme. It then reads as standing over
     /// the messages, where a border alone is an outline drawn on them. Its
@@ -573,6 +577,15 @@ pub enum Flow {
         /// Optional character limit shown as a live counter (`n/max`).
         max_len: Option<usize>,
     },
+    /// Put the keys on the rows or lines of this column, and ask the screen
+    /// where its cursor belongs, as `Retarget` does. A filter on the list ends.
+    ///
+    /// For a screen that changes what its columns are, so that the keys are not
+    /// left in one that is now something else, or gone.
+    Focus(Column),
+    /// Put the keys in this column's box (`Screen::dock`), typing. Where it has
+    /// none they go to the column.
+    Write(Column),
     /// Ask which of a few things is meant, in a menu beside what was pressed:
     /// under a header's stop or a row, over a dock's. `Screen::chosen` is told.
     ///
@@ -953,6 +966,21 @@ pub trait Screen {
     /// picture that has to be fetched can be fetched when it is first asked for.
     fn tile(&self, _item: usize) -> String {
         String::new()
+    }
+
+    /// The column the keys are now in, or above, or in the box of. None on the
+    /// tab strip. Told when it changes, before anything is drawn there, and the
+    /// rows are asked for again after it.
+    ///
+    /// For what is shown only where the keys are, such as a `dock`. Default:
+    /// nothing.
+    fn keys_in(&mut self, _column: Option<Column>) {}
+
+    /// Whether a `Flow::Menu` opened from a row or a line of the pane ends at the
+    /// right edge of its column, for what it was opened from being there.
+    /// Default: false, and it begins where the row's text does.
+    fn menu_at_end(&self) -> bool {
+        false
     }
 
     /// Which row to open on. Default: the first.

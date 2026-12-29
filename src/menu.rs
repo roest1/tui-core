@@ -143,8 +143,12 @@ impl Menu {
             let h = tall.min(over);
             (over - h, h)
         };
-        // Its text starts where that of what it was opened from does.
-        let x = door.x.saturating_sub(PAD + 1);
+        // Its text starts where that of what it was opened from does, or it
+        // ends where that does.
+        let x = match door.end {
+            true => door.x.saturating_sub(w),
+            false => door.x.saturating_sub(PAD + 1),
+        };
         // One wider than the box it ends in has no line of the box to cross.
         let lap = door
             .lap
@@ -207,6 +211,9 @@ pub(crate) struct Door {
     pub over: u16,
     /// The box it is in, when a menu over it ends inside that box.
     pub lap: Option<Lap>,
+    /// `x` is instead the first cell past the menu, which is opened from what
+    /// is at the right of its column.
+    pub end: bool,
 }
 
 /// The top border of a raised box, where a menu may cross it.
@@ -270,6 +277,7 @@ mod tests {
             under: 2,
             over: 0,
             lap: None,
+            end: false,
         };
         // "Initech" is 7 cells, with 3 on each side and the two edges.
         let at = m.place(header, 80, 23).unwrap();
@@ -283,6 +291,7 @@ mod tests {
             under: 22,
             over: 18,
             lap: None,
+            end: false,
         };
         let at = m.place(tool, 80, 23).unwrap();
         assert_eq!((at.y, at.h), (13, 5));
@@ -290,6 +299,22 @@ mod tests {
         assert_eq!(m.place(header, 80, 6).unwrap().h, 4);
         assert!(m.place(header, 80, 4).is_none());
         assert!(m.place(header, 8, 23).is_none());
+    }
+
+    #[test]
+    fn a_menu_from_the_right_of_a_column_ends_where_it_does() {
+        let m = menu(&["Acme", "Globex", "Initech"], 0);
+        let door = Door {
+            x: 60,
+            under: 2,
+            over: 1,
+            lap: None,
+            end: true,
+        };
+        let at = m.place(door, 80, 23).unwrap();
+        assert_eq!((at.x, at.w), (45, 15));
+        // In a column narrower than it is, it starts at the window's edge.
+        assert_eq!(m.place(Door { x: 9, ..door }, 80, 23).unwrap().x, 0);
     }
 
     /// Between the corners of the box, by its door, and over its line.
@@ -306,6 +331,7 @@ mod tests {
             under: 23,
             over,
             lap: Some(lap),
+            end: false,
         };
         let at = |x, over| m.place(door(x, over), 80, 23).unwrap();
         let first = at(30, 18);
@@ -317,6 +343,7 @@ mod tests {
         assert_eq!((at(12, 18).x, at(59, 18).x), (12, 45));
         let narrow = Door {
             lap: Some(Lap { right: 20, ..lap }),
+            end: false,
             ..door(12, 18)
         };
         assert_eq!(m.place(narrow, 80, 23).unwrap().laps, None);

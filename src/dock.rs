@@ -165,6 +165,7 @@ impl Docked {
             under: floor,
             over: berth.y + 1 + down,
             lap: pictured.then(|| berth.lap()),
+            end: false,
         })
     }
 
@@ -344,6 +345,11 @@ impl Docked {
             let pad = " ".repeat(content.saturating_sub(cells));
             bodies.push(edge.row(format!("{OFF} {text}{pad} ")));
         }
+        for line in dock.shown.iter().take(berth.shown.into()) {
+            let text = truncate(&clean(line), content);
+            let pad = " ".repeat(content.saturating_sub(width(&text)));
+            bodies.push(edge.row(format!("{OFF} {text}{OFF}{pad} ")));
+        }
         let on = (look.at == Some(At::Tools)).then_some(self.stop);
         let first = berth.x + INSET + 1;
         if berth.ruled {
@@ -447,13 +453,15 @@ pub(crate) struct Berth {
     pub tools_row: bool,
     /// Whether there is a line between the text and the toolbar.
     pub ruled: bool,
+    /// The rows of `Dock::shown`.
+    pub shown: u16,
 }
 
 impl Berth {
     /// The rows it takes: the text, the two borders, the toolbar's row and the
     /// line over it.
     pub fn height(&self) -> u16 {
-        self.lines + 2 + u16::from(self.tools_row) + u16::from(self.ruled)
+        self.lines + self.shown + 2 + u16::from(self.tools_row) + u16::from(self.ruled)
     }
 
     /// Where a menu can cross its top border: between the corners, which are
@@ -499,6 +507,7 @@ pub(crate) fn berth(
         lines: 0,
         tools_row,
         ruled: tools_row && have >= RULED_FROM,
+        shown: 0,
     };
     let room = have.checked_sub(berth.height() + 1).filter(|&r| r > 0)?;
     // Before anything is measured, and here because only here is it known how
@@ -507,6 +516,9 @@ pub(crate) fn berth(
     let text = docked.text.wrap_lines(berth.wrap()).len();
     let most = usize::from(dock.max_lines.max(1).min(room));
     berth.lines = text.clamp(1, most) as u16;
+    // What is written comes first where there is not room for both.
+    let left = usize::from(room.saturating_sub(berth.lines));
+    berth.shown = dock.shown.len().min(left) as u16;
     berth.y = floor.saturating_sub(berth.height());
     Some(berth)
 }
@@ -1241,5 +1253,23 @@ mod tests {
         d.walked(At::Text, Action::Top, 23, &[]);
         let rows = drawn(&mut d, &dock, Some(At::Text));
         assert!(rows[1].contains("one") && rows[2].contains("two"));
+    }
+
+    #[test]
+    fn lines_shown_with_the_text_are_under_it_and_give_way_to_it() {
+        let dock = Dock {
+            shown: vec!["one".into(), "two".into()],
+            ..dock("hello", 4)
+        };
+        let mut docked = held(&dock);
+        let berth = berth(&dock, &mut docked, (0, 40), 30, 20).unwrap();
+        assert_eq!((berth.lines, berth.shown), (1, 2));
+        // A column with a row for the text and one more has the first of them.
+        let short = berth_of(&dock, 6);
+        assert_eq!((short.lines, short.shown), (1, 1));
+    }
+
+    fn berth_of(dock: &Dock, have: u16) -> Berth {
+        berth(dock, &mut held(dock), (0, 40), 30, have).unwrap()
     }
 }

@@ -159,6 +159,9 @@ impl Keymap {
                 (KeyCode::Char('s'), true) => Some(Action::Save),
                 (KeyCode::Left, true) => Some(Action::WordLeft),
                 (KeyCode::Right, true) => Some(Action::WordRight),
+                // One no field has a use for, such as `ctrl-v`, which a terminal
+                // hands on. A dock tells its screen; anything else drops it.
+                (KeyCode::Char(c), true) => Some(Action::Ctrl(c.to_ascii_lowercase())),
                 (KeyCode::Left, false) => Some(Action::Left),
                 (KeyCode::Right, false) => Some(Action::Right),
                 // A chord is not text: `alt-e` typed an `e`, and whoever has
@@ -279,6 +282,16 @@ mod tests {
         let chord = KeyEvent::new(KeyCode::Char('E'), KeyModifiers::ALT);
         assert_eq!(k.resolve(chord), Some(Action::Alt('e')));
         assert_eq!(k.resolve(key('e')), Some(Action::Type('e')));
+    }
+
+    /// A field has its own use for some, and `ctrl-v` is not the letter.
+    #[test]
+    fn a_control_chord_no_field_has_is_told_and_not_typed() {
+        let mut k = Keymap::default();
+        k.typing(true);
+        assert_eq!(k.resolve(ctrl('v')), Some(Action::Ctrl('v')));
+        assert_eq!(k.resolve(ctrl('u')), Some(Action::Clear));
+        assert_eq!(k.resolve(ctrl('c')), Some(Action::Quit));
     }
 
     #[test]

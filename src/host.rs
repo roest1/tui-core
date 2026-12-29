@@ -47,6 +47,8 @@ pub struct Host {
     marks: Vec<Option<usize>>,
     /// Number of trailing tabs pinned to the far right edge of the tab strip.
     pinned: usize,
+    /// The keys start on the strip (`Screen::opens_on_tabs`).
+    on_strip: bool,
 }
 
 impl Host {
@@ -61,6 +63,7 @@ impl Host {
             active: 0,
             marks,
             pinned: 0,
+            on_strip: false,
         }
     }
 
@@ -84,6 +87,15 @@ impl Host {
         if tab < self.screens.len() {
             self.active = tab;
         }
+        self
+    }
+
+    /// Open with the keys on the strip rather than in the tab's list.
+    ///
+    /// For a level somebody comes to for one of its tabs, and not always the
+    /// same one: the first key is then the tab, with no `k` to get to it.
+    pub fn opening_on_strip(mut self) -> Self {
+        self.on_strip = true;
         self
     }
 
@@ -290,6 +302,11 @@ impl Screen for Host {
 
     fn initial_side_sel(&self) -> Option<usize> {
         self.active().initial_side_sel()
+    }
+
+    /// The one answer that is not the active tab's: the strip is the host's.
+    fn opens_on_tabs(&self) -> bool {
+        self.on_strip
     }
 
     fn command(&self) -> Option<CommandLine> {

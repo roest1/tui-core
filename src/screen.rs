@@ -878,6 +878,14 @@ pub trait Screen {
         Vec::new()
     }
 
+    /// For a stop that is several lines, such as a message: how many, from the
+    /// stop's own down. A bar goes down them in place of the brackets, as down
+    /// a block of rows, in the first cell of each, which is to be left blank.
+    /// Default: `None`.
+    fn pane_bar(&self, _stop: usize) -> Option<usize> {
+        None
+    }
+
     /// The stop the cursor is now on, by its place among `pane_stops`. Told when
     /// a key moves it, before the pane is drawn. Default: nothing.
     fn pane_at(&mut self, _stop: usize) {}

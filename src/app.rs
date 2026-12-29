@@ -1767,19 +1767,50 @@ fn event_loop(
                     && !frame.screen.cursor_drawn())
                 .then(|| frame.screen.pane_stops().get(frame.pane_stop).copied())
                 .flatten();
-                if let Some(line) = on.and_then(|at| pane.lines.get_mut(at)) {
+                // A stop of several lines has a bar, which stays, in grey,
+                // while the keys are in the box under it, as a list's does.
+                let barred = (matches!(frame.focus, Focus::Pane | Focus::Dock(Column::Pane, _))
+                    && canvas_at.is_none())
+                .then(|| {
+                    let long = frame.screen.pane_bar(frame.pane_stop)?;
+                    let at = *frame.screen.pane_stops().get(frame.pane_stop)?;
+                    Some(at..at + long)
+                })
+                .flatten();
+                if let Some(line) = on
+                    .filter(|_| barred.is_none())
+                    .and_then(|at| pane.lines.get_mut(at))
+                {
                     *line = bracketed(line, s.inner.w);
                 }
+                let shown = region.map_or(ph, |r| r.y - s.inner.y);
                 draw_pane(
                     &mut buf,
                     &pane,
                     Rect {
-                        h: region.map_or(ph, |r| r.y - s.inner.y),
+                        h: shown,
                         ..s.inner
                     },
                     frame.pane_top,
                     &surface,
                 )?;
+                let colour = match frame.focus {
+                    Focus::Pane => BAR_KEYS,
+                    _ => BAR,
+                };
+                for line in barred.into_iter().flatten() {
+                    let Some(down) = line
+                        .checked_sub(frame.pane_top)
+                        .filter(|down| *down < usize::from(shown))
+                    else {
+                        continue;
+                    };
+                    queue!(
+                        buf,
+                        cursor::MoveTo(s.inner.x, s.inner.y + down as u16),
+                        style::Print(crate::edge::on(&surface, fg(colour, '\u{2503}')))
+                    )?;
+                }
             }
             canvas_at = region;
             if region.is_some() && keep.is_none() {
@@ -2808,7 +2839,12 @@ fn event_loop(
             if (frame.focus, frame.pane_stop) != (was.0, was_stop) && frame.focus == Focus::Pane {
                 if let Some(&line) = pane_stops.get(frame.pane_stop) {
                     let height = pane_lines.saturating_sub(pane_room);
-                    frame.pane_top = scrolled(frame.pane_top, line, height);
+                    // As much of a stop of several lines as fits, and its
+                    // first line before its last.
+                    let long = frame.screen.pane_bar(frame.pane_stop).unwrap_or(1);
+                    let end = line + long.saturating_sub(1);
+                    let top = scrolled(frame.pane_top, end, height);
+                    frame.pane_top = scrolled(top, line, height);
                 }
             }
             if frame.focus == Focus::Pane && frame.pane_stop != was_stop {

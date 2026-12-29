@@ -363,6 +363,10 @@ impl Screen for Host {
         self.current().keys_in(column);
     }
 
+    fn pane_bar(&self, stop: usize) -> Option<usize> {
+        self.active().pane_bar(stop)
+    }
+
     fn pane_at(&mut self, stop: usize) {
         self.current().pane_at(stop);
     }

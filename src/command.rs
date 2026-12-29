@@ -305,9 +305,8 @@ fn fresh(was: &[String], is: &[String]) -> Vec<bool> {
     let word = was.len() + 1;
     // Whether a flag and its value start at `was[i]` and at `is[j]`.
     let pair = |i: usize, j: usize| {
-        let at = |words: &[String], n: usize| words.get(n..n + 2).map(<[String]>::to_vec);
-        at(was, i).is_some_and(|w| {
-            w[0].starts_with('-') && !w[1].starts_with('-') && at(is, j) == Some(w)
+        was.get(i..i + 2).is_some_and(|w| {
+            w[0].starts_with('-') && !w[1].starts_with('-') && is.get(j..j + 2) == Some(w)
         })
     };
     // best[i][j]: what `was[i..]` and `is[j..]` share is worth.

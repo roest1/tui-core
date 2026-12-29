@@ -363,6 +363,10 @@ impl Screen for Host {
         self.current().keys_in(column);
     }
 
+    fn pane_at(&mut self, stop: usize) {
+        self.current().pane_at(stop);
+    }
+
     fn menu_at_end(&self) -> bool {
         self.active().menu_at_end()
     }

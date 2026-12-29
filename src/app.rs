@@ -2787,6 +2787,10 @@ fn event_loop(
                     frame.pane_top = scrolled(frame.pane_top, line, height);
                 }
             }
+            if frame.focus == Focus::Pane && frame.pane_stop != was_stop {
+                frame.screen.pane_at(frame.pane_stop);
+                rows = frame.screen.rows();
+            }
             if (frame.focus, frame.pane_top, frame.stop) != was || frame.pane_stop != was_stop {
                 pane_dirty = true;
             }

@@ -878,6 +878,10 @@ pub trait Screen {
         Vec::new()
     }
 
+    /// The stop the cursor is now on, by its place among `pane_stops`. Told when
+    /// a key moves it, before the pane is drawn. Default: nothing.
+    fn pane_at(&mut self, _stop: usize) {}
+
     /// A key on one of `pane_stops`, by its place among them. `sel` is the row
     /// the pane is about. `Flow::Continue` hands the key to `on_pane`.
     fn on_pane_stop(&mut self, _sel: usize, _stop: usize, _action: Action) -> Flow {

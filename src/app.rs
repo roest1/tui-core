@@ -3237,6 +3237,9 @@ fn lit(text: &str) -> String {
     format!("\x1b[1;38;5;255m{text} \x1b[0m")
 }
 
+/// The foreground of `lit` text, to go back to after a picture in it.
+const LIT: &str = "\x1b[38;5;255m";
+
 /// The card that fills `outer`: its border in `colour` and its inside on
 /// `fill`, but for the rows of `keep`, which are left as they are. One too
 /// narrow or too short to have an inside is not drawn.
@@ -4699,9 +4702,10 @@ fn draw_pane(
 }
 
 /// A pane's line with the brackets round its text, two cells out as a row's
-/// are, and the text in the colour of the row under a cursor.
+/// are, and the text in the colour of the row under a cursor. A picture on it
+/// keeps its own, which names it.
 fn bracketed(line: &str, width: u16) -> String {
-    let text = crate::width::unstyled(line).into_owned();
+    let text = crate::width::unstyled_but_pictures(line, LIT);
     let label = text.trim();
     let indent = text.chars().take_while(|c| *c == ' ').count();
     let label = truncate(label, width.saturating_sub(indent as u16 + 2));
@@ -4921,6 +4925,16 @@ mod tests {
     use crate::screen::Row;
     use crate::screen::{Column, Split};
     use crate::screen::{Header, HeaderItem};
+
+    #[test]
+    fn a_picture_on_a_stop_keeps_the_color_that_names_it() {
+        let picture = crate::image::placeholder_row(7, 0, 2);
+        let line = format!("  {picture} \x1b[1mAlex\x1b[0m");
+        let drawn = super::bracketed(&line, 40);
+        // The id's color, the two cells, then the lit color for the name.
+        let kept = picture.replace("\x1b[39m", super::LIT);
+        assert!(drawn.contains(&format!("{kept} Alex")), "{drawn:?}");
+    }
 
     #[test]
     fn a_lit_stop_and_the_blank_after_it_are_one_run() {

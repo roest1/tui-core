@@ -375,6 +375,10 @@ impl Screen for Host {
         self.active().menu_at_end()
     }
 
+    fn wide_cursor(&self) -> bool {
+        self.active().wide_cursor()
+    }
+
     fn cursor_drawn(&self) -> bool {
         self.active().cursor_drawn()
     }
@@ -650,6 +654,9 @@ mod tests {
             fn split(&self) -> Split {
                 Split::Full
             }
+            fn wide_cursor(&self) -> bool {
+                true
+            }
             fn folds(&mut self) -> Vec<&mut bool> {
                 vec![&mut self.1]
             }
@@ -776,11 +783,13 @@ mod tests {
         assert!(matches!(in_dock, Flow::Continue));
         assert!(h.dock_edit(Column::List).is_none());
         assert!(h.offers(Column::List, "@").is_none());
+        assert!(!h.wide_cursor());
 
         h.on_action(Action::NextTab, 0);
 
         // The wide tab answers with its own.
         assert!(matches!(h.split(), Split::Full));
+        assert!(h.wide_cursor());
         assert_eq!(h.sidebar().len(), 1, "the sidebar came from the host");
         assert!(h.sidebar_filter());
         h.sidebar_searched(true, None);

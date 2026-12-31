@@ -998,6 +998,14 @@ pub trait Screen {
         None
     }
 
+    /// Whether the brackets round the list's row stand at the two edges of its
+    /// column, in place of closing in on the row's label. For rows with
+    /// something after the label that is part of what `enter` does, which
+    /// brackets round the label alone leave out. Default: false.
+    fn wide_cursor(&self) -> bool {
+        false
+    }
+
     /// Whether the screen draws the cursor itself, on a mark in the row or the
     /// line of the pane: no brackets go round that then. Default: false.
     fn cursor_drawn(&self) -> bool {

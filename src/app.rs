@@ -1841,6 +1841,7 @@ fn event_loop(
                     reticle: (frame.focus == Focus::Sidebar).then_some(&frame.side_reticle),
                     lifts: &[],
                     marks: frame.side_reticle.row(),
+                    wide: false,
                     pictures: !boxed,
                     popup: popup_at,
                     stepping: false,
@@ -1906,6 +1907,7 @@ fn event_loop(
                         at if at == frame.sel => sel,
                         at => at,
                     },
+                    wide: frame.screen.wide_cursor(),
                     pictures: !boxed,
                     popup: popup_at,
                     stepping,
@@ -3641,6 +3643,8 @@ struct View<'a> {
     lifts: &'a [Option<Lift>],
     /// The position the brackets are on.
     marks: usize,
+    /// Whether they stand at the region's edges (`Screen::wide_cursor`).
+    wide: bool,
     /// Whether `j` and `k` go item by item here (`Screen::block_step`). The
     /// bar is then all that marks a block under the cursor: the band would
     /// pick out one row of it, and no key is about one row.
@@ -3685,6 +3689,7 @@ fn draw_rows(
         popup,
         lifts,
         marks,
+        wide,
         stepping,
         surface,
     } = *view;
@@ -3858,10 +3863,17 @@ fn draw_rows(
         let bracketed = marks == top + i && row.selectable && row.block.is_none();
         if let Some(r) = reticle.filter(|_| bracketed) {
             let spread = r.spread();
-            let open = indent.saturating_sub(spread + 1).max(x0);
-            // Held at the last free cell rather than dropped when the spread
-            // would carry it past the edge or onto a badge.
-            let close = (indent + name_cols as u16 + spread).min(left.saturating_sub(kept));
+            // Wide ones have no room to close in from, and only travel. The
+            // last cell is free of a label and of badges alike.
+            let (open, close) = match wide {
+                true => (x0, left.saturating_sub(1)),
+                // Held at the last free cell rather than dropped when the
+                // spread would carry it past the edge or onto a badge.
+                false => (
+                    indent.saturating_sub(spread + 1).max(x0),
+                    (indent + name_cols as u16 + spread).min(left.saturating_sub(kept)),
+                ),
+            };
             if close > indent {
                 queue!(
                     line,
@@ -5146,6 +5158,7 @@ mod tests {
                 popup: None,
                 lifts: &[],
                 marks: 0,
+                wide: false,
                 stepping: false,
                 surface: "",
             };
@@ -5185,6 +5198,7 @@ mod tests {
                 popup: None,
                 lifts: &[],
                 marks: 0,
+                wide: false,
                 stepping: false,
                 surface: "",
             };
@@ -5958,6 +5972,7 @@ mod tests {
                 popup: None,
                 lifts: &[],
                 marks: 4,
+                wide: false,
                 stepping,
                 surface: "",
             };

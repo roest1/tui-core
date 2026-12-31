@@ -262,6 +262,10 @@ const CHECKS: &[(&str, Check)] = &[
         a_long_label_still_wears_the_brackets,
     ),
     (
+        "wide_brackets_stand_at_the_edges_of_the_list",
+        wide_brackets_stand_at_the_edges_of_the_list,
+    ),
+    (
         "a_closed_group_leaves_the_cursor_on_a_row",
         a_closed_group_leaves_the_cursor_on_a_row,
     ),
@@ -2284,6 +2288,33 @@ fn a_long_label_still_wears_the_brackets() -> Result<(), String> {
     })
 }
 
+/// A screen that asks (`Screen::wide_cursor`) has its brackets in the first
+/// and last cell of the list's column, on every row the cursor goes to. One
+/// that does not has them by the label.
+fn wide_brackets_stand_at_the_edges_of_the_list() -> Result<(), String> {
+    let at = |t: &Term, row: usize| {
+        let cells = &t.grid.cells[row];
+        let divider = cells.iter().position(|&c| c == '\u{2502}')?;
+        let open = cells[..divider].iter().position(|&c| c == '[')?;
+        let close = cells[..divider].iter().position(|&c| c == ']')?;
+        Some((open, close, divider))
+    };
+    let mut t = Term::open("wide-cursor", 24, 100)?;
+    t.wait("the first row's brackets at the edges", |t| {
+        at(t, 1).is_some_and(|(open, close, divider)| open == 0 && close == divider - 1)
+    })?;
+    t.send("j")?;
+    t.wait("the next row's there too, and none left behind", |t| {
+        at(t, 1).is_none()
+            && at(t, 2).is_some_and(|(open, close, divider)| open == 0 && close == divider - 1)
+    })?;
+
+    let mut t = Term::open("plain", 24, 100)?;
+    t.wait("by the label without it", |t| {
+        at(t, 1).is_some_and(|(open, close, divider)| open > 0 && close < divider - 1)
+    })
+}
+
 /// `h` on a group's child closes the group and answers `Flow::Dirty`. The
 /// cursor kept its position, which was now the blank row under the heading:
 /// no brackets, an empty pane and a dead `enter`.
@@ -3876,6 +3907,10 @@ fn show(which: &str) {
         "long" => Box::new(Plain::named(
             "a-label-that-is-much-longer-than-the-left-column-can-possibly-hold",
         )),
+        "wide-cursor" => Box::new(Plain {
+            wide: true,
+            ..Plain::named("plain")
+        }),
         _ => Box::new(Plain::named("plain")),
     };
     let settings = tui_core::app::Settings {
@@ -4849,6 +4884,8 @@ struct Plain {
     name: String,
     asked: u8,
     answers: Vec<String>,
+    /// Asks for `Screen::wide_cursor`.
+    wide: bool,
 }
 
 impl Plain {
@@ -4857,11 +4894,15 @@ impl Plain {
             name: name.into(),
             asked: 0,
             answers: Vec::new(),
+            wide: false,
         }
     }
 }
 
 impl Screen for Plain {
+    fn wide_cursor(&self) -> bool {
+        self.wide
+    }
     fn title(&self) -> String {
         self.name.clone()
     }

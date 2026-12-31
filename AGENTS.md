@@ -631,8 +631,8 @@ were; trim them here.
 - **The active tab is always on the strip.** Cut from the right, a narrow window showed no
   tab as picked; now the ones before it go.
 - **`Screen::split()` picks the layout, per screen.** `ListPane` (the default),
-  `Full`, or `Sidebar`. The shapes genuinely differ: a workflow run is a short list with a
-  long story beside it, where a branch list is a TABLE — seven facts per row
+  `Full`, `Sidebar`, or `SidebarListPane`. The shapes genuinely differ: a workflow run is
+  a short list with a long story beside it, where a branch list is a TABLE — seven facts per row
   and nothing a pane could add. A `Full` screen is never asked for a pane at
   all, so it need not implement one usefully.
 
@@ -656,10 +656,8 @@ were; trim them here.
   → PRs a pop and a push through a hub that exists only to be passed through.
 
   **A one-tab strip is a title that cost a row**, so a level gets a `Host` only
-  once it has two real screens. The user level has four and an org has three;
-  the REPO level has one ported of six designed, so enter on a repo still
-  pushes `Actions` directly. It becomes a `Host` in the commit that adds the
-  second repo screen, and nothing else changes.
+  once it has two real screens. Until then `enter` pushes that one screen, and
+  nothing else changes when the second arrives.
 - **`Host` remembers each tab's cursor, and `Flow::Retarget` is how.** A tab
   switch replaces every row, so `app` cannot carry the selection across —
   clamping a 40-row position into a 3-row tab lands somewhere arbitrary.
@@ -699,22 +697,6 @@ were; trim them here.
   pins all three orderings, and the measured result is the point: the Actions
   screen emits **zero bytes** over twenty idle seconds on a repo whose runs have
   all finished.
-- **The pane DOES NOT SCROLL, and a log is the one thing whose end matters.**
-  `draw_pane` cuts whatever does not fit and says nothing, so a four-hundred
-  line body in a forty-row pane loses its own tail — which for a failed run is
-  the summary and, worse, the error. This is easy to forget because every
-  previous log view in this repo could scroll: fzf's preview took the mouse and
-  a pager scrolls by definition, so "print it all" was always available before.
-  It is not here.
-
-  So `render::tail_budget` divides the room among the failed steps and each gets
-  a TAIL, with a marker naming how much it hid and which key pages the rest.
-  What survives a pane too small for everything is the STRUCTURE — the step
-  names and the summary — because those answer "is it green" and "which step",
-  and a tail of four lines answers neither.
-  `render::tests::a_body_never_outgrows_the_pane_it_was_given` asserts the fit
-  at five pane heights; the first draft showed the runner installing chromium
-  and hid the assertion that failed.
 - **Do not add keys to `nav` for one screen.** `Action::Key(char)` is the escape hatch, and
   it exists so the shared table stays shared.
 - **Every `Flow` goes through `app::apply`.** There were four copies of that match, one
@@ -781,7 +763,7 @@ against a terminal that reports a 21px cell and checking the canvas comes back
 at 21.00px per row.
 ## Left-column layout
 
-Five slots, and three of them exist because the first version got it wrong:
+The slots of a row, some of which exist because the first version got it wrong:
 
 - **label** — bold when the row is a `group`, so headers read as headers with
   no glyph needed to say so.

@@ -94,11 +94,10 @@ pub fn run(root: Box<dyn Screen>) -> io::Result<()> {
 /// Start with screens ALREADY pushed, topmost last.
 ///
 /// So a command can open where you are standing without that becoming a mode.
-/// `github` run inside a repo seeds `[root, org, repo]` and shows the repo; `q`
-/// then walks up to the org and the root and quits at it, which is what this
-/// function already did for screens pushed by hand. The alternative -- making
-/// the repo the root when the cwd is one -- leaves the org and the rest of the
-/// account unreachable without leaving the program.
+/// `github` run inside a repo seeds `[account, repo]` and shows the repo; `-`
+/// then goes back to the account, as it does from a screen pushed by hand. The
+/// alternative -- making the repo the root when the cwd is one -- leaves the
+/// rest of the account unreachable without leaving the program.
 ///
 /// Screens below the top are NOT asked for rows or a pane until they are
 /// reached, so a seeded path costs nothing for the levels skipped past. That is
@@ -636,7 +635,7 @@ enum Outcome {
 /// `h`/`l` that is read straight off `Flow::Continue`, which already means
 /// "nothing happened"; no screen had to change to take part.
 ///
-/// `Tab` is bound to nothing: see `nav::Action::NextTab`.
+/// `Tab` is bound to nothing outside a field: see `nav::Action::NextTab`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Focus {
     /// The header strip. `h`/`l` change tab, `j` drops into the body.

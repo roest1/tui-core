@@ -541,7 +541,7 @@ pub enum Flow {
     /// where it was. `github` wants this for drilling into a run's logs; the
     /// font picker wants it for browsing fonts it has not installed.
     Push(Box<dyn Screen>),
-    /// Close this screen and go back. `q` does it for you at any depth below
+    /// Close this screen and go back. `-` does it for you at any depth below
     /// the root, so a screen rarely needs to return this itself.
     Pop,
     /// Ask the user for one line of text, then call `Screen::answered`.

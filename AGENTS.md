@@ -367,7 +367,8 @@ were; trim them here.
   test and once in the pty harness — always the same way: `str::find` returns
   BYTES, `chars().count()` returns CHARACTERS, and neither is what the terminal
   does. If you are asserting alignment, assert `width::width`.
-- **`Tab` is bound to nothing.** It moved the tabs for one commit, and that
+- **`Tab` is bound to nothing outside a field**, where it completes what is typed
+  (`Action::Complete`). It moved the tabs for one commit, and that
   was wrong for the reason the whole directional model exists: a key whose only
   job is reaching a region is a mode by another name. Keeping it as a shortcut
   sounds harmless and is not — it is a second way to express one thing, so it
@@ -649,7 +650,7 @@ were; trim them here.
   one `Screen` per tab and forwards to the active one, so a screen does not
   know it became a tab — `Actions` was written before tabs existed and is a tab
   now, unchanged. `h`/`l` on the strip move along; `Flow::Push` from inside a
-  tab opens over the WHOLE host and `q` returns to the tab you left.
+  tab opens over the WHOLE host and `-` returns to the tab you left.
 
   Six things about one repo are not six levels deep. A stack would make Issues
   → PRs a pop and a push through a hub that exists only to be passed through.

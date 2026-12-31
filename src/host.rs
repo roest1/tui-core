@@ -15,7 +15,7 @@
 //! `h`/`l` move along it.
 //!
 //! The stack is still there and still means what it did: `Flow::Push` from
-//! inside a tab opens a screen over the WHOLE host, and `q` comes back to the
+//! inside a tab opens a screen over the WHOLE host, and `-` comes back to the
 //! tab you left. Depth is for drilling in; tabs are for moving along.
 //!
 //! ## What it has to remember

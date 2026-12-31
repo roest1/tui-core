@@ -291,6 +291,10 @@ const CHECKS: &[(&str, Check)] = &[
         ctrl_c_stops_the_child_and_not_the_tui,
     ),
     (
+        "a_key_typed_too_soon_does_not_close_what_a_child_printed",
+        a_key_typed_too_soon_does_not_close_what_a_child_printed,
+    ),
+    (
         "a_detached_child_starts_where_it_is_told",
         a_detached_child_starts_where_it_is_told,
     ),
@@ -410,6 +414,10 @@ const CHECKS: &[(&str, Check)] = &[
     (
         "a_pty_modal_runs_a_child_and_returns_its_result",
         a_pty_modal_runs_a_child_and_returns_its_result,
+    ),
+    (
+        "a_program_that_waits_in_its_box_costs_nothing",
+        a_program_that_waits_in_its_box_costs_nothing,
     ),
     (
         "a_long_paste_reaches_a_program_that_reads_late",
@@ -1820,6 +1828,34 @@ fn a_pty_modal_runs_a_child_and_returns_its_result() -> Result<(), String> {
     )
 }
 
+/// The loop looks at the program twenty times a second, and each look sent the
+/// box and the list behind it whole: over ssh, a steady stream while someone
+/// thought about the next word of a draft.
+fn a_program_that_waits_in_its_box_costs_nothing() -> Result<(), String> {
+    let mut t = Term::open("three", 28, 120)?;
+    t.wait("the first frame", |t| t.shows("chat-msg"))?;
+    t.send("i")?;
+    t.wait("the program", |t| t.shows("inside-modal"))?;
+    // Past the frames of the box opening and of the brackets coming to rest.
+    t.pump_for(Duration::from_millis(500))?;
+    match t.pump_for(Duration::from_secs(1))? {
+        0 => {}
+        n => return Err(format!("  {n} bytes written while it waited")),
+    }
+    // What it prints, a new size and its end are still drawn.
+    t.send("abc")?;
+    t.wait("what was typed", |t| t.shows("abc"))?;
+    t.resize(24, 100)?;
+    t.grid.clear();
+    t.wait("the box at the new size", |t| {
+        t.shows("inside-modal") && t.shows(":wq save")
+    })?;
+    t.send("\r")?;
+    t.wait("the box gone, and its answer", |t| {
+        !t.shows("inside-modal") && t.footer().contains("draft=abc")
+    })
+}
+
 /// A picture is drawn by cells that name it, so the terminal has to have it
 /// before the first of them, and only needs it once.
 fn a_picture_scrolls_with_the_text_it_is_in() -> Result<(), String> {
@@ -2851,6 +2887,30 @@ fn a_closed_terminal_ends_the_program() -> Result<(), String> {
     Ok(())
 }
 
+/// The terminal keeps what is typed while a child runs. An `enter` in it
+/// answered "enter to go back" before anyone had read what the child printed,
+/// and what came after it was typed into the screen: this `/` opened a filter.
+fn a_key_typed_too_soon_does_not_close_what_a_child_printed() -> Result<(), String> {
+    let mut t = Term::open("plain", 24, 100)?;
+    t.wait("the first frame", |t| t.shows("plain-0"))?;
+    t.send("s")?;
+    t.wait("the child to start", |t| t.wrote(b"started"))?;
+    t.grid.clear();
+    t.send("\r/")?;
+    t.wait("what it printed last", |t| t.wrote(b"go back"))?;
+    t.quiet()?;
+    if t.shows("plain-0") {
+        return Err("  the screen came back before a key was pressed".into());
+    }
+    t.send("\r")?;
+    t.wait("the screen to come back", |t| t.shows("plain-0"))?;
+    t.quiet()?;
+    match t.footer().contains("filter:") {
+        true => Err("  a key typed while the child ran reached the screen".into()),
+        false => Ok(()),
+    }
+}
+
 /// `Flow::DetachIn` runs the child in the directory it names, whatever
 /// directory this process was started in.
 fn a_detached_child_starts_where_it_is_told() -> Result<(), String> {
@@ -3455,6 +3515,16 @@ impl Term {
             }
         }
         Ok(())
+    }
+
+    /// Read for all of `time`, whatever arrives. Returns how many bytes did.
+    fn pump_for(&mut self, time: Duration) -> Result<usize, String> {
+        let start = Instant::now();
+        let mut read = 0;
+        while let Some(left) = time.checked_sub(start.elapsed()) {
+            read += self.pump(left)?;
+        }
+        Ok(read)
     }
 
     fn alive(&mut self) -> bool {
@@ -4887,6 +4957,12 @@ impl Screen for Plain {
                 "sh".into(),
                 "-c".into(),
                 "echo ready; exec sleep 30".into(),
+            ]),
+            // Ends by itself: ctrl-c would empty what the terminal holds.
+            Action::Key('s') => Flow::Detach(vec![
+                "sh".into(),
+                "-c".into(),
+                "echo started; sleep 1; echo ended".into(),
             ]),
             Action::Key('w') => Flow::DetachIn {
                 dir: "/".into(),

@@ -712,6 +712,14 @@ fn detach(
         }
         child.status()
     };
+    // What was typed while the child ran and it did not read. An `enter` in it
+    // would answer the line below before anyone had read what the child
+    // printed, and the rest would reach the screen as keys. Before the line is
+    // printed, so that an answer to it is never lost.
+    //
+    // SAFETY: takes a descriptor and a constant. When stdin is no terminal it
+    // fails and changes nothing.
+    unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) };
     // A beat to read the last line before the alternate screen swallows it.
     let _ = writeln!(out);
     let _ = match &status {
@@ -890,6 +898,9 @@ fn event_loop(
     // THEN unwinds, and a `BufWriter` dropped on the way out would flush its
     // half-drawn frame over the panic message. A `Vec` drops silently.
     let mut buf: Vec<u8> = Vec::new();
+    // The last frame sent while a program has a box. Empty without one, and
+    // after anything that may have changed the terminal behind the loop's back.
+    let mut boxed_frame: Vec<u8> = Vec::new();
     // What is left of a paste, still to be typed into the field it landed in.
     let mut pasted: VecDeque<char> = VecDeque::new();
     let mut keys = Keymap::default();
@@ -2011,8 +2022,20 @@ fn event_loop(
         // that was cleared in one and drawn in the next blinks.
         buf.splice(0..0, *b"\x1b[?2026h");
         buf.extend_from_slice(b"\x1b[?2026l");
-        out.write_all(&buf)?;
-        out.flush()?;
+        // A program in a box is looked at twenty times a second, and a frame
+        // with a box is a whole one, 6 KB in a window of 28 by 120. The same
+        // one twice changes nothing. Only while the box is open: then nothing
+        // but this loop writes to the terminal, where a detached child would
+        // leave a frame that has to be sent again though it is the same.
+        if buf != boxed_frame {
+            out.write_all(&buf)?;
+            out.flush()?;
+        }
+        if frame.pty_modal.is_some() {
+            std::mem::swap(&mut buf, &mut boxed_frame);
+        } else {
+            boxed_frame.clear();
+        }
         buf.clear();
 
         let mut wake: Option<Duration> = None;
@@ -2094,6 +2117,8 @@ fn event_loop(
         if let Some(Event::Resize(nc, nr)) = ev {
             pane_dirty = true;
             canvas_at = None;
+            // A terminal may move or drop cells when its size changes.
+            boxed_frame.clear();
             if let Some(pm) = frame.pty_modal.as_mut() {
                 pm.resize(nc, nr);
             }

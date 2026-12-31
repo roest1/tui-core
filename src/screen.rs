@@ -599,6 +599,17 @@ pub enum Flow {
         /// The item the cursor starts on.
         at: usize,
     },
+    /// Open a `Menu` whose lines are turned on and off without closing it:
+    /// `space` asks `Screen::toggled`, and `enter`, `esc` or `h` close it,
+    /// which `Screen::chosen` is told. `l` closes it too and moves on into the
+    /// pane, so a screen that opens one on `l` leaves the pane in reach. What
+    /// is on or off is the screen's, so each line says it, such as `[x] --now`.
+    Checks {
+        /// One line each, colors kept.
+        items: Vec<String>,
+        /// The line the cursor starts on.
+        at: usize,
+    },
     /// Ask which of many small things is meant, in a window over the middle of
     /// the screen with the things side by side. `Screen::chosen` is told, and
     /// `Screen::tile` says what each looks like.
@@ -971,6 +982,13 @@ pub trait Screen {
     /// menu was of.
     fn chosen(&mut self, _item: Option<usize>) -> Flow {
         Flow::Continue
+    }
+
+    /// `space` on line `item` of an open `Flow::Checks`, counted from 0: the
+    /// lines as they are now. The rows are asked for again after it, so they
+    /// can show what is on. `None`, the default, leaves the menu as it was.
+    fn toggled(&mut self, _item: usize) -> Option<Vec<String>> {
+        None
     }
 
     /// What item `item` of the open `Flow::Grid` looks like, in at most two

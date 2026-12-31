@@ -115,6 +115,10 @@ const CHECKS: &[(&str, Check)] = &[
     ),
     ("a_menu_has_every_key", a_menu_has_every_key),
     (
+        "a_menu_of_checks_stays_open_on_space",
+        a_menu_of_checks_stays_open_on_space,
+    ),
+    (
         "a_grid_is_filtered_walked_and_picked_from",
         a_grid_is_filtered_walked_and_picked_from,
     ),
@@ -741,6 +745,26 @@ fn a_menu_has_every_key() -> Result<(), String> {
     t.send("k")?;
     t.wait("k from the first item closes it", |t| {
         t.line(0).contains("chose None") && t.shows("side-one")
+    })
+}
+
+fn a_menu_of_checks_stays_open_on_space() -> Result<(), String> {
+    let mut t = Term::open("headed-menu", 28, 140)?;
+    t.wait("the headers", |t| whole(t) && t.line(0).contains("Acme"))?;
+    t.send("c")?;
+    t.wait("the line, off", |t| t.shows("[ [ ] --now ]"))?;
+    if !t.footer().contains("space on or off") {
+        return Err(format!("  the footer is not the menu's\n{}", t.grid));
+    }
+    t.send(" ")?;
+    t.wait("on, still open, and the screen behind says so", |t| {
+        t.shows("[ [x] --now ]") && t.line(0).contains("ticked true")
+    })?;
+    t.send("h")?;
+    t.wait("h closes it", |t| !t.shows("--now"))?;
+    t.send("cl")?;
+    t.wait("l closes it and goes on into the pane", |t| {
+        !t.shows("--now") && t.footer().contains("back to the list")
     })
 }
 
@@ -5082,6 +5106,8 @@ struct Headed {
     long: bool,
     bare: bool,
     menu: bool,
+    /// The line of the menu of checks, on or off.
+    ticked: bool,
     strip: Option<bool>,
 }
 
@@ -5097,6 +5123,13 @@ impl Headed {
             long: true,
             ..Self::default()
         }
+    }
+}
+
+impl Headed {
+    fn checks(&self) -> Vec<String> {
+        let mark = if self.ticked { "x" } else { " " };
+        vec![format!("[{mark}] --now")]
     }
 }
 
@@ -5197,7 +5230,16 @@ impl Screen for Headed {
             lines: vec!["reply".into()],
         }
     }
+    fn toggled(&mut self, _: usize) -> Option<Vec<String>> {
+        self.ticked = !self.ticked;
+        self.picked = format!("ticked {}", self.ticked);
+        Some(self.checks())
+    }
     fn on_action(&mut self, action: Action, _: usize) -> Flow {
+        if action == Action::Key('c') && self.menu {
+            let items = self.checks();
+            return Flow::Checks { items, at: 0 };
+        }
         if action != Action::Key('x') {
             return Flow::Continue;
         }

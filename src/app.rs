@@ -827,6 +827,19 @@ fn apply(
                 return apply(follow, frame, rows, term, out);
             }
         },
+        Flow::Checks { items, at } => match Menu::new(items, at) {
+            Some(mut menu) => {
+                menu.beside = frame.screen.menu_at_end().is_some()
+                    && matches!(frame.focus, Focus::List | Focus::Sidebar | Focus::Pane);
+                menu.checks = true;
+                frame.popup = Some(Popup::Menu(menu));
+            }
+            // Nothing to pick from is nothing picked.
+            None => {
+                let follow = frame.screen.chosen(None);
+                return apply(follow, frame, rows, term, out);
+            }
+        },
         Flow::Grid { title, names } => match Grid::new(&title, names) {
             Some(grid) => frame.popup = Some(Popup::Grid(grid)),
             None => {
@@ -2167,6 +2180,25 @@ fn event_loop(
                 match popup.pressed(action) {
                     Pressed::Stayed if action == Action::Quit => return Ok(()),
                     Pressed::Stayed => {}
+                    Pressed::Toggled(item) => {
+                        if let Some(lines) = frame.screen.toggled(item) {
+                            if let Popup::Menu(menu) = popup {
+                                menu.relabel(lines);
+                            }
+                            // The rows, the pane and the command behind the
+                            // menu all say what is on.
+                            outcome = apply(Flow::Dirty, frame, &mut rows, term, &mut out)?;
+                            pane_dirty = true;
+                        }
+                    }
+                    Pressed::Onward => {
+                        frame.popup = None;
+                        let flow = frame.screen.chosen(None);
+                        outcome = apply(flow, frame, &mut rows, term, &mut out)?;
+                        if paned && cur.is_some() {
+                            frame.focus = Focus::Pane;
+                        }
+                    }
                     Pressed::Done(item) => {
                         frame.popup = None;
                         let flow = frame.screen.chosen(item);

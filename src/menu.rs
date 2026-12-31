@@ -51,6 +51,11 @@ impl Popup {
     pub fn keys(&self) -> Vec<FooterItem> {
         let key = FooterItem::new;
         match self {
+            Popup::Menu(menu) if menu.checks => vec![
+                key("j/k", "move"),
+                key("space", "on or off"),
+                key("enter", "done"),
+            ],
             Popup::Menu(_) => vec![
                 key("j/k", "move"),
                 key("enter", "pick"),
@@ -76,6 +81,8 @@ pub(crate) struct Menu {
     /// Opened beside a mark that keeps the cursor on it meanwhile, so only
     /// sideways, `esc` and `-` leave: see `Screen::menu_at_end`.
     pub beside: bool,
+    /// Its lines are turned on and off: see `Flow::Checks`.
+    pub checks: bool,
 }
 
 /// What a key did in a popup.
@@ -83,6 +90,10 @@ pub(crate) struct Menu {
 pub(crate) enum Pressed {
     /// The cursor moved, or the key is not one it has.
     Stayed,
+    /// `space` on a line of a menu of checks.
+    Toggled(usize),
+    /// `l` on a menu of checks: closed, and the key goes on to the pane.
+    Onward,
     /// Closed, with the item picked or with none.
     Done(Option<usize>),
 }
@@ -97,11 +108,24 @@ impl Menu {
             items,
             sel,
             beside: false,
+            checks: false,
         })
+    }
+
+    /// Show these lines from now on, with the cursor where it was.
+    pub fn relabel(&mut self, items: Vec<String>) {
+        if items.is_empty() {
+            return;
+        }
+        self.sel = self.sel.min(items.len() - 1);
+        self.items = items.iter().map(|item| clean(item).into_owned()).collect();
     }
 
     pub fn pressed(&mut self, action: Action) -> Pressed {
         match action {
+            Action::Key(' ') if self.checks => return Pressed::Toggled(self.sel),
+            Action::Close if self.checks => return Pressed::Done(None),
+            Action::Open if self.checks && !self.beside => return Pressed::Onward,
             Action::Activate => return Pressed::Done(Some(self.sel)),
             // The edge is the door, as it is for a list: what is above the
             // first item is what the menu was opened from.
@@ -287,6 +311,19 @@ mod tests {
         // Not its own, and not passed on to act on a row under it.
         assert_eq!(m.pressed(Action::Key('d')), Pressed::Stayed);
         assert!(Menu::new(Vec::new(), 0).is_none());
+    }
+
+    #[test]
+    fn space_ticks_a_line_of_checks_and_leaves_it_open() {
+        let mut m = menu(&["[ ] --now", "[ ] --force"], 0);
+        assert_eq!(m.pressed(Action::Key(' ')), Pressed::Stayed, "a plain menu");
+        m.checks = true;
+        m.pressed(Action::Down);
+        assert_eq!(m.pressed(Action::Key(' ')), Pressed::Toggled(1));
+        m.relabel(vec!["[ ] --now".into(), "[x] --force".into()]);
+        assert_eq!(m.at(), 1, "the cursor stays");
+        assert_eq!(m.pressed(Action::Close), Pressed::Done(None));
+        assert_eq!(m.pressed(Action::Open), Pressed::Onward);
     }
 
     #[test]

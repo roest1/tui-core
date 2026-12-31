@@ -897,10 +897,11 @@ pub trait Screen {
         Flow::Continue
     }
 
-    /// What the keys do on the stop the cursor is on, in place of `j/k move`,
-    /// `enter picks` and `h back to the list`. For stops that another key acts
-    /// on, or where `enter` does not pick. Asked every frame. Default: `None`.
-    fn pane_stop_keys(&self) -> Option<Vec<FooterItem>> {
+    /// What the keys do on `stop`, by its place among `pane_stops`, instead of
+    /// `j/k move`, `enter picks` and `h back to the list`. For stops that another
+    /// key acts on, or where `enter` does not pick. Asked every frame. Default:
+    /// `None`.
+    fn pane_stop_keys(&self, _stop: usize) -> Option<Vec<FooterItem>> {
         None
     }
 

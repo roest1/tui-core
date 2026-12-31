@@ -266,6 +266,10 @@ const CHECKS: &[(&str, Check)] = &[
         a_pane_alone_in_the_window_names_the_keys_of_its_stops,
     ),
     (
+        "a_pane_alone_in_the_window_starts_at_its_own_first_stop",
+        a_pane_alone_in_the_window_starts_at_its_own_first_stop,
+    ),
+    (
         "a_menu_from_a_pane_lines_up_with_its_stop_and_moves_nothing",
         a_menu_from_a_pane_lines_up_with_its_stop_and_moves_nothing,
     ),
@@ -2307,6 +2311,39 @@ fn a_pane_alone_in_the_window_names_the_keys_of_its_stops() -> Result<(), String
     })
 }
 
+/// Each row's pane has stops of its own, the first of them below what fits. In
+/// a window with one column none is known when the pane is gone into: at first
+/// there are none, and after that they are the last row's. The brackets, the
+/// footer and the next key are about this row's all the same.
+fn a_pane_alone_in_the_window_starts_at_its_own_first_stop() -> Result<(), String> {
+    let bracketed = |t: &Term, text: &str| {
+        let line = |cells: &Vec<char>| cells.iter().collect::<String>();
+        let on = |l: String| l.contains(text) && l.contains('[');
+        t.grid.cells.iter().map(line).any(on)
+    };
+    let mut t = Term::open("far-stops", 24, 70)?;
+    t.wait("the list alone", |t| t.shows("row 0"))?;
+    t.send("l")?;
+    t.wait("the only stop of the first row, in sight", |t| {
+        bracketed(t, "row 0 line 40") && t.shows("sets 0 of row 0")
+    })?;
+    t.send("h")?;
+    t.wait("the list again", |t| {
+        t.shows("row 1") && !t.shows("line 40")
+    })?;
+    t.send("j")?;
+    // Brackets that still travel would draw the footer again, right by luck.
+    t.quiet()?;
+    t.send("l")?;
+    t.wait("the first stop of the second row, and its keys", |t| {
+        bracketed(t, "row 1 line 30") && t.shows("sets 0 of row 1")
+    })?;
+    t.send("j")?;
+    t.wait("its second stop, which the first row has not", |t| {
+        bracketed(t, "row 1 line 50") && t.shows("sets 1 of row 1")
+    })
+}
+
 /// The items of a menu opened from a pane's stop start in the column the stop's
 /// own text does. The footer has fewer keys to name while it is open, and keeps
 /// its rows all the same, or everything above it would move.
@@ -3961,6 +3998,7 @@ fn show(which: &str) {
         "long" => Box::new(Plain::named(
             "a-label-that-is-much-longer-than-the-left-column-can-possibly-hold",
         )),
+        "far-stops" => Box::new(FarStops::default()),
         "late-stops" => Box::new(Plain {
             late_stops: true,
             ..Plain::named("plain")
@@ -4938,6 +4976,44 @@ impl Screen for Folders {
     }
 }
 
+/// Two rows whose panes are longer than the window, with one stop and with two.
+/// What they are is found while the pane is built.
+#[derive(Default)]
+struct FarStops {
+    built: usize,
+    stops: Vec<usize>,
+}
+
+impl Screen for FarStops {
+    fn title(&self) -> String {
+        "far stops".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        vec![Row::leaf("row 0"), Row::leaf("row 1")]
+    }
+    fn footer(&self) -> String {
+        "enter opens".into()
+    }
+    fn pane(&mut self, sel: usize, _: u16, _: u16) -> Pane {
+        self.built = sel;
+        self.stops = [vec![40], vec![30, 50]][sel].clone();
+        Pane {
+            image: None,
+            lines: (0..60).map(|i| format!("  row {sel} line {i}")).collect(),
+        }
+    }
+    fn pane_stops(&self) -> Vec<usize> {
+        self.stops.clone()
+    }
+    fn pane_stop_keys(&self, stop: usize) -> Option<Vec<FooterItem>> {
+        let sets = format!("sets {stop} of row {}", self.built);
+        Some(vec![FooterItem::new("space", sets)])
+    }
+    fn on_action(&mut self, _: Action, _: usize) -> Flow {
+        Flow::Continue
+    }
+}
+
 /// A pane with one stop, which `space` opens a menu from, and keys and a
 /// command that take the footer to two rows.
 struct StopMenu;
@@ -4964,7 +5040,7 @@ impl Screen for StopMenu {
     fn pane_stops(&self) -> Vec<usize> {
         vec![1]
     }
-    fn pane_stop_keys(&self) -> Option<Vec<FooterItem>> {
+    fn pane_stop_keys(&self, _: usize) -> Option<Vec<FooterItem>> {
         Some(vec![
             FooterItem::new("space", "opens the menu"),
             FooterItem::new("enter/h", "back to the list"),

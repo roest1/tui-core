@@ -359,8 +359,8 @@ impl Screen for Host {
         self.active().pane_stops()
     }
 
-    fn pane_stop_keys(&self) -> Option<Vec<FooterItem>> {
-        self.active().pane_stop_keys()
+    fn pane_stop_keys(&self, stop: usize) -> Option<Vec<FooterItem>> {
+        self.active().pane_stop_keys(stop)
     }
 
     fn keys_in(&mut self, column: Option<Column>) {
@@ -661,8 +661,8 @@ mod tests {
             fn wide_cursor(&self) -> bool {
                 true
             }
-            fn pane_stop_keys(&self) -> Option<Vec<FooterItem>> {
-                Some(vec![FooterItem::new("space", "sets it")])
+            fn pane_stop_keys(&self, stop: usize) -> Option<Vec<FooterItem>> {
+                Some(vec![FooterItem::new("space", format!("sets {stop}"))])
             }
             fn folds(&mut self) -> Vec<&mut bool> {
                 vec![&mut self.1]
@@ -791,14 +791,17 @@ mod tests {
         assert!(h.dock_edit(Column::List).is_none());
         assert!(h.offers(Column::List, "@").is_none());
         assert!(!h.wide_cursor());
-        assert!(h.pane_stop_keys().is_none());
+        assert!(h.pane_stop_keys(0).is_none());
 
         h.on_action(Action::NextTab, 0);
 
         // The wide tab answers with its own.
         assert!(matches!(h.split(), Split::Full));
         assert!(h.wide_cursor());
-        assert!(h.pane_stop_keys().is_some());
+        assert_eq!(
+            h.pane_stop_keys(3),
+            Some(vec![FooterItem::new("space", "sets 3")])
+        );
         assert_eq!(h.sidebar().len(), 1, "the sidebar came from the host");
         assert!(h.sidebar_filter());
         h.sidebar_searched(true, None);

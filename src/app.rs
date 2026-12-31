@@ -712,6 +712,14 @@ fn detach(
         }
         child.status()
     };
+    // What was typed while the child ran and it did not read. An `enter` in it
+    // would answer the line below before anyone had read what the child
+    // printed, and the rest would reach the screen as keys. Before the line is
+    // printed, so that an answer to it is never lost.
+    //
+    // SAFETY: takes a descriptor and a constant. When stdin is no terminal it
+    // fails and changes nothing.
+    unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) };
     // A beat to read the last line before the alternate screen swallows it.
     let _ = writeln!(out);
     let _ = match &status {

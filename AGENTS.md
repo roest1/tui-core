@@ -765,6 +765,8 @@ were; trim them here.
 - **A detached child owns ctrl-c.** `detach` holds a do-nothing SIGINT handler while the
   child runs, or stopping the child kills the TUI with it. A handler, not `SIG_IGN`,
   which the child would inherit.
+- **"enter to go back" is answered by a key pressed after it is shown.** What was typed
+  while the child ran is dropped, or an `enter` in it closes the output unread.
 
 ## Sharpness, and where it comes from
 

@@ -584,9 +584,10 @@ were; trim them here.
   default body is a method `Host` has to forward.** The default is exactly what
   makes these quiet — a host answering for it compiles and runs. The required
   methods are safe, because a host missing one would not build.
-  `host::tests::everything_comes_from_the_active_tab` covers the whole set
-  rather than the method that broke, and adding a defaulted method to `Screen`
-  means adding a line to it in the same change.
+  `host::tests::everything_comes_from_the_active_tab` is for the whole set
+  rather than the method that broke, but it knows only the methods it has a line
+  for: a forward it does not name can be lost with every test passing. So adding a
+  defaulted method to `Screen` means adding a line to it in the same change.
 
   The third one took a while to see because `Menu` had been the only thing that
   asked, and a `Menu` is PUSHED rather than hosted — so `Flow::Ask` worked

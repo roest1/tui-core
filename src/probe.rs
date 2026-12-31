@@ -2,12 +2,12 @@
 //!
 //! ─── Why ask rather than read the config ─────────────────────────────────
 //!
-//! The colours live in `wezterm/wezterm.lua` and the prompt's in
-//! `ps1/ps1.bash`, and both are Lua and shell respectively — parsing either
-//! from here would be a second implementation of somebody else's format, wrong
-//! the first time either file is rearranged. The terminal already resolved all
-//! of it. OSC 10/11/4 ask it what it resolved TO, so a theme change is picked
-//! up with no code aware that a theme exists.
+//! The colours live in the terminal's own config, which is a program in Lua for
+//! one terminal and something else for the next — parsing any of them from here
+//! would be a second implementation of somebody else's format, wrong the first
+//! time the file is rearranged. The terminal already resolved all of it. OSC
+//! 10/11/4 ask it what it resolved TO, so a theme change is picked up with no
+//! code aware that a theme exists.
 //!
 //! ─── Why the cell size matters more than it sounds ───────────────────────
 //!
@@ -21,7 +21,7 @@
 //! Every one of these is a question a terminal is free to ignore, and a read
 //! that blocks forever on a terminal that ignored it is a program that never
 //! starts. One deadline covers the whole batch; whatever has not answered by
-//! then keeps its default, which is the value this repo's config sets anyway.
+//! then keeps its default, and `TermInfo` says so (`measured`, `colors`).
 //!
 //! ─── Why the deadline is a whole second ──────────────────────────────────
 //!
@@ -75,8 +75,7 @@ impl Default for TermInfo {
     fn default() -> Self {
         Self {
             cell: (10, 22),
-            // rose-pine moon, which is what wezterm.lua sets. A fallback that
-            // matches the config is a fallback nobody notices.
+            // rose-pine moon's text and base: a guess, which `colors` says it is.
             fg: [0xe0, 0xde, 0xf4],
             bg: [0x23, 0x21, 0x36],
             palette: HashMap::new(),

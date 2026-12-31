@@ -2,7 +2,7 @@
 
 A small terminal UI framework in Rust: a screen stack, vim-style navigation (`hjkl`, `/` to filter), an animated reticle around the selected row, and pictures (kitty's graphics protocol) drawn 1:1 with the terminal's cells.
 
-It powers the `font`, `dots` and `github` TUIs in [roest1/dotfiles](https://github.com/roest1/dotfiles). Each of those is its own binary sharing this crate, not a mode of one program.
+It powers [`theme`](https://github.com/roest1/theme-tui), [`github`](https://github.com/roest1/github-tui), [`services`](https://github.com/roest1/services-tui) and [`tasks`](https://github.com/roest1/tasks-tui). Each of those is its own binary sharing this crate, not a mode of one program.
 
 ## Use it
 
@@ -31,10 +31,10 @@ A screen implements `tui_core::Screen` and runs with `tui_core::app::run(Box::ne
 
 ## Work on it next to a dependent
 
-Clone this repo, then build the dependent against your checkout without editing its files:
+Clone this repo, then build the dependent against your checkout, with its path in place of `/path/to/tui-core`, without editing its files:
 
 ```bash
-cargo build --config "patch.'https://github.com/roest1/tui-core'.tui-core.path='$HOME/github/tui-core'"
+cargo build --config "patch.'https://github.com/roest1/tui-core'.tui-core.path='/path/to/tui-core'"
 ```
 
 That build rewrites the dependent's `Cargo.lock` to the unpinned path, so restore it (`git checkout Cargo.lock`) before committing. A `--locked` build fails on a lock left that way. Never commit a `[patch]` section or a path dependency.

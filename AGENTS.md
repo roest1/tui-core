@@ -1,9 +1,8 @@
 # AGENTS.md — tui-core
 
-The terminal UI framework under `font`, `dots` and `github`
-([roest1/dotfiles](https://github.com/roest1/dotfiles)). Split out of `tui/reticle` on
-2026-11-23 with its history. The entries below moved from dotfiles' `tui/CLAUDE.md` as they
-were; trim them here.
+A terminal UI framework; `README.md` names the apps on it. Split out of `tui/reticle` in
+[roest1/dotfiles](https://github.com/roest1/dotfiles) on 2026-11-23 with its history.
+The entries below moved from dotfiles' `tui/CLAUDE.md` as they were; trim them here.
 
 ## Layout
 

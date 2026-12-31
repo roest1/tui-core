@@ -55,8 +55,8 @@ const FRAME: Duration = Duration::from_millis(16);
 /// The most of a paste a field will take. A field is one line holding one
 /// identifier; this only stops a pasted novel being typed in a letter a frame.
 const PASTE_MAX: usize = 256;
-/// 256-colour indices worth resolving up front: the ones this repo's PS1
-/// actually uses (75 for user@host, 110 for the path), plus the greens and
+/// 256-colour indices worth resolving up front: the ones roest1/PS1 uses for
+/// a prompt (75 for user@host, 110 for the path), plus the greens and
 /// reds a specimen tends to want.
 const PALETTE_WANTED: &[u8] = &[75, 110, 108, 114, 210, 221, 244, 250];
 
@@ -4167,7 +4167,7 @@ fn fg(colour: impl std::fmt::Display, text: impl std::fmt::Display) -> String {
 /// than as anything that looked like scrolling.
 ///
 /// A plain screen with a one-line footer gets exactly the geometry it had
-/// before, which is what keeps `font` and `dots` pixel-identical.
+/// before, so an app that asks for none of this looks as it did.
 struct Layout {
     header_h: u16,
     footer_h: u16,
@@ -5309,8 +5309,8 @@ mod tests {
     }
 
     /// A plain screen with a one-line footer must get the geometry it had
-    /// before any of this was variable -- `font` and `dots` are that screen,
-    /// and the numbers here are the ones the loop used to hard-code.
+    /// before any of this was variable: the numbers here are the ones the loop
+    /// used to hard-code.
     #[test]
     fn a_plain_screen_keeps_the_layout_it_always_had() {
         let g = layout(48, false, 1);

@@ -1,14 +1,8 @@
 //! A terminal UI core: an animated reticle, nvim navigation, a redraw loop.
 //!
-//! Built for the font browser and shaped so `make it` and `github` can follow
-//! it without a rewrite. Each of those stays its OWN binary and its own command
-//! -- `font`, `github`, `make it` -- sharing this crate rather than becoming
-//! modes of one program. The nav contract is the thing worth sharing; the
-//! screens have nothing else in common.
-//!
-//! `lib/tui.sh` on feat/make-console is the reference for the feel, and is
-//! deliberately not deleted by this: it opens on a machine that has no cargo
-//! and no binary, which is the machine `make it` exists for.
+//! Each app on it is its OWN binary and its own command, sharing this crate
+//! rather than becoming modes of one program. The nav contract is the thing
+//! worth sharing; the screens have nothing else in common.
 
 pub mod app;
 pub mod canvas;

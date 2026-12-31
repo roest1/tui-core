@@ -262,6 +262,10 @@ const CHECKS: &[(&str, Check)] = &[
         a_long_label_still_wears_the_brackets,
     ),
     (
+        "a_pane_alone_in_the_window_names_the_keys_of_its_stops",
+        a_pane_alone_in_the_window_names_the_keys_of_its_stops,
+    ),
+    (
         "wide_brackets_stand_at_the_edges_of_the_list",
         wide_brackets_stand_at_the_edges_of_the_list,
     ),
@@ -2288,6 +2292,17 @@ fn a_long_label_still_wears_the_brackets() -> Result<(), String> {
     })
 }
 
+/// A window with one column has not drawn the pane until it is gone into, and
+/// the footer must still name the keys of the stops found there.
+fn a_pane_alone_in_the_window_names_the_keys_of_its_stops() -> Result<(), String> {
+    let mut t = Term::open("late-stops", 24, 70)?;
+    t.wait("the list alone", |t| t.shows("plain-1"))?;
+    t.send("l")?;
+    t.wait("the pane, with the keys of its stops", |t| {
+        t.shows("pane 0 line 1") && t.shows("enter picks")
+    })
+}
+
 /// A screen that asks (`Screen::wide_cursor`) has its brackets in the first
 /// and last cell of the list's column, on every row the cursor goes to. One
 /// that does not has them by the label.
@@ -3907,6 +3922,10 @@ fn show(which: &str) {
         "long" => Box::new(Plain::named(
             "a-label-that-is-much-longer-than-the-left-column-can-possibly-hold",
         )),
+        "late-stops" => Box::new(Plain {
+            late_stops: true,
+            ..Plain::named("plain")
+        }),
         "wide-cursor" => Box::new(Plain {
             wide: true,
             ..Plain::named("plain")
@@ -4886,6 +4905,10 @@ struct Plain {
     answers: Vec<String>,
     /// Asks for `Screen::wide_cursor`.
     wide: bool,
+    /// Has a stop in its pane, known only once the pane has been built: as for a
+    /// screen that finds its stops where its lines wrap.
+    late_stops: bool,
+    built: bool,
 }
 
 impl Plain {
@@ -4895,6 +4918,8 @@ impl Plain {
             asked: 0,
             answers: Vec::new(),
             wide: false,
+            late_stops: false,
+            built: false,
         }
     }
 }
@@ -4914,7 +4939,14 @@ impl Screen for Plain {
     fn footer(&self) -> String {
         format!("answers={}", self.answers.join(","))
     }
+    fn pane_stops(&self) -> Vec<usize> {
+        match self.late_stops && self.built {
+            true => vec![1],
+            false => Vec::new(),
+        }
+    }
     fn pane(&mut self, sel: usize, _: u16, _: u16) -> Pane {
+        self.built = true;
         Pane {
             image: None,
             lines: (0..60).map(|i| format!("pane {sel} line {i}")).collect(),

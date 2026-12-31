@@ -1818,7 +1818,13 @@ fn event_loop(
                     paints = canvas.paint(true);
                 }
             }
-            pane_dirty = false;
+            // The footer was written before this pane was built. In a window
+            // with one column, the pane come into had never been, so whether it
+            // has stops was not known: draw again, at once.
+            pane_dirty = frame.focus == Focus::Pane
+                && canvas_at.is_none()
+                && pane_stops.is_empty() != frame.screen.pane_stops().is_empty();
+            busy |= pane_dirty;
         }
         // The box is drawn over the rows, and what it covered has to be there
         // when it shrinks.

@@ -3839,7 +3839,12 @@ fn draw_rows(
             }
             None => format!("{marker}{}", row.label),
         };
-        let label = truncate(&label, avail);
+        // A blank label is there for its width, to hold a column open: cut to
+        // fit, it showed as an `…` on an empty row.
+        let label = match label.trim().is_empty() {
+            true => String::new(),
+            false => truncate(&label, avail),
+        };
         // Before the row, and even if the row is not sent again.
         out.write_all(&crate::image::before_line(&label))?;
         let label_cols = crate::width::width(&label);

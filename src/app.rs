@@ -904,6 +904,8 @@ fn event_loop(
     first.open(&rows);
     let mut last = Instant::now();
     let mut pane_dirty = true;
+    // The cursor came to a stop in the pane, which is to be in sight.
+    let mut stop_moved = false;
     let mut busy = false;
     let mut pane_lines = 0usize;
     let mut pane_room = 0usize;
@@ -1186,11 +1188,12 @@ fn event_loop(
         }
         // Where the cursor can be in the pane as it was last drawn, which is
         // the pane the next key is about.
-        let pane_stops = match paned && canvas_at.is_none() {
+        let mut pane_stops = match paned && canvas_at.is_none() {
             true => frame.screen.pane_stops(),
             false => Vec::new(),
         };
         frame.pane_stop = frame.pane_stop.min(pane_stops.len().saturating_sub(1));
+        let on_stop = stop_said(frame, &pane_stops);
         // Each region says what ITS keys do. The screen only speaks for the
         // list, because that is the only region whose contents it owns -- and a
         // footer that still advertised `enter runs it` while the keys were
@@ -1251,8 +1254,8 @@ fn event_loop(
                         FooterItem::new("enter", "pick"),
                         FooterItem::new("esc", "close"),
                     ]),
-                    (None, short) if frame.focus == Focus::Pane && !pane_stops.is_empty() => {
-                        Some(stop_keys(short))
+                    (None, short) if on_stop.is_some() => {
+                        Some(on_stop.clone().flatten().unwrap_or(stop_keys(short)))
                     }
                     (None, true) => brief_keys(frame.focus, columns.left(), at),
                     (None, false) => region_keys(frame.focus, columns.left(), at),
@@ -1375,6 +1378,12 @@ fn event_loop(
                 let lines = crate::footer::alone(&lines, &own_keys, cells, settings.footer_keys);
                 (Foot::of(rows_of(&lines), cols), Shown::Items(lines))
             }
+        };
+        // A popup names fewer keys than what it is over, and the screen behind
+        // it would move down into the row that left.
+        let under = match drawn_foot.filter(|_| frame.popup.is_some()) {
+            Some(was) => under.as_tall_as(was),
+            None => under,
         };
         // The box names its own keys on its border, and the ones below it would
         // be typed. Blank but as tall, so nothing behind the box moves.
@@ -1649,7 +1658,14 @@ fn event_loop(
                 Focus::Pane => {
                     let stop = frame.screen.pane_stops().get(frame.pane_stop).copied();
                     let line = stop.map_or(0, |line| line.saturating_sub(frame.pane_top));
-                    row_door(pane_seat?, Column::Pane, line)
+                    let door = row_door(pane_seat?, Column::Pane, line);
+                    match door.end {
+                        Some(_) => door,
+                        None => Door {
+                            x: pane_seat?.inner.x + STOP_TEXT,
+                            ..door
+                        },
+                    }
                 }
                 Focus::Tabs => Door {
                     x: MARGIN,
@@ -1754,6 +1770,28 @@ fn event_loop(
                 matches!(frame.focus, Focus::Dock(Column::Pane, _)) && frame.pane_top >= pane_room;
             // How far the pane can scroll: what it holds, less what fits.
             pane_room = pane_lines.saturating_sub(ph as usize);
+            // The stops of this pane, which the next key is about. The ones the
+            // footer was written from were the last pane's: in a window with one
+            // column that is another row's, or none, as this one had never been
+            // built. Then the footer is written again, at once.
+            pane_stops = match pane_seat.is_some() && region.is_none() {
+                true => frame.screen.pane_stops(),
+                false => Vec::new(),
+            };
+            frame.pane_stop = frame.pane_stop.min(pane_stops.len().saturating_sub(1));
+            let reworded = stop_said(frame, &pane_stops) != on_stop;
+            // Here and not at the key, for the same reason: only now is it known
+            // which line the stop is on, and how many are in sight.
+            if std::mem::take(&mut stop_moved) && frame.focus == Focus::Pane {
+                if let Some(&line) = pane_stops.get(frame.pane_stop) {
+                    // As much of a stop of several lines as fits, and its first
+                    // line before its last.
+                    let long = frame.screen.pane_bar(frame.pane_stop).unwrap_or(1);
+                    let end = line + long.saturating_sub(1);
+                    let top = scrolled(frame.pane_top, end, ph.into());
+                    frame.pane_top = scrolled(top, line, ph.into());
+                }
+            }
             if ended || frame.pane_top > pane_room {
                 frame.pane_top = pane_room;
             }
@@ -1818,7 +1856,8 @@ fn event_loop(
                     paints = canvas.paint(true);
                 }
             }
-            pane_dirty = false;
+            pane_dirty = reworded;
+            busy |= pane_dirty;
         }
         // The box is drawn over the rows, and what it covered has to be there
         // when it shrinks.
@@ -1841,6 +1880,7 @@ fn event_loop(
                     reticle: (frame.focus == Focus::Sidebar).then_some(&frame.side_reticle),
                     lifts: &[],
                     marks: frame.side_reticle.row(),
+                    wide: false,
                     pictures: !boxed,
                     popup: popup_at,
                     stepping: false,
@@ -1906,6 +1946,7 @@ fn event_loop(
                         at if at == frame.sel => sel,
                         at => at,
                     },
+                    wide: frame.screen.wide_cursor(),
                     pictures: !boxed,
                     popup: popup_at,
                     stepping,
@@ -2836,17 +2877,7 @@ fn event_loop(
             if frame.focus == Focus::Pane && was.0 != Focus::Pane {
                 frame.pane_stop = 0;
             }
-            if (frame.focus, frame.pane_stop) != (was.0, was_stop) && frame.focus == Focus::Pane {
-                if let Some(&line) = pane_stops.get(frame.pane_stop) {
-                    let height = pane_lines.saturating_sub(pane_room);
-                    // As much of a stop of several lines as fits, and its
-                    // first line before its last.
-                    let long = frame.screen.pane_bar(frame.pane_stop).unwrap_or(1);
-                    let end = line + long.saturating_sub(1);
-                    let top = scrolled(frame.pane_top, end, height);
-                    frame.pane_top = scrolled(top, line, height);
-                }
-            }
+            stop_moved |= (frame.focus, frame.pane_stop) != (was.0, was_stop);
             if frame.focus == Focus::Pane && frame.pane_stop != was_stop {
                 frame.screen.pane_at(frame.pane_stop);
                 rows = frame.screen.rows();
@@ -3641,6 +3672,8 @@ struct View<'a> {
     lifts: &'a [Option<Lift>],
     /// The position the brackets are on.
     marks: usize,
+    /// Whether they stand at the region's edges (`Screen::wide_cursor`).
+    wide: bool,
     /// Whether `j` and `k` go item by item here (`Screen::block_step`). The
     /// bar is then all that marks a block under the cursor: the band would
     /// pick out one row of it, and no key is about one row.
@@ -3685,6 +3718,7 @@ fn draw_rows(
         popup,
         lifts,
         marks,
+        wide,
         stepping,
         surface,
     } = *view;
@@ -3858,10 +3892,17 @@ fn draw_rows(
         let bracketed = marks == top + i && row.selectable && row.block.is_none();
         if let Some(r) = reticle.filter(|_| bracketed) {
             let spread = r.spread();
-            let open = indent.saturating_sub(spread + 1).max(x0);
-            // Held at the last free cell rather than dropped when the spread
-            // would carry it past the edge or onto a badge.
-            let close = (indent + name_cols as u16 + spread).min(left.saturating_sub(kept));
+            // Wide ones have no room to close in from, and only travel. The
+            // last cell is free of a label and of badges alike.
+            let (open, close) = match wide {
+                true => (x0, left.saturating_sub(1)),
+                // Held at the last free cell rather than dropped when the
+                // spread would carry it past the edge or onto a badge.
+                false => (
+                    indent.saturating_sub(spread + 1).max(x0),
+                    (indent + name_cols as u16 + spread).min(left.saturating_sub(kept)),
+                ),
+            };
             if close > indent {
                 queue!(
                     line,
@@ -3921,6 +3962,9 @@ const BAR: u8 = 240;
 /// does. That was four empty columns on every screen, all the time, for a tenth
 /// of a second of motion; now it starts at the edge.
 const MARGIN: u16 = 3;
+/// Where the text of a pane's stop starts: the bracket and a space before it, as
+/// `Screen::pane_stops` asks of the line.
+const STOP_TEXT: u16 = 2;
 
 /// Where a row's label starts, from the left edge of its region.
 pub(crate) fn indent(row: &Row) -> u16 {
@@ -4402,6 +4446,28 @@ impl Foot {
         }
     }
 
+    /// This one with at least the rows of `was`, in a window as wide.
+    fn as_tall_as(self, was: Foot) -> Self {
+        let more = was.height.saturating_sub(self.height);
+        if was.cols != self.cols || more == 0 {
+            return self;
+        }
+        let height = was.height;
+        match self.down == self.height {
+            // Beside each other, the box is as high as the two.
+            true => Self {
+                height,
+                down: height,
+                ..self
+            },
+            false => Self {
+                height,
+                lines: self.lines + more,
+                ..self
+            },
+        }
+    }
+
     /// The columns the footer has with a box of `size` there: what the box
     /// leaves, less the line between them, or the window where it is above.
     fn room(size: (u16, u16), cols: u16) -> u16 {
@@ -4869,6 +4935,13 @@ fn region_keys(focus: Focus, widens: bool, at: Option<(usize, usize)>) -> Option
     }
 }
 
+/// What the footer says of the stop the cursor is on: `None` for a cursor that
+/// is on none, and `Some(None)` where the screen leaves the words to `stop_keys`.
+fn stop_said(frame: &Frame, stops: &[usize]) -> Option<Option<Vec<FooterItem>>> {
+    (frame.focus == Focus::Pane && !stops.is_empty())
+        .then(|| frame.screen.pane_stop_keys(frame.pane_stop))
+}
+
 /// What the keys do on `Screen::pane_stops`, in the words of `brief_keys` if
 /// `short` and of `region_keys` if not.
 fn stop_keys(short: bool) -> Vec<FooterItem> {
@@ -5146,6 +5219,7 @@ mod tests {
                 popup: None,
                 lifts: &[],
                 marks: 0,
+                wide: false,
                 stepping: false,
                 surface: "",
             };
@@ -5185,6 +5259,7 @@ mod tests {
                 popup: None,
                 lifts: &[],
                 marks: 0,
+                wide: false,
                 stepping: false,
                 surface: "",
             };
@@ -5958,6 +6033,7 @@ mod tests {
                 popup: None,
                 lifts: &[],
                 marks: 4,
+                wide: false,
                 stepping,
                 surface: "",
             };

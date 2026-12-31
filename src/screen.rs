@@ -587,7 +587,8 @@ pub enum Flow {
     /// none they go to the column.
     Write(Column),
     /// Ask which of a few things is meant, in a menu beside what was pressed:
-    /// under a header's stop or a row, over a dock's. `Screen::chosen` is told.
+    /// under a header's stop, a row or a pane's stop, over a dock's.
+    /// `Screen::chosen` is told.
     ///
     /// For a choice that is read at a glance, such as which workspace. A list
     /// long enough to be searched is a screen to `Push`, which has `/`. While
@@ -896,6 +897,14 @@ pub trait Screen {
         Flow::Continue
     }
 
+    /// What the keys do on `stop`, by its place among `pane_stops`, instead of
+    /// `j/k move`, `enter picks` and `h back to the list`. For stops that another
+    /// key acts on, or where `enter` does not pick. Asked every frame. Default:
+    /// `None`.
+    fn pane_stop_keys(&self, _stop: usize) -> Option<Vec<FooterItem>> {
+        None
+    }
+
     /// The line above `column`, in place of the title above all of them.
     ///
     /// Asked for every column on every frame. If any answers, each column has
@@ -996,6 +1005,14 @@ pub trait Screen {
     /// Default: `None`, and it begins where the row's text does.
     fn menu_at_end(&self) -> Option<u16> {
         None
+    }
+
+    /// Whether the brackets round the list's row stand at the two edges of its
+    /// column, in place of closing in on the row's label. For rows with
+    /// something after the label that is part of what `enter` does, which
+    /// brackets round the label alone leave out. Default: false.
+    fn wide_cursor(&self) -> bool {
+        false
     }
 
     /// Whether the screen draws the cursor itself, on a mark in the row or the

@@ -262,6 +262,22 @@ const CHECKS: &[(&str, Check)] = &[
         a_long_label_still_wears_the_brackets,
     ),
     (
+        "a_pane_alone_in_the_window_names_the_keys_of_its_stops",
+        a_pane_alone_in_the_window_names_the_keys_of_its_stops,
+    ),
+    (
+        "a_pane_alone_in_the_window_starts_at_its_own_first_stop",
+        a_pane_alone_in_the_window_starts_at_its_own_first_stop,
+    ),
+    (
+        "a_menu_from_a_pane_lines_up_with_its_stop_and_moves_nothing",
+        a_menu_from_a_pane_lines_up_with_its_stop_and_moves_nothing,
+    ),
+    (
+        "wide_brackets_stand_at_the_edges_of_the_list",
+        wide_brackets_stand_at_the_edges_of_the_list,
+    ),
+    (
         "a_closed_group_leaves_the_cursor_on_a_row",
         a_closed_group_leaves_the_cursor_on_a_row,
     ),
@@ -2284,6 +2300,112 @@ fn a_long_label_still_wears_the_brackets() -> Result<(), String> {
     })
 }
 
+/// A window with one column has not drawn the pane until it is gone into, and
+/// the footer must still name the keys of the stops found there.
+fn a_pane_alone_in_the_window_names_the_keys_of_its_stops() -> Result<(), String> {
+    let mut t = Term::open("late-stops", 24, 70)?;
+    t.wait("the list alone", |t| t.shows("plain-1"))?;
+    t.send("l")?;
+    t.wait("the pane, with the keys of its stops", |t| {
+        t.shows("pane 0 line 1") && t.shows("enter picks")
+    })
+}
+
+/// Each row's pane has stops of its own, the first of them below what fits. In
+/// a window with one column none is known when the pane is gone into: at first
+/// there are none, and after that they are the last row's. The brackets, the
+/// footer and the next key are about this row's all the same.
+fn a_pane_alone_in_the_window_starts_at_its_own_first_stop() -> Result<(), String> {
+    let bracketed = |t: &Term, text: &str| {
+        let line = |cells: &Vec<char>| cells.iter().collect::<String>();
+        let on = |l: String| l.contains(text) && l.contains('[');
+        t.grid.cells.iter().map(line).any(on)
+    };
+    let mut t = Term::open("far-stops", 24, 70)?;
+    t.wait("the list alone", |t| t.shows("row 0"))?;
+    t.send("l")?;
+    t.wait("the only stop of the first row, in sight", |t| {
+        bracketed(t, "row 0 line 40") && t.shows("sets 0 of row 0")
+    })?;
+    t.send("h")?;
+    t.wait("the list again", |t| {
+        t.shows("row 1") && !t.shows("line 40")
+    })?;
+    t.send("j")?;
+    // Brackets that still travel would draw the footer again, right by luck.
+    t.quiet()?;
+    t.send("l")?;
+    t.wait("the first stop of the second row, and its keys", |t| {
+        bracketed(t, "row 1 line 30") && t.shows("sets 0 of row 1")
+    })?;
+    t.send("j")?;
+    t.wait("its second stop, which the first row has not", |t| {
+        bracketed(t, "row 1 line 50") && t.shows("sets 1 of row 1")
+    })
+}
+
+/// The items of a menu opened from a pane's stop start in the column the stop's
+/// own text does. The footer has fewer keys to name while it is open, and keeps
+/// its rows all the same, or everything above it would move.
+fn a_menu_from_a_pane_lines_up_with_its_stop_and_moves_nothing() -> Result<(), String> {
+    let column = |t: &Term, text: &str| {
+        let find = |cells: &Vec<char>| {
+            let line: String = cells.iter().collect();
+            line.find(text).map(|at| line[..at].chars().count())
+        };
+        t.grid.cells.iter().find_map(find)
+    };
+    // The rows the divider is on, which end where the footer begins.
+    let divided = |t: &Term| {
+        let has = |cells: &&Vec<char>| cells[..60].contains(&'\u{2502}');
+        t.grid.cells.iter().filter(has).count()
+    };
+    let mut t = Term::open("stop-menu", 24, 100)?;
+    t.wait("the list", |t| t.shows("one"))?;
+    t.send("l")?;
+    t.wait("the keys the screen names for its stop", |t| {
+        t.shows("space opens the menu") && !t.shows("enter picks")
+    })?;
+    let (stop, rows) = (column(&t, "a stop"), divided(&t));
+    t.send(" ")?;
+    t.wait("the menu, in line with the stop", |t| {
+        t.shows("enter pick") && stop.is_some() && column(t, "first item") == stop
+    })?;
+    let now = divided(&t);
+    // The menu's own edge takes the divider's place beside its four rows.
+    match now + 4 == rows {
+        true => Ok(()),
+        false => Err(format!("{rows} rows were divided, and {now} are")),
+    }
+}
+
+/// A screen that asks (`Screen::wide_cursor`) has its brackets in the first
+/// and last cell of the list's column, on every row the cursor goes to. One
+/// that does not has them by the label.
+fn wide_brackets_stand_at_the_edges_of_the_list() -> Result<(), String> {
+    let at = |t: &Term, row: usize| {
+        let cells = &t.grid.cells[row];
+        let divider = cells.iter().position(|&c| c == '\u{2502}')?;
+        let open = cells[..divider].iter().position(|&c| c == '[')?;
+        let close = cells[..divider].iter().position(|&c| c == ']')?;
+        Some((open, close, divider))
+    };
+    let mut t = Term::open("wide-cursor", 24, 100)?;
+    t.wait("the first row's brackets at the edges", |t| {
+        at(t, 1).is_some_and(|(open, close, divider)| open == 0 && close == divider - 1)
+    })?;
+    t.send("j")?;
+    t.wait("the next row's there too, and none left behind", |t| {
+        at(t, 1).is_none()
+            && at(t, 2).is_some_and(|(open, close, divider)| open == 0 && close == divider - 1)
+    })?;
+
+    let mut t = Term::open("plain", 24, 100)?;
+    t.wait("by the label without it", |t| {
+        at(t, 1).is_some_and(|(open, close, divider)| open > 0 && close < divider - 1)
+    })
+}
+
 /// `h` on a group's child closes the group and answers `Flow::Dirty`. The
 /// cursor kept its position, which was now the blank row under the heading:
 /// no brackets, an empty pane and a dead `enter`.
@@ -3876,6 +3998,16 @@ fn show(which: &str) {
         "long" => Box::new(Plain::named(
             "a-label-that-is-much-longer-than-the-left-column-can-possibly-hold",
         )),
+        "far-stops" => Box::new(FarStops::default()),
+        "late-stops" => Box::new(Plain {
+            late_stops: true,
+            ..Plain::named("plain")
+        }),
+        "stop-menu" => Box::new(StopMenu),
+        "wide-cursor" => Box::new(Plain {
+            wide: true,
+            ..Plain::named("plain")
+        }),
         _ => Box::new(Plain::named("plain")),
     };
     let settings = tui_core::app::Settings {
@@ -4844,11 +4976,101 @@ impl Screen for Folders {
     }
 }
 
+/// Two rows whose panes are longer than the window, with one stop and with two.
+/// What they are is found while the pane is built.
+#[derive(Default)]
+struct FarStops {
+    built: usize,
+    stops: Vec<usize>,
+}
+
+impl Screen for FarStops {
+    fn title(&self) -> String {
+        "far stops".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        vec![Row::leaf("row 0"), Row::leaf("row 1")]
+    }
+    fn footer(&self) -> String {
+        "enter opens".into()
+    }
+    fn pane(&mut self, sel: usize, _: u16, _: u16) -> Pane {
+        self.built = sel;
+        self.stops = [vec![40], vec![30, 50]][sel].clone();
+        Pane {
+            image: None,
+            lines: (0..60).map(|i| format!("  row {sel} line {i}")).collect(),
+        }
+    }
+    fn pane_stops(&self) -> Vec<usize> {
+        self.stops.clone()
+    }
+    fn pane_stop_keys(&self, stop: usize) -> Option<Vec<FooterItem>> {
+        let sets = format!("sets {stop} of row {}", self.built);
+        Some(vec![FooterItem::new("space", sets)])
+    }
+    fn on_action(&mut self, _: Action, _: usize) -> Flow {
+        Flow::Continue
+    }
+}
+
+/// A pane with one stop, which `space` opens a menu from, and keys and a
+/// command that take the footer to two rows.
+struct StopMenu;
+
+impl Screen for StopMenu {
+    fn title(&self) -> String {
+        "stop menu".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        vec![Row::leaf("one")]
+    }
+    fn footer(&self) -> String {
+        "enter opens".into()
+    }
+    fn command(&self) -> Option<CommandLine> {
+        Some(CommandLine::new(["show", "one"]))
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane {
+            image: None,
+            lines: vec!["a heading".into(), "  a stop".into()],
+        }
+    }
+    fn pane_stops(&self) -> Vec<usize> {
+        vec![1]
+    }
+    fn pane_stop_keys(&self, _: usize) -> Option<Vec<FooterItem>> {
+        Some(vec![
+            FooterItem::new("space", "opens the menu"),
+            FooterItem::new("enter/h", "back to the list"),
+        ])
+    }
+    fn on_pane_stop(&mut self, _: usize, _: usize, action: Action) -> Flow {
+        match action {
+            Action::Key(' ') => Flow::Menu {
+                items: vec!["first item".into(), "second item".into()],
+                at: 0,
+            },
+            _ => Flow::Continue,
+        }
+    }
+    fn on_action(&mut self, _: Action, _: usize) -> Flow {
+        Flow::Continue
+    }
+}
+
 /// A list and a pane. `d` detaches a child; `a` asks two questions in a row.
 struct Plain {
     name: String,
     asked: u8,
     answers: Vec<String>,
+    /// Asks for `Screen::wide_cursor`.
+    wide: bool,
+    /// Has a stop in its pane, known only once the pane has been built: as for a
+    /// screen that finds its stops where its lines wrap.
+    late_stops: bool,
+    built: bool,
 }
 
 impl Plain {
@@ -4857,11 +5079,17 @@ impl Plain {
             name: name.into(),
             asked: 0,
             answers: Vec::new(),
+            wide: false,
+            late_stops: false,
+            built: false,
         }
     }
 }
 
 impl Screen for Plain {
+    fn wide_cursor(&self) -> bool {
+        self.wide
+    }
     fn title(&self) -> String {
         self.name.clone()
     }
@@ -4873,7 +5101,14 @@ impl Screen for Plain {
     fn footer(&self) -> String {
         format!("answers={}", self.answers.join(","))
     }
+    fn pane_stops(&self) -> Vec<usize> {
+        match self.late_stops && self.built {
+            true => vec![1],
+            false => Vec::new(),
+        }
+    }
     fn pane(&mut self, sel: usize, _: u16, _: u16) -> Pane {
+        self.built = true;
         Pane {
             image: None,
             lines: (0..60).map(|i| format!("pane {sel} line {i}")).collect(),

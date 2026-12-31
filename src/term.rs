@@ -3,8 +3,8 @@
 //! The whole reason a hand-written TUI costs more than fzf is this file: raw
 //! mode, the alternate screen and a hidden cursor are three pieces of global
 //! state borrowed from the user's shell, and every exit path has to return all
-//! three. `lib/tui.sh` does it with a trap; here it is a guard whose `Drop`
-//! runs on normal return, on `?` propagation, and on unwind.
+//! three. So it is a guard whose `Drop` runs on normal return, on `?`
+//! propagation, and on unwind.
 //!
 //! The panic hook is not belt-and-braces. Without it a panic unwinds straight
 //! past `Drop` ordering guarantees you would rather not reason about and leaves
@@ -46,8 +46,7 @@ pub struct Terminal {
 
 impl Terminal {
     /// Take the terminal. Fails on a pipe rather than corrupting it — the
-    /// caller is expected to fall back to plain output, the way `make it`
-    /// prints its index when it cannot open.
+    /// caller is expected to fall back to plain output.
     ///
     /// From here on the process ends, with status 129, if the terminal is
     /// closed. Nothing is unwound, so no destructor runs.
@@ -78,7 +77,7 @@ impl Terminal {
     }
 
     /// Give the terminal back for the duration of a child process, then take
-    /// it again. This is how `dots` runs a make target: the child inherits the
+    /// it again. This is how `Flow::Detach` runs a command: the child inherits the
     /// REAL tty, so `sudo` can prompt, colour works, and the output is exactly
     /// what you would have seen typing the command yourself.
     ///

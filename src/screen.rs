@@ -1,9 +1,9 @@
 //! What a screen has to provide, and nothing more.
 //!
-//! Kept deliberately small so the next two screens are cheap. `make it` is a
-//! tree of Makefile groups with a help page on the right; `github` is a list of
-//! runs or PRs with a live preview on the right. Both are this shape: rows on
-//! the left, a pane on the right, single-key actions on the rows.
+//! A screen has to give a title, rows, a footer, a pane and what a key does.
+//! Everything else on `Screen` has a default, so a plain one stays cheap: rows
+//! on the left, a pane on the right, single-key actions on the rows, such as
+//! `github`'s runs with a live preview beside them.
 //!
 //! `rows()` is rebuilt per draw rather than mutated in place. That is a real
 //! cost at very large N and it is the right trade here: a screen whose model is
@@ -227,7 +227,7 @@ pub struct Card {
 /// columns to fit a pane that had nothing to say.
 pub enum Split {
     /// List on the left, detail pane on the right. The default, and what
-    /// `font`, `dots`, Actions and the account screens all want.
+    /// `github`'s Actions wants.
     ListPane,
     /// The list spans the full width. No pane, no divider -- and `pane()` is
     /// never called, so a screen using this need not implement one usefully.
@@ -258,9 +258,8 @@ pub enum Split {
 /// delegates to the active one, so each tab stays its own `Screen` impl and
 /// `Actions` did not have to know it had become a tab.
 ///
-/// `None` (the default) keeps the plain bold title, which is what `font` and
-/// `dots` draw. The strip costs one extra header row, so a screen that has no
-/// siblings does not pay for it.
+/// `None` (the default) keeps the plain bold title. The strip costs one extra
+/// header row, so a screen that has no siblings does not pay for it.
 pub struct Tabs {
     /// Dim text before the strip: whose tabs these are. The strip replaces the
     /// title row, so without it a screen loses the one place it said which
@@ -492,8 +491,7 @@ pub struct Image {
 }
 
 /// What a screen wants from the next moment, for work happening off the main
-/// thread. `github` will need exactly this for its `gh` calls; the font browser
-/// needs it for HTTP.
+/// thread, such as `github`'s `gh` calls and the font browser's downloads.
 ///
 /// The states exist because "keep waking me", "wake me later" and "something
 /// changed" are different questions, and collapsing them re-renders an image on
@@ -541,7 +539,7 @@ pub enum Flow {
     /// where it was. `github` wants this for drilling into a run's logs; the
     /// font picker wants it for browsing fonts it has not installed.
     Push(Box<dyn Screen>),
-    /// Close this screen and go back. `q` does it for you at any depth below
+    /// Close this screen and go back. `-` does it for you at any depth below
     /// the root, so a screen rarely needs to return this itself.
     Pop,
     /// Ask the user for one line of text, then call `Screen::answered`.

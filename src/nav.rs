@@ -1,9 +1,9 @@
 //! The navigation contract, in one place.
 //!
-//! This exists as its own module for the reason `__fzf_menu` exists in
-//! bash_productivity: the last time these bindings lived at each call site
-//! there were eighteen copies of them, and they drifted. A screen does not get
-//! to invent its own spelling of "go down" — it receives an `Action`.
+//! This exists as its own module because the last time these bindings lived at
+//! each call site, in shell menus, there were eighteen copies of them, and they
+//! drifted. A screen does not get to invent its own spelling of "go down" — it
+//! receives an `Action`.
 //!
 //! The bindings are nvim's, deliberately and completely: hjkl, gg/G, ctrl-d/u.
 //! `github` reads as *nearly* nvim and that is worse than not trying, because

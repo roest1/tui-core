@@ -1,7 +1,7 @@
 //! The reticle: `[ name ]`, travelling and converging.
 //!
-//! Lifted from `lib/tui.sh`, which lifted it from the TargetCursor component on
-//! Riley's site. Two behaviours carry the idea and both survive here:
+//! After the TargetCursor component on Riley's site. Two behaviours carry the
+//! idea and both survive here:
 //!
 //!   TRAVEL     the brackets move from the row they were on toward the row they
 //!              are going to, closing a fixed fraction of the gap each frame.
@@ -15,11 +15,10 @@
 //! nearer, so only the frame travels. A reticle that
 //! shoved its target sideways would be a hover style with extra steps.
 //!
-//! What Rust buys over the bash original is honesty about time. `lib/tui.sh`
-//! advances one step per `read -n1 -t 0.03`, so its animation runs at whatever
-//! rate the terminal happens to deliver keystrokes. Here the step is driven by
-//! elapsed time, so the motion is the same on a fast machine and a slow one,
-//! and 60fps is a frame budget rather than an aspiration.
+//! The step is driven by elapsed time, so the motion is the same on a fast
+//! machine and a slow one, and 60fps is a frame budget rather than an
+//! aspiration. One step per read of the keyboard, as a shell script has to do
+//! it, runs at whatever rate the terminal happens to deliver keystrokes.
 
 use std::time::Duration;
 

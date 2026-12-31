@@ -15,7 +15,7 @@
 //! `h`/`l` move along it.
 //!
 //! The stack is still there and still means what it did: `Flow::Push` from
-//! inside a tab opens a screen over the WHOLE host, and `q` comes back to the
+//! inside a tab opens a screen over the WHOLE host, and `-` comes back to the
 //! tab you left. Depth is for drilling in; tabs are for moving along.
 //!
 //! ## What it has to remember
@@ -180,7 +180,7 @@ impl Screen for Host {
     /// reason too: a host answering the default made `Split::Sidebar` draw an
     /// empty left column. Anything a screen can say about ITSELF has to come
     /// from the active tab -- `host::tests::everything_comes_from_the_active_tab`
-    /// is the test that now covers all of them at once.
+    /// is the test for all of them, and catches those it has a line for.
     fn sidebar(&mut self) -> Vec<Row> {
         self.current().sidebar()
     }
@@ -223,8 +223,8 @@ impl Screen for Host {
     /// setting a secret.
     ///
     /// So the rule is in `Screen`'s own documentation now: a method with a
-    /// default body is a method `Host` has to forward, and the test below
-    /// covers every one of them rather than the one that just broke.
+    /// default body is a method `Host` has to forward, and gets a line in the
+    /// test below, which is for every one of them and not the one that just broke.
     fn answered(&mut self, text: Option<String>) -> Flow {
         let flow = self.current().answered(text);
         self.answer_of_tab(flow)
@@ -609,9 +609,10 @@ mod tests {
     /// `Split::Full` a no-op (a table with no names in it), then made
     /// `Split::Sidebar` draw an empty left column, then swallowed the answer
     /// to a hosted screen's `Flow::Ask`. None of them looked like a
-    /// forwarding bug from the symptom. So this tests the whole set rather
+    /// forwarding bug from the symptom. So this is for the whole set rather
     /// than the one that broke, and `Screen`'s own documentation says which
-    /// set that is: every method with a default body.
+    /// set that is: every method with a default body. A method with no line
+    /// here can lose its forward and nothing fails.
     #[test]
     fn everything_comes_from_the_active_tab() {
         struct Blank;

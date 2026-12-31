@@ -266,6 +266,10 @@ const CHECKS: &[(&str, Check)] = &[
         a_pane_alone_in_the_window_names_the_keys_of_its_stops,
     ),
     (
+        "a_menu_from_a_pane_lines_up_with_its_stop_and_moves_nothing",
+        a_menu_from_a_pane_lines_up_with_its_stop_and_moves_nothing,
+    ),
+    (
         "wide_brackets_stand_at_the_edges_of_the_list",
         wide_brackets_stand_at_the_edges_of_the_list,
     ),
@@ -2303,6 +2307,41 @@ fn a_pane_alone_in_the_window_names_the_keys_of_its_stops() -> Result<(), String
     })
 }
 
+/// The items of a menu opened from a pane's stop start in the column the stop's
+/// own text does. The footer has fewer keys to name while it is open, and keeps
+/// its rows all the same, or everything above it would move.
+fn a_menu_from_a_pane_lines_up_with_its_stop_and_moves_nothing() -> Result<(), String> {
+    let column = |t: &Term, text: &str| {
+        let find = |cells: &Vec<char>| {
+            let line: String = cells.iter().collect();
+            line.find(text).map(|at| line[..at].chars().count())
+        };
+        t.grid.cells.iter().find_map(find)
+    };
+    // The rows the divider is on, which end where the footer begins.
+    let divided = |t: &Term| {
+        let has = |cells: &&Vec<char>| cells[..60].contains(&'\u{2502}');
+        t.grid.cells.iter().filter(has).count()
+    };
+    let mut t = Term::open("stop-menu", 24, 100)?;
+    t.wait("the list", |t| t.shows("one"))?;
+    t.send("l")?;
+    t.wait("the keys the screen names for its stop", |t| {
+        t.shows("space opens the menu") && !t.shows("enter picks")
+    })?;
+    let (stop, rows) = (column(&t, "a stop"), divided(&t));
+    t.send(" ")?;
+    t.wait("the menu, in line with the stop", |t| {
+        t.shows("enter pick") && stop.is_some() && column(t, "first item") == stop
+    })?;
+    let now = divided(&t);
+    // The menu's own edge takes the divider's place beside its four rows.
+    match now + 4 == rows {
+        true => Ok(()),
+        false => Err(format!("{rows} rows were divided, and {now} are")),
+    }
+}
+
 /// A screen that asks (`Screen::wide_cursor`) has its brackets in the first
 /// and last cell of the list's column, on every row the cursor goes to. One
 /// that does not has them by the label.
@@ -3926,6 +3965,7 @@ fn show(which: &str) {
             late_stops: true,
             ..Plain::named("plain")
         }),
+        "stop-menu" => Box::new(StopMenu),
         "wide-cursor" => Box::new(Plain {
             wide: true,
             ..Plain::named("plain")
@@ -4892,6 +4932,52 @@ impl Screen for Folders {
     }
     fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
         Pane::default()
+    }
+    fn on_action(&mut self, _: Action, _: usize) -> Flow {
+        Flow::Continue
+    }
+}
+
+/// A pane with one stop, which `space` opens a menu from, and keys and a
+/// command that take the footer to two rows.
+struct StopMenu;
+
+impl Screen for StopMenu {
+    fn title(&self) -> String {
+        "stop menu".into()
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        vec![Row::leaf("one")]
+    }
+    fn footer(&self) -> String {
+        "enter opens".into()
+    }
+    fn command(&self) -> Option<CommandLine> {
+        Some(CommandLine::new(["show", "one"]))
+    }
+    fn pane(&mut self, _: usize, _: u16, _: u16) -> Pane {
+        Pane {
+            image: None,
+            lines: vec!["a heading".into(), "  a stop".into()],
+        }
+    }
+    fn pane_stops(&self) -> Vec<usize> {
+        vec![1]
+    }
+    fn pane_stop_keys(&self) -> Option<Vec<FooterItem>> {
+        Some(vec![
+            FooterItem::new("space", "opens the menu"),
+            FooterItem::new("enter/h", "back to the list"),
+        ])
+    }
+    fn on_pane_stop(&mut self, _: usize, _: usize, action: Action) -> Flow {
+        match action {
+            Action::Key(' ') => Flow::Menu {
+                items: vec!["first item".into(), "second item".into()],
+                at: 0,
+            },
+            _ => Flow::Continue,
+        }
     }
     fn on_action(&mut self, _: Action, _: usize) -> Flow {
         Flow::Continue

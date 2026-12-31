@@ -343,7 +343,8 @@ were; trim them here.
   Only the focused region wears the reticle brackets, and each region states
   its OWN keys in the footer — the screen speaks for the list alone, since a
   footer still advertising `enter runs it` while the keys were talking to the
-  pane is the kind of small lie that gets believed.
+  pane is the kind of small lie that gets believed. A pane whose stops take another key, or
+  where `enter` does not pick, names its own (`Screen::pane_stop_keys`).
 - **`tui_core::width` measures CELLS, and the emoji ban it replaced was a bug
   fix pointed the wrong way.** Emoji were kept out of every fixed-width column
   because `✅` is one `char` and TWO cells, so a column of them drifted. That
@@ -522,6 +523,13 @@ were; trim them here.
   workspace: a list long enough to search is a screen to push, which has `/`. It goes under
   a header stop or a row and over a dock, and to whichever side has room when the first has
   not. The place is worked out on every frame (`Menu::place`), so a resize moves it.
+
+  *From a pane's stop its text is in the column the stop's is* (`STOP_TEXT`), so a menu can
+  carry on the columns of the lines it opened from. In a window with one column there is no
+  room left of the pane, and it is a cell or two to the right.
+
+  *The footer keeps its rows while a popup is open* (`Foot::as_tall_as`). A popup has fewer keys
+  to name, and in the row that freed the screen behind it moved.
 
   *`k` from its first item closes it*, as `k` from a first row leaves a list, so `esc` is
   not the only way out. A key it has no use for does nothing: passed on, `d` would act on a

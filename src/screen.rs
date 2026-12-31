@@ -587,7 +587,8 @@ pub enum Flow {
     /// none they go to the column.
     Write(Column),
     /// Ask which of a few things is meant, in a menu beside what was pressed:
-    /// under a header's stop or a row, over a dock's. `Screen::chosen` is told.
+    /// under a header's stop, a row or a pane's stop, over a dock's.
+    /// `Screen::chosen` is told.
     ///
     /// For a choice that is read at a glance, such as which workspace. A list
     /// long enough to be searched is a screen to `Push`, which has `/`. While
@@ -894,6 +895,13 @@ pub trait Screen {
     /// the pane is about. `Flow::Continue` hands the key to `on_pane`.
     fn on_pane_stop(&mut self, _sel: usize, _stop: usize, _action: Action) -> Flow {
         Flow::Continue
+    }
+
+    /// What the keys do on the stop the cursor is on, in place of `j/k move`,
+    /// `enter picks` and `h back to the list`. For stops that another key acts
+    /// on, or where `enter` does not pick. Asked every frame. Default: `None`.
+    fn pane_stop_keys(&self) -> Option<Vec<FooterItem>> {
+        None
     }
 
     /// The line above `column`, in place of the title above all of them.

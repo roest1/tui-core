@@ -1252,7 +1252,7 @@ fn event_loop(
                         FooterItem::new("esc", "close"),
                     ]),
                     (None, short) if frame.focus == Focus::Pane && !pane_stops.is_empty() => {
-                        Some(stop_keys(short))
+                        Some(frame.screen.pane_stop_keys().unwrap_or(stop_keys(short)))
                     }
                     (None, true) => brief_keys(frame.focus, columns.left(), at),
                     (None, false) => region_keys(frame.focus, columns.left(), at),
@@ -1375,6 +1375,12 @@ fn event_loop(
                 let lines = crate::footer::alone(&lines, &own_keys, cells, settings.footer_keys);
                 (Foot::of(rows_of(&lines), cols), Shown::Items(lines))
             }
+        };
+        // A popup names fewer keys than what it is over, and the screen behind
+        // it would move down into the row that left.
+        let under = match drawn_foot.filter(|_| frame.popup.is_some()) {
+            Some(was) => under.as_tall_as(was),
+            None => under,
         };
         // The box names its own keys on its border, and the ones below it would
         // be typed. Blank but as tall, so nothing behind the box moves.
@@ -1649,7 +1655,14 @@ fn event_loop(
                 Focus::Pane => {
                     let stop = frame.screen.pane_stops().get(frame.pane_stop).copied();
                     let line = stop.map_or(0, |line| line.saturating_sub(frame.pane_top));
-                    row_door(pane_seat?, Column::Pane, line)
+                    let door = row_door(pane_seat?, Column::Pane, line);
+                    match door.end {
+                        Some(_) => door,
+                        None => Door {
+                            x: pane_seat?.inner.x + STOP_TEXT,
+                            ..door
+                        },
+                    }
                 }
                 Focus::Tabs => Door {
                     x: MARGIN,
@@ -3939,6 +3952,9 @@ const BAR: u8 = 240;
 /// does. That was four empty columns on every screen, all the time, for a tenth
 /// of a second of motion; now it starts at the edge.
 const MARGIN: u16 = 3;
+/// Where the text of a pane's stop starts: the bracket and a space before it, as
+/// `Screen::pane_stops` asks of the line.
+const STOP_TEXT: u16 = 2;
 
 /// Where a row's label starts, from the left edge of its region.
 pub(crate) fn indent(row: &Row) -> u16 {
@@ -4417,6 +4433,28 @@ impl Foot {
             lines,
             cols: Self::room(size, cols),
             down: if beside { height } else { down },
+        }
+    }
+
+    /// This one with at least the rows of `was`, in a window as wide.
+    fn as_tall_as(self, was: Foot) -> Self {
+        let more = was.height.saturating_sub(self.height);
+        if was.cols != self.cols || more == 0 {
+            return self;
+        }
+        let height = was.height;
+        match self.down == self.height {
+            // Beside each other, the box is as high as the two.
+            true => Self {
+                height,
+                down: height,
+                ..self
+            },
+            false => Self {
+                height,
+                lines: self.lines + more,
+                ..self
+            },
         }
     }
 

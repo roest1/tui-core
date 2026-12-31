@@ -1,4 +1,4 @@
-# CLAUDE.md — tui-core
+# AGENTS.md — tui-core
 
 The terminal UI framework under `font`, `dots` and `github`
 ([roest1/dotfiles](https://github.com/roest1/dotfiles)). Split out of `tui/reticle` on

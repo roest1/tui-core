@@ -416,6 +416,10 @@ const CHECKS: &[(&str, Check)] = &[
         a_pty_modal_runs_a_child_and_returns_its_result,
     ),
     (
+        "a_program_that_waits_in_its_box_costs_nothing",
+        a_program_that_waits_in_its_box_costs_nothing,
+    ),
+    (
         "a_long_paste_reaches_a_program_that_reads_late",
         a_long_paste_reaches_a_program_that_reads_late,
     ),
@@ -1822,6 +1826,34 @@ fn a_pty_modal_runs_a_child_and_returns_its_result() -> Result<(), String> {
         "modal closes and delivers result to Screen::answered",
         |t| !t.shows("inside-modal") && t.footer().contains("draft=hello from pty"),
     )
+}
+
+/// The loop looks at the program twenty times a second, and each look sent the
+/// box and the list behind it whole: over ssh, a steady stream while someone
+/// thought about the next word of a draft.
+fn a_program_that_waits_in_its_box_costs_nothing() -> Result<(), String> {
+    let mut t = Term::open("three", 28, 120)?;
+    t.wait("the first frame", |t| t.shows("chat-msg"))?;
+    t.send("i")?;
+    t.wait("the program", |t| t.shows("inside-modal"))?;
+    // Past the frames of the box opening and of the brackets coming to rest.
+    t.pump_for(Duration::from_millis(500))?;
+    match t.pump_for(Duration::from_secs(1))? {
+        0 => {}
+        n => return Err(format!("  {n} bytes written while it waited")),
+    }
+    // What it prints, a new size and its end are still drawn.
+    t.send("abc")?;
+    t.wait("what was typed", |t| t.shows("abc"))?;
+    t.resize(24, 100)?;
+    t.grid.clear();
+    t.wait("the box at the new size", |t| {
+        t.shows("inside-modal") && t.shows(":wq save")
+    })?;
+    t.send("\r")?;
+    t.wait("the box gone, and its answer", |t| {
+        !t.shows("inside-modal") && t.footer().contains("draft=abc")
+    })
 }
 
 /// A picture is drawn by cells that name it, so the terminal has to have it
@@ -3483,6 +3515,16 @@ impl Term {
             }
         }
         Ok(())
+    }
+
+    /// Read for all of `time`, whatever arrives. Returns how many bytes did.
+    fn pump_for(&mut self, time: Duration) -> Result<usize, String> {
+        let start = Instant::now();
+        let mut read = 0;
+        while let Some(left) = time.checked_sub(start.elapsed()) {
+            read += self.pump(left)?;
+        }
+        Ok(read)
     }
 
     fn alive(&mut self) -> bool {

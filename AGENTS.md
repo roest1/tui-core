@@ -553,6 +553,10 @@ were; trim them here.
   leaves what it said on the screen (`pty_modal::State`). After a key an error is an answer:
   `:cq` closes it, as before.
 
+- **A program that waits in its box sends nothing.** The loop looks at it every 50 ms, and a
+  frame with a box over it is drawn whole, so one equal to the last is not sent (`boxed_frame`
+  in `app`).
+
 - **`Split::SidebarListPane` is a sidebar, the list and a pane, and gives them up from the
   left.** `<` hides the sidebar, then the list, and `>` brings them back one at a time. A
   window too narrow for three drops the sidebar by itself. A key in the pane goes to
